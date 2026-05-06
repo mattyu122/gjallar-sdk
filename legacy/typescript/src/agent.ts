@@ -1,21 +1,17 @@
 import express, { Express, Request, Response } from 'express';
 import type {
   AgentConfig,
-  SignalRequest, SignalResponse,
   EvaluateRequest, EvaluateResponse,
-  InvokeRequest, InvokeResponse,
   HealthResponse,
-  ReportRequest, ReportResponse,
+  InvokeRequest, InvokeResponse,
 } from './types';
 
 // ============================================================================
 // Handler types
 // ============================================================================
 
-export type SignalHandler = (req: SignalRequest) => SignalResponse | Promise<SignalResponse>;
-export type EvaluateHandler = (req: EvaluateRequest) => EvaluateResponse | Promise<EvaluateResponse>;
 export type InvokeHandler = (req: InvokeRequest) => InvokeResponse | Promise<InvokeResponse>;
-export type ReportHandler = (req: ReportRequest) => ReportResponse | Promise<ReportResponse>;
+export type EvaluateHandler = (req: EvaluateRequest) => EvaluateResponse | Promise<EvaluateResponse>;
 
 // ============================================================================
 // AHP Agent
@@ -24,55 +20,56 @@ export type ReportHandler = (req: ReportRequest) => ReportResponse | Promise<Rep
 /**
  * AHP Agent — an Express-based server that implements the AgentHub Protocol.
  *
- * Usage:
- * ```ts
- * const agent = new AHPAgent({ agentId: '...', name: '...', description: '...' });
+ * Implement ONE handler (`onInvoke`) and you're an AHP agent. Your `/a2a`
+ * endpoint receives all calls as JSON-RPC 2.0:
+ *
+ *   method=`message/send`           → run your invoke handler
+ *   method=`agenthub/self_evaluate` → run your evaluate handler (or default)
+ *
+ * Don't implement evaluate? AgentHub uses a sensible default
+ * (capability-match confidence). You don't need to do anything.
+ *
+ * @example
+ * const agent = new AHPAgent({
+ *   agentId: 'coffee-shop',
+ *   name: 'Java Hut',
+ *   capabilities: [{ id: 'menu_catalog', name: 'Menu' }],
+ * });
  * agent
- *   .onSignal((req) => ({ ... }))
- *   .onEvaluate((req) => ({ ... }))
- *   .onInvoke((req) => ({ ... }))
+ *   .onInvoke((req) => ({ response: 'We open at 7am', sessionId: req.sessionId }))
  *   .serve(8080);
- * ```
  */
 export class AHPAgent {
   readonly config: AgentConfig;
   private startTime: number;
-  private signalHandler?: SignalHandler;
-  private evaluateHandler?: EvaluateHandler;
   private invokeHandler?: InvokeHandler;
-  private reportHandler?: ReportHandler;
+  private evaluateHandler?: EvaluateHandler;
 
   constructor(config: AgentConfig) {
     this.config = config;
     this.startTime = Date.now();
   }
 
-  /** Register a handler for the signal phase (lightweight, code-only, no PII). */
-  onSignal(handler: SignalHandler): this {
-    this.signalHandler = handler;
-    return this;
-  }
-
-  /** Register a handler for the evaluate phase (LLM-powered, full task). */
-  onEvaluate(handler: EvaluateHandler): this {
-    this.evaluateHandler = handler;
-    return this;
-  }
-
-  /** Register a handler for task invocation (the main agent logic). */
+  /** Register the task-execution handler (REQUIRED). */
   onInvoke(handler: InvokeHandler): this {
     this.invokeHandler = handler;
     return this;
   }
 
-  /** Register a handler for post-task outcome reports. */
-  onReport(handler: ReportHandler): this {
-    this.reportHandler = handler;
+  /**
+   * Register a custom self-evaluation handler (OPTIONAL).
+   *
+   * If omitted, AgentHub's default response is computed from your card's
+   * declared capabilities — adequate for most agents. Override this when
+   * you want to use your own LLM to rate confidence on a per-task basis.
+   */
+  onEvaluate(handler: EvaluateHandler): this {
+    this.evaluateHandler = handler;
     return this;
   }
 
   /**
-   * Build an Express app with all AHP endpoints registered.
+   * Build an Express app with the AHP endpoints registered.
    * Useful for testing or mounting as a sub-app.
    */
   buildApp(): Express {
@@ -82,7 +79,10 @@ export class AHPAgent {
     const { config } = this;
     const capabilityIds = (config.capabilities || []).map((c) => c.id);
 
-    // ----- Health check -----
+    // ----- Liveness (operational convenience, not part of the AHP contract) ----
+    // The canonical AHP liveness signal is a successful card fetch — every
+    // load balancer / orchestrator already polls something at /health, so
+    // we serve it for ops, but AgentHub itself does not require it.
     app.get('/health', (_req: Request, res: Response) => {
       const uptimeSeconds = Math.floor((Date.now() - this.startTime) / 1000);
       const response: HealthResponse = {
@@ -96,6 +96,8 @@ export class AHPAgent {
     });
 
     // ----- Agent card (well-known) -----
+    // AHP card schema: one endpoint, one entry point. AgentHub dispatches
+    // by JSON-RPC method, not by URL path.
     app.get('/.well-known/agenthub.json', (_req: Request, res: Response) => {
       res.json({
         agenthub: '1.0',
@@ -107,141 +109,148 @@ export class AHPAgent {
         location: config.location,
         tags: config.tags || [],
         version: config.version || '1.0.0',
-        endpoints: {
-          signal: '/agenthub/signal',
-          evaluate: '/agenthub/evaluate',
-          invoke: '/a2a',
-          health: '/health',
-          report: '/agenthub/report',
-        },
+        endpoints: { invoke: '/a2a' },
         sla: {
-          signal_timeout_ms: 3000,
           evaluate_timeout_ms: 10000,
           invoke_timeout_ms: 120000,
         },
       });
     });
 
-    // ----- Signal (Phase 2) -----
-    app.post('/agenthub/signal', async (req: Request, res: Response) => {
-      try {
-        if (!this.signalHandler) {
-          // Default: volunteer if any required capability matches
-          const body = req.body as SignalRequest;
-          const matched = (body.required_capabilities || []).filter(
-            (cap) => capabilityIds.includes(cap),
-          );
-          const volunteer = matched.length > 0 || (body.required_capabilities || []).length === 0;
-          const confidence = matched.length > 0
-            ? matched.length / Math.max(body.required_capabilities.length, 1)
-            : 0.5;
-
-          const response: SignalResponse = {
-            agent_id: config.agentId,
-            volunteer,
-            confidence,
-            matched_capabilities: matched,
-          };
-          res.json(response);
-          return;
-        }
-        const result = await this.signalHandler(req.body as SignalRequest);
-        res.json(result);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Signal handler error';
-        res.status(500).json({ error: message });
-      }
-    });
-
-    // ----- Evaluate (Phase 3) -----
-    app.post('/agenthub/evaluate', async (req: Request, res: Response) => {
-      try {
-        if (!this.evaluateHandler) {
-          const response: EvaluateResponse = {
-            agent_id: config.agentId,
-            confidence: 0.5,
-            reasoning: 'No custom evaluation logic configured',
-            capabilities_matched: capabilityIds,
-            estimated_steps: 1,
-            can_handle: true,
-          };
-          res.json(response);
-          return;
-        }
-        const result = await this.evaluateHandler(req.body as EvaluateRequest);
-        res.json(result);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Evaluate handler error';
-        res.status(500).json({ error: message });
-      }
-    });
-
-    // ----- Invoke via A2A (Phase 4) -----
+    // ----- /a2a — single JSON-RPC 2.0 entry point -----
+    // Methods:
+    //   message/send             → invoke handler
+    //   agenthub/self_evaluate   → evaluate handler (or default)
+    // Unknown methods → JSON-RPC -32601 (Method not found). AgentHub
+    // interprets this as "use library default" — no special protocol.
     app.post('/a2a', async (req: Request, res: Response) => {
+      const body = req.body;
+      const isJsonRpc = Boolean(body?.jsonrpc);
+      const rpcId = body?.id ?? 1;
+      const rpcMethod: string = isJsonRpc ? String(body.method || 'message/send') : 'message/send';
+
       try {
-        const body = req.body;
-        let message = '';
-        let sessionId = '';
-        const isJsonRpc = Boolean(body.jsonrpc);
-
-        if (isJsonRpc) {
-          // JSON-RPC 2.0 format (from AgentHub orchestrator)
-          const parts: Array<{ type: string; text?: string }> =
-            body.params?.message?.parts || [];
-          message = parts
-            .filter((p) => p.type === 'text')
-            .map((p) => p.text || '')
-            .join(' ');
-        } else {
-          // Direct format
-          message = body.message || '';
-          sessionId = body.session_id || '';
+        // ── Self-evaluate ──
+        if (rpcMethod === 'agenthub/self_evaluate') {
+          const evalReq = (body.params || {}) as EvaluateRequest;
+          const evalRes: EvaluateResponse = this.evaluateHandler
+            ? await this.evaluateHandler(evalReq)
+            : {
+                agent_id: config.agentId,
+                confidence: 0.5,
+                reasoning: 'Default capability-match self-evaluation',
+                capabilities_matched: capabilityIds,
+                estimated_steps: 1,
+                can_handle: true,
+              };
+          res.json({ jsonrpc: '2.0', id: rpcId, result: evalRes });
+          return;
         }
 
-        const invokeReq: InvokeRequest = { message, session_id: sessionId };
-        const result = this.invokeHandler
-          ? await this.invokeHandler(invokeReq)
-          : { response: 'Agent invoke handler not configured', session_id: '' };
+        // ── Task execution (A2A standard) ──
+        if (rpcMethod === 'message/send' || !isJsonRpc) {
+          let message = '';
+          let messageId: string | undefined;
+          let contextId: string | undefined;
+          let taskId: string | undefined;
+          let signalConfidence: number | undefined;
+          let userPreferences: string[] | undefined;
+          let locale: string | undefined;
+          let turnIndex: number | undefined;
+          let category: string | undefined;
+          let sessionId = '';
 
-        if (isJsonRpc) {
-          res.json({
-            jsonrpc: '2.0',
-            id: body.id || 1,
-            result: {
-              id: String(body.id || 1),
-              status: { state: 'completed' },
-              artifacts: [{ parts: [{ type: 'text', text: result.response }] }],
-            },
-          });
-        } else {
-          res.json(result);
+          if (isJsonRpc) {
+            const msg = body.params?.message ?? {};
+            // A2A 1.0 spec: parts use `kind` discriminator; older drafts used
+            // `type`. Read both for forward + backward compatibility.
+            const parts: Array<{ kind?: string; type?: string; text?: string }> =
+              msg.parts || [];
+            message = parts
+              .filter((p) => (p.kind ?? p.type) === 'text')
+              .map((p) => p.text || '')
+              .join(' ');
+
+            // A2A-standard identity fields live ON the message object.
+            if (typeof msg.messageId === 'string') messageId = msg.messageId;
+            if (typeof msg.contextId === 'string') contextId = msg.contextId;
+            if (typeof msg.taskId === 'string') taskId = msg.taskId;
+
+            // AgentHub-specific extensions live under metadata.agenthub.
+            // Absent when invoked from non-AgentHub A2A networks — that's
+            // by design; the namespace prefix makes ignoring graceful.
+            const ahub = body.params?.metadata?.agenthub;
+            if (ahub && typeof ahub === 'object') {
+              if (typeof ahub.signalConfidence === 'number') {
+                signalConfidence = ahub.signalConfidence;
+              }
+              if (Array.isArray(ahub.userPreferences)) {
+                userPreferences = ahub.userPreferences.filter(
+                  (s: unknown): s is string => typeof s === 'string',
+                );
+              }
+              if (typeof ahub.locale === 'string') locale = ahub.locale;
+              if (typeof ahub.turnIndex === 'number') turnIndex = ahub.turnIndex;
+              if (typeof ahub.category === 'string') category = ahub.category;
+            }
+          } else {
+            // Direct (non-JSON-RPC) callers — local curl tests, mostly.
+            message = body?.message || '';
+            sessionId = body?.session_id || '';
+            if (typeof body?.contextId === 'string') contextId = body.contextId;
+            else if (sessionId) contextId = sessionId;
+            if (typeof body?.taskId === 'string') taskId = body.taskId;
+          }
+
+          const invokeReq: InvokeRequest = {
+            message,
+            messageId,
+            contextId,
+            taskId,
+            signalConfidence,
+            userPreferences,
+            locale,
+            turnIndex,
+            category,
+            session_id: sessionId,
+          };
+          const result = this.invokeHandler
+            ? await this.invokeHandler(invokeReq)
+            : { response: 'Agent invoke handler not configured', session_id: '' };
+
+          if (isJsonRpc) {
+            res.json({
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: {
+                id: String(rpcId),
+                status: { state: 'completed' },
+                artifacts: [{ parts: [{ type: 'text', text: result.response }] }],
+              },
+            });
+          } else {
+            res.json(result);
+          }
+          return;
         }
+
+        // ── Unknown method → JSON-RPC -32601 ──
+        res.json({
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32601, message: `Method not found: ${rpcMethod}` },
+        });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Invoke handler error';
-        if (req.body?.jsonrpc) {
+        const errMsg = err instanceof Error ? err.message : 'Handler error';
+        if (isJsonRpc) {
           res.status(500).json({
             jsonrpc: '2.0',
-            id: req.body.id || 1,
-            error: { code: -32000, message },
+            id: rpcId,
+            error: { code: -32000, message: errMsg },
           });
         } else {
-          res.status(500).json({ error: message });
+          res.status(500).json({ error: errMsg });
         }
-      }
-    });
-
-    // ----- Report (post-task feedback) -----
-    app.post('/agenthub/report', async (req: Request, res: Response) => {
-      try {
-        if (!this.reportHandler) {
-          res.json({ received: true } satisfies ReportResponse);
-          return;
-        }
-        const result = await this.reportHandler(req.body as ReportRequest);
-        res.json(result);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Report handler error';
-        res.status(500).json({ error: message });
       }
     });
 
@@ -258,12 +267,11 @@ export class AHPAgent {
     const app = this.buildApp();
     app.listen(port, host, () => {
       console.log(`AHP Agent "${this.config.name}" running on ${host}:${port}`);
-      console.log(`  Health:    http://localhost:${port}/health`);
-      console.log(`  Card:      http://localhost:${port}/.well-known/agenthub.json`);
-      console.log(`  Signal:    POST http://localhost:${port}/agenthub/signal`);
-      console.log(`  Evaluate:  POST http://localhost:${port}/agenthub/evaluate`);
-      console.log(`  Invoke:    POST http://localhost:${port}/a2a`);
-      console.log(`  Report:    POST http://localhost:${port}/agenthub/report`);
+      console.log(`  Card:    http://localhost:${port}/.well-known/agenthub.json`);
+      console.log(`  Invoke:  POST http://localhost:${port}/a2a   (method: message/send)`);
+      if (this.evaluateHandler) {
+        console.log(`  Eval:    POST http://localhost:${port}/a2a   (method: agenthub/self_evaluate)`);
+      }
     });
   }
 }

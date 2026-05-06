@@ -39,54 +39,19 @@ export interface AgentConfig {
 }
 
 // ============================================================================
-// Phase 2: Signal — lightweight, no PII, code-only
+// Self-evaluate — confidence rating, called by AgentHub's broadcast funnel
 // ============================================================================
 
 /**
- * Lightweight task probe sent to candidate agents.
- * Contains ONLY category/intent metadata -- never raw user messages or PII.
- */
-export interface SignalRequest {
-  task_id: string;
-  /** Industry category (e.g. "restaurant") */
-  category: string;
-  /** Task intent (e.g. "reservation", "inquiry") */
-  intent: string;
-  /** Capability IDs needed (e.g. ["reservations"]) */
-  required_capabilities: string[];
-  /** Optional location context (city, region) */
-  location_hint?: Record<string, unknown>;
-  /** Task urgency: "immediate" | "same_day" | "normal" | "flexible" */
-  urgency: string;
-  /** Estimated complexity: "simple" | "moderate" | "complex" */
-  complexity: string;
-}
-
-/**
- * Agent's code-only response to a task signal.
- * Should return in < 100ms (no LLM calls).
- */
-export interface SignalResponse {
-  agent_id: string;
-  /** True if agent can potentially handle this task */
-  volunteer: boolean;
-  /** Estimated confidence (0.0-1.0) from capability matching */
-  confidence: number;
-  /** Which required capabilities this agent has */
-  matched_capabilities: string[];
-  /** Estimated response time if selected */
-  estimated_latency_ms?: number;
-}
-
-// ============================================================================
-// Phase 3: Evaluate — full task, LLM-powered, volunteers only
-// ============================================================================
-
-/**
- * Full task evaluation sent only to agents that volunteered via signal.
- * Contains the actual user message.
+ * Self-evaluation request sent to candidate agents during broadcast.
+ * Method: `agenthub/self_evaluate` on the agent's `/a2a` endpoint.
+ *
+ * `contextId` is the A2A-standard conversation grouping key — stable across
+ * all turns of the same conversation. Optional; absent for one-shot evaluations.
  */
 export interface EvaluateRequest {
+  /** A2A-standard conversation grouping key. Stable across turns. */
+  contextId?: string;
   task_id: string;
   /** The user's actual task/query */
   message: string;
@@ -118,13 +83,53 @@ export interface EvaluateResponse {
 }
 
 // ============================================================================
-// Phase 4: Invoke — winner only, via A2A
+// Invoke — task execution, called on the broadcast winner via A2A
 // ============================================================================
 
+/**
+ * Task-execution request received by the `/a2a` `message/send` handler.
+ *
+ * Identity fields (A2A standard):
+ *   - `messageId` — unique per call. Use for idempotency / dedup.
+ *   - `contextId` — stable across all turns of the same conversation. Use as
+ *     the primary key when storing per-conversation state in your own DB.
+ *   - `taskId` — per-turn (new every call). Use for receipts / audit logs.
+ *     Don't use as a session key — that breaks multi-turn continuity.
+ *
+ * AgentHub-specific extensions (from `params.metadata.agenthub` on the wire):
+ *   - `signalConfidence` — AgentHub's selection confidence (0.0-1.0)
+ *   - `userPreferences` — anonymized user memory snippets
+ *   - `locale` — BCP-47 locale (e.g. "en-US", "ja-JP")
+ *   - `turnIndex` — zero-based turn position in the conversation
+ *   - `category` — broadcast industry category
+ *
+ * All extensions are optional. They are absent when the agent is invoked
+ * from a non-AgentHub A2A network (in which case `params.metadata.agenthub`
+ * doesn't exist). Handlers should default gracefully.
+ */
 export interface InvokeRequest {
-  /** The user's message to the agent */
+  /** The user's message to the agent (joined text from all message.parts). */
   message: string;
-  /** Session ID for conversation continuity */
+  /** A2A-standard unique message identifier. Use for idempotency. */
+  messageId?: string;
+  /** A2A-standard conversation grouping key. Stable across turns. */
+  contextId?: string;
+  /** A2A-standard per-task identifier. New for every turn. */
+  taskId?: string;
+  /** AgentHub's selection confidence at signal phase (0.0-1.0). */
+  signalConfidence?: number;
+  /** Anonymized user preferences (memory snippets) for personalization. */
+  userPreferences?: string[];
+  /** User's preferred locale (BCP 47, e.g. "en-US"). */
+  locale?: string;
+  /** Zero-indexed turn position in the conversation. */
+  turnIndex?: number;
+  /** Broadcast industry category (e.g. "restaurant"). */
+  category?: string;
+  /**
+   * @deprecated Always empty in the new protocol. Use `contextId` instead.
+   * Retained only for handlers written against the pre-A2A-conformance SDK.
+   */
   session_id?: string;
 }
 
@@ -136,8 +141,10 @@ export interface InvokeResponse {
 }
 
 // ============================================================================
-// Health + Report
+// Health
 // ============================================================================
+// Operational convenience served on /health. Not part of the AHP contract —
+// AgentHub uses a successful card fetch as the canonical liveness signal.
 
 export interface HealthResponse {
   /** "healthy" | "degraded" | "unhealthy" */
@@ -146,25 +153,4 @@ export interface HealthResponse {
   version: string;
   protocol_version?: string;
   uptime_seconds?: number;
-}
-
-/**
- * Post-task outcome report sent to the agent after completion.
- * Enables reputation scoring and agent learning.
- */
-export interface ReportRequest {
-  task_id: string;
-  agent_id: string;
-  /** "success" | "partial" | "failed" | "timeout" */
-  outcome: string;
-  /** User satisfaction score (0.0-1.0) if available */
-  user_satisfaction?: number;
-  /** Optional text feedback */
-  feedback?: string;
-  /** Total task duration in milliseconds */
-  duration_ms?: number;
-}
-
-export interface ReportResponse {
-  received: boolean;
 }
