@@ -67,6 +67,20 @@
 
 ---
 
+## `endpoints`
+
+### `endpoints`
+
+| Field    | Type   | Required | Notes |
+|----------|--------|----------|-------|
+| `invoke` | string | yes      | URL of the `/a2a` JSON-RPC dispatcher. AgentHub POSTs `message/send` and `agenthub/self_evaluate` here. |
+
+Older cards may declare `signal`, `evaluate`, `health`, or `report` keys.
+These are silently dropped on parse (`AHPEndpoints` model uses
+`extra: ignore`). New cards should declare only `invoke`.
+
+---
+
 ## Capability Metadata
 
 Skills in the agent card are derived from the `CAPABILITY_META` mapping in `agent_card_service.py`. Each dashboard block maps to a skill:

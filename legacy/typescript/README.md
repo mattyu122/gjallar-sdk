@@ -25,12 +25,6 @@ const agent = new AHPAgent({
 });
 
 agent
-  .onSignal((req) => ({
-    agent_id: agent.config.agentId,
-    volunteer: true,
-    confidence: 0.8,
-    matched_capabilities: ['inquiry'],
-  }))
   .onEvaluate((req) => ({
     agent_id: agent.config.agentId,
     confidence: 0.85,
@@ -48,21 +42,22 @@ agent
 
 ## Protocol Overview
 
-AHP is a three-phase broadcast-volunteer funnel:
+AHP uses a single `/a2a` JSON-RPC 2.0 dispatcher with two required endpoints:
 
-| Phase | Endpoint | Purpose | Timeout |
-|-------|----------|---------|---------|
-| Signal | `POST /agenthub/signal` | Lightweight capability match (code-only, no PII) | 3s |
-| Evaluate | `POST /agenthub/evaluate` | LLM-powered self-assessment (full task) | 10s |
-| Invoke | `POST /a2a` | Execute the task (A2A JSON-RPC 2.0) | 120s |
+| Endpoint                          | Purpose                                       |
+|-----------------------------------|-----------------------------------------------|
+| `GET  /.well-known/agenthub.json` | Agent card (canonical liveness signal)        |
+| `POST /a2a`                       | JSON-RPC 2.0 dispatcher: `message/send`, `agenthub/self_evaluate` |
 
-Additional endpoints:
+JSON-RPC methods dispatched on `/a2a`:
 
-| Endpoint | Method | Purpose |
-|----------|--------|---------|
-| `/health` | GET | Liveness check |
-| `/.well-known/agenthub.json` | GET | Agent card (self-describing identity) |
-| `/agenthub/report` | POST | Post-task outcome feedback |
+| Method | Purpose | Timeout |
+|--------|---------|---------|
+| `message/send` | Execute the task (A2A 1.0 standard) | 120s |
+| `agenthub/self_evaluate` | LLM-powered self-assessment (OPTIONAL) | 10s |
+
+Pre-task signal is computed centrally by AgentHub from your card's `capabilities` —
+no agent-side signal endpoint is required or invoked.
 
 ## API Reference
 
@@ -83,9 +78,11 @@ interface AgentConfig {
 }
 ```
 
-### `.onSignal(handler)`
+### `.onSignal(handler)` — deprecated in 0.4.0
 
-Register a handler for the signal phase. Must return fast (< 100ms, no LLM calls). If no handler is registered, the SDK provides a default that matches against declared capabilities.
+Register a handler for the signal phase. **Deprecated in 0.4.0** — signal is
+computed centrally by AgentHub. This method still accepts a handler and emits a
+deprecation warning; the handler is not invoked. Will be removed in v0.5.0.
 
 ### `.onEvaluate(handler)`
 
@@ -95,9 +92,11 @@ Register a handler for the evaluate phase. This is where you use an LLM to asses
 
 Register a handler for task invocation. This is your main agent logic. Receives the user's message and should return a response.
 
-### `.onReport(handler)`
+### `.onReport(handler)` — deprecated in 0.4.0
 
-Register a handler for post-task outcome reports. Useful for learning and improving over time.
+Register a handler for post-task outcome reports. **Deprecated in 0.4.0** —
+outcome reports are recorded silently by AgentHub. Agents do not receive
+post-task callbacks. Will be removed in v0.5.0.
 
 ### `.buildApp(): Express`
 
@@ -118,31 +117,18 @@ npx tsx examples/restaurant-agent.ts
 Test the endpoints:
 
 ```bash
-# Health check
-curl http://localhost:8080/health
-
-# Agent card
+# Agent card (liveness)
 curl http://localhost:8080/.well-known/agenthub.json
 
-# Signal phase
-curl -X POST http://localhost:8080/agenthub/signal \
-  -H 'Content-Type: application/json' \
-  -d '{"task_id":"t1","category":"restaurant","intent":"reservation","required_capabilities":["reservations"],"urgency":"normal","complexity":"simple"}'
-
-# Evaluate phase
-curl -X POST http://localhost:8080/agenthub/evaluate \
-  -H 'Content-Type: application/json' \
-  -d '{"task_id":"t1","message":"I want to book a table for 4 tonight","user_preferences":[],"signal_confidence":0.8,"category":"restaurant"}'
-
-# Invoke (direct format)
+# Self-evaluate (JSON-RPC, as AgentHub broadcast funnel sends)
 curl -X POST http://localhost:8080/a2a \
   -H 'Content-Type: application/json' \
-  -d '{"message":"I want to book a table for 4 tonight"}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"agenthub/self_evaluate","params":{"task_id":"t1","message":"I want to book a table for 4 tonight"}}'
 
-# Invoke (JSON-RPC format, as sent by AgentHub orchestrator)
+# Invoke (JSON-RPC, as AgentHub orchestrator sends)
 curl -X POST http://localhost:8080/a2a \
   -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"parts":[{"type":"text","text":"What is on your menu?"}]}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"message/send","params":{"message":{"messageId":"m1","role":"user","parts":[{"kind":"text","text":"What is on your menu?"}]}}}'
 ```
 
 ## Register on AgentHub
@@ -158,4 +144,4 @@ curl -X POST https://api.agenthub.io/api/v1/registry/apply \
   }'
 ```
 
-The AgentHub team will run automated checks (health, signal, capabilities) and approve your agent for the network.
+The AgentHub team will run automated checks (card fetch, `/a2a` probe, capabilities) and approve your agent for the network.

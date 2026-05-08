@@ -63,7 +63,7 @@ submitted → working → completed
     "message": {
       "role": "user",
       "parts": [
-        {"type": "text", "text": "Book a table for 4 at 7pm"}
+        {"kind": "text", "text": "Book a table for 4 at 7pm"}
       ]
     }
   }
@@ -81,7 +81,7 @@ submitted → working → completed
     "message": {
       "role": "user",
       "parts": [
-        {"type": "text", "text": "Make it for 6 people instead"}
+        {"kind": "text", "text": "Make it for 6 people instead"}
       ]
     }
   }
@@ -104,7 +104,7 @@ submitted → working → completed
     "artifacts": [
       {
         "parts": [
-          {"type": "text", "text": "I've booked a table for 4 at 7pm. Confirmation #1234."}
+          {"kind": "text", "text": "I've booked a table for 4 at 7pm. Confirmation #1234."}
         ]
       }
     ],

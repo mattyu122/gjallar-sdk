@@ -67,7 +67,7 @@ POST /a2a
   "method": "message/send",
   "params": {
     "taskId": "task-abc",
-    "message": {"parts": [{"type": "text", "text": "4 people at 7pm"}]}
+    "message": {"parts": [{"kind": "text", "text": "4 people at 7pm"}]}
   }
 }
 ```
@@ -91,7 +91,7 @@ When an agent needs more information, it returns `input-required` instead of `co
   "id": "task-abc",
   "status": {"state": "input-required"},
   "artifacts": [
-    {"parts": [{"type": "text", "text": "How many guests and what time?"}]}
+    {"parts": [{"kind": "text", "text": "How many guests and what time?"}]}
   ]
 }
 ```
