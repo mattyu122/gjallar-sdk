@@ -1,122 +1,155 @@
 # A2A Bidirectional Communication
 
 > [!abstract] Summary
-> Agents can have multi-turn conversations over A2A without persistent connections. The `input-required` state and `session_id` / `taskId` enable back-and-forth between external AIs and SMB agents using simple HTTP request-response pairs.
+> Agents have multi-turn conversations over plain HTTP — no WebSockets, no persistent connections. Continuity is carried by `contextId` (conversation grouping) and `taskId` (per-task identifier), both A2A-standard fields on `params.message`. When an agent needs more info, it returns `input-required` and the caller continues with the same identifiers.
 
 ---
 
 ## The Pattern
 
 ```
-External AI                    Orchestrator                  SMB Agent
-    │                              │                            │
-    │  message/send                │                            │
-    │  "I want a reservation"      │                            │
-    │─────────────────────────────▶│──── ask_agent ────────────▶│
-    │                              │                            │ LLM: "Need details"
-    │◀─────────────────────────────│◀───────────────────────────│
-    │  status: "input-required"    │                            │
-    │  "How many guests?"          │                            │
-    │  taskId: "task-abc"          │                            │
-    │                              │                            │
-    │  message/send                │                            │
-    │  taskId: "task-abc"          │                            │
-    │  "4 people at 7pm"           │                            │
-    │─────────────────────────────▶│──── ask_agent ────────────▶│
-    │                              │  (same session_id)         │ LLM: check + book
-    │◀─────────────────────────────│◀───────────────────────────│
-    │  status: "completed"         │                            │
-    │  "Booked! Conf #1234"       │                            │
+Requester (human or AI)        AgentHub Orchestrator         Agent
+       │                              │                        │
+       │  POST /api/v1/network/...    │                        │
+       │  "I want a reservation"      │                        │
+       │─────────────────────────────▶│                        │
+       │                              │ POST /a2a              │
+       │                              │ message/send           │
+       │                              │ message.contextId=C1   │
+       │                              │ message.taskId=T1      │
+       │                              │───────────────────────▶│ LLM: "need details"
+       │                              │◀───────────────────────│
+       │                              │ status: input-required │
+       │◀─────────────────────────────│                        │
+       │  "How many guests?"          │                        │
+       │  contextId: C1, taskId: T1   │                        │
+       │                              │                        │
+       │  Follow-up                   │                        │
+       │  "4 people at 7pm"           │                        │
+       │─────────────────────────────▶│ POST /a2a              │
+       │                              │ message/send           │
+       │                              │ message.contextId=C1   │
+       │                              │ message.taskId=T1      │
+       │                              │───────────────────────▶│ LLM: book it
+       │                              │◀───────────────────────│
+       │◀─────────────────────────────│ status: completed      │
+       │  "Booked. #1234"             │                        │
 ```
 
 ---
 
-## How It Works
+## How Continuity Works
 
-### 1. No WebSocket Needed
+### Plain HTTP, no sockets
 
-A2A uses plain HTTP POST for every message. Conversation continuity is maintained by:
-- **`taskId`** — returned in the first response, sent back in follow-ups
-- **`session_id`** — MCP session ID linking to the same Strands Agent instance
+Every turn is a fresh `POST /a2a` with JSON-RPC 2.0. There are no long-lived connections to drop.
 
-### 2. Session Persistence
+### Identifiers
 
-After each invocation, the orchestrator stores the session:
+Both fields live on `params.message` (A2A 1.0 spec):
+
+| Field | Scope | Lifetime |
+|-------|-------|----------|
+| `contextId` | A whole conversation, possibly spanning many tasks | Stable across turns; mirrored under `metadata.agenthub.contextId` |
+| `taskId` | One in-flight task within that conversation | Lives until the task reaches `completed` / `failed` / `canceled` |
+
+Pass both fields back to the same agent and it can rehydrate per-conversation state (calibration loops, accumulated user preferences, prior tool results).
+
+### Session storage (orchestrator-side)
+
+After each call, the orchestrator persists the binding so follow-ups route to the same agent without re-running the broadcast funnel:
 
 ```python
-# task_session_service.py
-await store_session(
-    task_id="task-abc",
-    agent_id="sakura-sushi-id",
-    session_id="mcp-sess-xyz"  # from ask_agent response
-)
-# Expires after 30 minutes (settings.task_session_ttl_minutes)
-```
-
-Storage: Supabase `task_sessions` table (not in-memory).
-
-### 3. Continue Endpoint
-
-Two ways to continue a conversation:
-
-**Via A2A** (standard):
-```json
-POST /a2a
+# task_sessions row
 {
-  "jsonrpc": "2.0",
-  "method": "message/send",
-  "params": {
-    "taskId": "task-abc",
-    "message": {"parts": [{"kind": "text", "text": "4 people at 7pm"}]}
-  }
+  "task_id": "T1",
+  "agent_id": "...",
+  "session_id": "...",
+  "expires_at": "...",   # default 30 minutes (settings.task_session_ttl_minutes)
 }
 ```
 
-**Via REST** (AgentHub-specific):
-```
-POST /api/v1/network/task/task-abc/continue
-{"message": "4 people at 7pm"}
-```
-
-Both routes retrieve the stored session and call the same agent with the same `session_id`, preserving the full conversation history in the Strands Agent instance.
+Storage: Supabase `task_sessions` table (not in-memory) — see [`supabase-schema.md`](../infrastructure/supabase-schema.md).
 
 ---
 
 ## The `input-required` State
 
-When an agent needs more information, it returns `input-required` instead of `completed`:
+When the agent needs more from the user, it returns `input-required` instead of `completed`:
 
 ```json
 {
-  "id": "task-abc",
-  "status": {"state": "input-required"},
-  "artifacts": [
-    {"parts": [{"kind": "text", "text": "How many guests and what time?"}]}
-  ]
+  "jsonrpc": "2.0", "id": 1,
+  "result": {
+    "id": "T1",
+    "status": {"state": "input-required"},
+    "artifacts": [
+      {"parts": [{"kind": "text", "text": "How many guests and what time?"}]}
+    ]
+  }
 }
 ```
 
-The external AI sees this state and knows to prompt the user for more details, then send a follow-up with the same `taskId`.
+The caller sees `input-required`, prompts the user, and sends a follow-up with the same `contextId` and `taskId`.
+
+---
+
+## Continuation Routes
+
+Two ways to continue, both end up at the same agent with the same identifiers:
+
+**Standard A2A path (external A2A clients):**
+
+```json
+POST /a2a
+{
+  "jsonrpc": "2.0", "id": 2,
+  "method": "message/send",
+  "params": {
+    "message": {
+      "messageId": "new-uuid",
+      "role": "user",
+      "parts": [{"kind": "text", "text": "4 people at 7pm"}],
+      "contextId": "C1",
+      "taskId": "T1",
+      "kind": "message"
+    },
+    "configuration": {"acceptedOutputModes": ["text/plain"], "blocking": true, "historyLength": 0}
+  }
+}
+```
+
+**AgentHub REST shortcut (used by `/chat`):**
+
+```
+POST /api/v1/network/task/{task_id}/continue
+{"message": "4 people at 7pm"}
+```
+
+The REST shortcut looks up the stored session, then dispatches the same A2A body shown above. Same agent, same `contextId`, same `taskId`.
 
 ---
 
 ## Session Lifecycle
 
 ```
-First message          → creates task_sessions row (expires in 30min)
-Follow-up message      → looks up session, routes to same agent
-30 min inactivity      → session expired, row deleted by cleanup
-tasks/cancel           → session explicitly deleted
+First message          → orchestrator creates task_sessions row (expires in 30min)
+Follow-up message      → row reused, agent receives same contextId/taskId
+30 min inactivity      → row expires, next message starts a new task
+tasks/cancel           → row explicitly deleted
 ```
 
-> [!warning] Session Limitation
-> Each AgentCore container maintains its own in-memory Strands Agent instances. If the container recycles between messages, the MCP session still works (new handshake), but the agent's conversation history is lost. The `session_id` will create a fresh Strands Agent instance on the new container.
+> [!warning] Container recycles
+> AgentCore containers maintain their own in-memory state inside each agent. If the container recycles between turns, the agent's local working memory may be lost. Continuity of `contextId` lets the agent rebuild from durable storage (its own DB, prior tool results, etc.) — design accordingly.
 
 ---
 
 ## Related
 
-- [A2A Protocol](a2a-protocol.md) — Protocol overview and methods
-- [ask_agent — The Single Public Tool](../architecture/ask-agent-public-tool.md) — Session management inside the agent
-- [Task Ingestion (Step 1)](../workflow/01-task-ingestion.md) — How tasks enter the system
-- [Response Delivery (Step 8)](../workflow/08-response-delivery.md) — How results are returned
+- [A2A Protocol](a2a-protocol.md) — Wire format and methods
+- [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How the first turn picks an agent
+- [Supabase Schema](../infrastructure/supabase-schema.md) — `task_sessions` table
+
+---
+
+Last updated: 2026-05-13

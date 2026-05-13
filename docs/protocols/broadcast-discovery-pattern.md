@@ -1,123 +1,234 @@
 # Broadcast Discovery Pattern
 
 > [!abstract] Summary
-> AgentHub uses a two-phase discovery pattern: **semantic narrowing** (fast, imprecise) followed by **behavioral validation** (slow, accurate). This avoids both false positives (wrong agent) and false negatives (missing the right agent).
+> AgentHub picks an agent in three phases: **semantic narrowing** (pgvector, ~50ms), **central signal** (capability-keyword match computed in AgentHub, <1ms, no HTTP), and **behavioral evaluation** (agents self-evaluate via JSON-RPC, 20s budget). A composite score with anti-bragging defenses picks the winner. Final score is multiplied by a trust-tier weight.
 
 ---
 
-## Two Phases
+## Pipeline at a Glance
 
 ```
-Phase 1: Semantic Narrowing          Phase 2: Behavioral Validation
-(pgvector cosine similarity)         (agent self-evaluation via ask_agent)
-
-  "book a table for dinner"          "Can you handle: book a table for dinner?"
-         │                                    │
-    ┌────▼────┐                        ┌──────▼──────┐
-    │ Embed   │                        │ Ask each    │
-    │ query   │                        │ candidate   │
-    └────┬────┘                        │ to self-    │
-         │                             │ evaluate    │
-    ┌────▼──────────┐                  └──────┬──────┘
-    │ Search        │                         │
-    │ agent_cards   │                  ┌──────▼──────┐
-    │ (threshold    │                  │ Filter by   │
-    │  0.15)        │                  │ confidence  │
-    └────┬──────────┘                  │ (> 0.1)     │
-         │                             └──────┬──────┘
-    Max 5 candidates                          │
-                                        Ranked by composite score
+User query
+   │
+   ▼
+Phase 1: Semantic Narrowing            ~50ms
+   pgvector cosine on agent_cards
+   + agent_capability_embeddings        ──► top N candidates (threshold 0.15)
+   │
+   ▼
+Phase 2: Central Signal                 <1ms, no HTTP
+   Capability/industry keyword match    ──► volunteers only
+   computed by AgentHub from each
+   candidate's card
+   │
+   ▼
+Phase 3: Behavioral Evaluation          ≤20s (asyncio fan-out)
+   POST /a2a {method: agenthub/self_evaluate}
+   to each volunteer in parallel        ──► EvaluateResponse per agent
+   │
+   ▼
+Anti-bragging + Composite Score
+   ─ Brier-calibrated reputation
+   ─ Confidence ceiling
+   ─ Probation weight redistribution
+   ─ Tier weight (open/verified/audited) ──► WINNER
 ```
+
+Source: `apps/api/app/services/pipeline/broadcast.py`, `apps/api/app/services/agents/invoker.py`.
 
 ---
 
 ## Phase 1 — Semantic Narrowing
 
-**Source**: `app/services/agent_card_service.py`
+Two embedding surfaces are queried in parallel:
 
-Uses pgvector cosine similarity to find agents whose capability descriptions match the query:
+| Surface | Table | RPC |
+|---------|-------|-----|
+| Card-level | `agent_cards.capability_embedding` | `search_agent_cards` |
+| Per-capability | `agent_capability_embeddings.embedding` | `search_per_capability_embeddings` (migrations 00049, 00051, 00052) |
 
-- **Embedding model**: OpenAI text-embedding-3-small (1536 dims)
-- **Threshold**: 0.15 (intentionally low to avoid missing candidates)
-- **Max candidates**: 5
-- **Index**: HNSW for fast approximate nearest neighbor
+The two result sets are merged in `AgentCardService.semantic_search_with_per_capability`. Final per-agent similarity:
 
-### Why 0.15 Is So Low
+```
+sim = max(agent_sim, max(per_capability_sim) * 0.9)
+```
 
-OpenAI embedding cosine similarities for business-domain queries tend to be moderate:
-- Strong match: 0.5+ (e.g., "sushi restaurant" → Sakura Sushi: **0.569**)
-- Moderate match: 0.2-0.5 (e.g., "lawyer for contracts" → Chen Law: **0.356**)
-- Weak but valid: 0.15-0.3 (e.g., "book dinner" → Sakura Sushi: **0.245**)
+The 0.9 dilution penalty keeps card-level matches honest — a specialist's single strong skill can still win, but a card that genuinely advertises the same capability end-to-end is favored.
 
-Setting the threshold at 0.15 ensures we don't miss valid candidates. Phase 2 handles precision.
+**Threshold:** 0.15. OpenAI embedding cosines for business queries cluster moderately:
+
+| Match strength | Typical sim |
+|----------------|-------------|
+| Strong | 0.5+ |
+| Moderate | 0.2 – 0.5 |
+| Weak but valid | 0.15 – 0.3 |
+
+Setting the threshold low keeps real candidates in the pool; later phases handle precision.
 
 ---
 
-## Phase 2 — Behavioral Validation (Broadcast)
+## Phase 2 — Central Signal
 
-**Source**: `app/services/broadcast_service.py`
+Signal is **server-side, not an HTTP probe**. AgentHub computes each candidate's volunteer decision from its own card:
 
-Each candidate agent is asked to self-evaluate via its `ask_agent` MCP tool:
+```python
+# Pseudocode of AgentA2AAdapter.signal()
+agent_caps   = set(card.capabilities)
+required     = set(request.required_capabilities)
+matched      = agent_caps & required
+industry_kws = INDUSTRY_KEYWORDS[card.industry]
+industry_match = any(kw in (category + " " + intent) for kw in industry_kws)
 
-- **Parallelism**: ThreadPoolExecutor with max 5 workers
-- **Timeout**: 10 seconds
-- **Prompt**: Structured self-assessment returning confidence, reasoning, capabilities
+if required:
+    volunteer = bool(matched)
+    confidence = len(matched) / max(len(required), 1)
+else:
+    volunteer = industry_match or bool(agent_caps)
+    confidence = 0.5 if volunteer else 0.0
+```
 
-### When Phase 2 Triggers
+Properties:
 
-| Scenario | Phase 2? | Reason |
+- Sub-millisecond, deterministic, no LLM call.
+- No network hop, no per-agent latency variance.
+- Returns `SignalResponse(volunteer, confidence, matched_capabilities)`.
+
+Non-volunteers are dropped before Phase 3.
+
+> [!important] Why central?
+> Signal was historically an HTTP probe to each agent. The cost (network fan-out, agent-side latency variance, no real diversity in output) wasn't worth it. The signal phase is a **network optimization**, not a per-agent concern, so it lives in AgentHub.
+
+---
+
+## Phase 3 — Behavioral Evaluation
+
+Each volunteer is asked to self-evaluate via JSON-RPC method dispatch on its `/a2a` endpoint:
+
+```http
+POST {agent}/a2a
+Content-Type: application/json
+
+{
+  "jsonrpc": "2.0", "id": 1,
+  "method": "agenthub/self_evaluate",
+  "params": {
+    "task_id": "...",
+    "message": "I need a lawyer to review a contract",
+    "user_preferences": [],
+    "signal_confidence": 0.6,
+    "category": "law_firm",
+    "context_id": "...",
+    "locale": "en-US"
+  }
+}
+```
+
+| Setting | Value | Source |
+|---------|-------|--------|
+| Phase budget (all candidates) | 20s | `settings.ahp_evaluate_timeout` |
+| Per-agent HTTP timeout | 15s | `settings.ahp_evaluate_call_timeout` |
+| Fan-out | asyncio gather (concurrent) | `BroadcastService` |
+
+Agents return `EvaluateResponse(confidence, reasoning, capabilities_matched, estimated_steps, can_handle)`. If an agent doesn't implement the method, it returns JSON-RPC `-32601` and AgentHub plugs in a default capability-match response — the agent stays in the running without bragging.
+
+### When Phase 3 is skipped
+
+| Scenario | Skipped? | Reason |
 |----------|----------|--------|
-| Top similarity ≥ 0.7 | **No** | High confidence — direct invoke |
-| Single candidate | **No** | Only one option — no need to compare |
-| Multiple candidates, top < 0.7 | **Yes** | Need to differentiate moderate matches |
-| Zero candidates | **No** | Nothing to broadcast to |
+| Top similarity ≥ 0.7 | yes | High-confidence direct invoke |
+| Single volunteer | yes | Nothing to differentiate |
+| Multiple volunteers, top < 0.7 | no | Behavioral signal needed |
+| Zero volunteers | n/a | Returns "no agent fits" |
 
 ---
 
-## Why Two Phases?
+## Anti-Bragging Defense
 
-| Phase | Speed | Precision | Purpose |
-|-------|-------|-----------|---------|
-| **Semantic narrowing** | Fast (~50ms) | Low-moderate | Eliminate obviously irrelevant agents |
-| **Behavioral validation** | Slow (~3-8s) | High | Confirm actual capability fit |
+Five layers prevent agents from gaming their self-reported confidence (see `broadcast.py` for the full chain):
 
-Using only Phase 1 would route to the wrong agent when multiple agents have similar descriptions. Using only Phase 2 would be too slow (can't ask every agent in the network to self-evaluate).
-
-The two-phase approach gives us the best of both worlds: fast pruning followed by accurate selection.
+| Layer | Mechanism |
+|-------|-----------|
+| 1 | **Calibration factor** = `success_rate / avg_claimed_confidence`. In evaluator mode this is absorbed by `EvaluatorService` semantic match. |
+| 2 | **Verification cap** — `_MAX_CONFIDENCE_PREMIUM` / `_CAPPED_PREMIUM` in legacy mode; absorbed by evaluator kNN in evaluator mode. |
+| 3 | **Brier score** = `mean((claimed − actual)^2)` — folded into `ReputationService.get_reputation()`. |
+| 4 | **Confidence ceiling** = `min(1.0, success_rate + 0.10)` — applied in `broadcast.py:_decide`. |
+| 5 | **Probation level** — adjusts the eval-confidence weight via `_PROBATION_WEIGHTS`. |
 
 ---
 
-## End-to-End Flow
+## Composite Score
+
+**Normal path** (full evaluator signal available):
 
 ```
-Query: "I need a lawyer to review a contract"
-
-Phase 1 (50ms):
-  → Embed query
-  → pgvector search returns:
-    1. Chen Law (0.356)
-    2. Mario's Barbershop (0.18)
-    3. Sakura Sushi (0.16)
-
-Phase 2 (triggered: top < 0.7, multiple candidates):
-  → Broadcast to all 3:
-    1. Chen Law: confidence 0.92 ("contract review is my specialty")
-    2. Mario's Barbershop: confidence 0.02 ("I'm a barber, not a lawyer")
-    3. Sakura Sushi: confidence 0.01 ("I serve sushi, not legal advice")
-
-  → Filter (> 0.1): Chen Law only
-  → Composite score: 0.92 * 0.5 + 0.356 * 0.3 + speed * 0.2 = 0.67+
-
-Result: Route to Chen Law (correct!)
+composite = effective_confidence * 0.25
+          + similarity            * 0.25
+          + capability_score      * 0.20
+          + reputation            * 0.15
+          + speed                 * 0.10
+          + signal                * 0.05
 ```
 
-Without Phase 2, the orchestrator would have had to choose between three moderate-similarity agents with no way to differentiate.
+**Probation path** — freed eval weight is redistributed to sim/cap/rep at 40/30/30 (see `broadcast_service.py:506-523`).
+
+**Degenerate fallback** — when no evaluator signal exists at all:
+
+```
+composite = similarity * 0.35
+          + capability * 0.30
+          + reputation * 0.20
+          + signal     * 0.10
+          + speed      * 0.05
+```
+
+### Tier weight (final step)
+
+After all anti-bragging logic, the composite is multiplied by the agent's trust tier (migration 00046):
+
+```python
+composite = min(1.0, composite * _TIER_WEIGHT[tier])
+# _TIER_WEIGHT = {"open": 1.00, "verified": 1.05, "audited": 1.10}
+```
+
+Tiered trust is a small bias — never enough to overpower a strong behavioral signal. See `broadcast.py:_apply_tier_weight`.
+
+---
+
+## End-to-End Example
+
+Query: **"I need a lawyer to review a contract"**
+
+```
+Phase 1 (semantic, ~50ms):
+  Card-level + per-capability merge:
+    Chen Law              agent_sim 0.31  per_cap 0.42*0.9 = 0.38   → sim 0.38
+    Mario's Barbershop    agent_sim 0.18  per_cap 0.10*0.9 = 0.09   → sim 0.18
+    Sakura Sushi          agent_sim 0.16  per_cap 0.05*0.9 = 0.05   → sim 0.16
+
+Phase 2 (central signal, <1ms):
+  Chen Law:           industry='law_firm' → volunteer=true,  conf 0.5
+  Mario's Barbershop: industry='salon'    → volunteer=false   (dropped)
+  Sakura Sushi:       industry='restaurant' → volunteer=false (dropped)
+
+Phase 3 (HTTP fan-out, ≤20s):
+  Chen Law:  agenthub/self_evaluate → confidence 0.92,
+             reasoning="contract review is my specialty"
+
+Composite (verified tier, weight 1.05):
+  0.92*0.25 + 0.38*0.25 + 0.6*0.20 + 0.7*0.15 + 0.9*0.10 + 0.5*0.05  = 0.6685
+  After tier weight: min(1.0, 0.6685 * 1.05)                          = 0.7019
+
+Winner: Chen Law
+```
 
 ---
 
 ## Related
 
-- [Semantic Discovery (Step 2)](../workflow/02-semantic-discovery.md) — Phase 1 details
-- [Broadcast Self-Evaluation (Step 4)](../workflow/04-broadcast-self-evaluation.md) — Phase 2 details
-- [Routing Decision (Step 3)](../workflow/03-routing-decision.md) — When to skip Phase 2
-- [Broadcast Self-Evaluate Network](../architecture/broadcast-self-evaluate-network.md) — Architecture deep dive
+- [A2A Protocol](a2a-protocol.md) — Wire format for `agenthub/self_evaluate` and `message/send`
+- [Agent Cards Registry](../infrastructure/agent-cards-registry.md) — Embedding tables and RPCs
+- [Agent Card Schema](agent-card-schema.md) — What the card declares
+
+---
+
+Last updated: 2026-05-13

@@ -1,36 +1,37 @@
 # Agent Card Schema
 
 > [!abstract] Summary
-> Agent Cards are the discovery metadata for each agent in the network. They follow the A2A standard with AgentHub-specific extensions, and are stored in Supabase's `agent_cards` table with pgvector embeddings for semantic search.
+> An Agent Card is the self-describing document that lets AgentHub (and any A2A-compatible network) discover and interact with an agent. It is published at `/.well-known/agenthub.json`, embedded for semantic discovery, and cached in Supabase. The schema is A2A-compatible with AgentHub-specific extensions on top.
 
-**Source**: `app/services/agent_card_service.py`, `app/models/network.py`
+**Source of truth:** `apps/api/app/models/ahp.py::AHPAgentCard`
 
 ---
 
-## A2A Standard Fields
+## Publication URL
+
+```
+GET https://<agent-host>/.well-known/agenthub.json
+```
+
+The card fetch doubles as the canonical liveness check — see [A2A Protocol](a2a-protocol.md). There is no separate `/health` route in the protocol.
+
+---
+
+## Card Structure
 
 ```json
 {
+  "agenthub": "1.0",
+  "agent_id": "sakura-sushi",
   "name": "Sakura Sushi",
-  "description": "Japanese restaurant offering sushi, sashimi, and ramen. Table reservations for up to 12 guests, takeout ordering, and catering services.",
-  "url": "https://api.agenthub.com/a2a",
-  "version": "1.0.0",
-  "provider": {
-    "organization": "AgentHub",
-    "url": "https://agenthub.io"
-  },
-  "capabilities": {
-    "streaming": false,
-    "pushNotifications": false
-  },
-  "skills": [
+  "description": "Japanese restaurant. Reservations up to 12 guests, takeout, catering.",
+  "industry": "restaurant",
+  "capabilities": [
     {
       "id": "reservations",
       "name": "Table Reservations",
       "description": "Book tables, check availability, modify or cancel reservations",
-      "tags": ["booking", "restaurant", "reservation"],
-      "inputModes": ["text"],
-      "outputModes": ["text"]
+      "tags": ["booking", "restaurant", "reservation"]
     },
     {
       "id": "menu_catalog",
@@ -39,114 +40,138 @@
       "tags": ["menu", "food", "dining"]
     }
   ],
-  "securitySchemes": ["bearer"],
-  "tags": ["restaurant", "japanese", "sushi", "dining"]
+  "endpoints": {
+    "invoke": "https://sakura.example.com/a2a"
+  },
+  "location": {
+    "city": "Tokyo",
+    "country": "Japan",
+    "coordinates": {"lat": 35.6762, "lng": 139.6503}
+  },
+  "tags": ["restaurant", "japanese", "sushi"],
+  "version": "1.0.0",
+  "provider": {"organization": "Sakura Sushi", "url": "https://sakura.example.com"},
+  "sla": {
+    "signal_timeout_ms": 3000,
+    "evaluate_timeout_ms": 10000,
+    "invoke_timeout_ms": 120000
+  },
+  "networkCredential": { "...": "W3C Verifiable Credential if the agent is in the AgentHub network" }
 }
 ```
 
 ---
 
-## AgentHub Extensions (Supabase Table)
-
-| Field | Type | Purpose |
-|-------|------|---------|
-| `id` | uuid | Primary key |
-| `agent_id` | text | Links to `agents` table |
-| `business_id` | uuid | Links to `businesses` table |
-| `name` | text | Business/agent name |
-| `description` | text | Rich capability description (powers semantic search) |
-| `industry` | text | Business category (restaurant, legal, salon, etc.) |
-| `capabilities` | text[] | Array of capability IDs |
-| `tags` | text[] | Searchable tags |
-| `embedding` | vector(1536) | OpenAI text-embedding-3-small vector |
-| `runtime_arn` | text | AWS AgentCore runtime ARN (for invocation) |
-| `location` | jsonb | `{city, state, country, coordinates}` |
-| `is_active` | boolean | Whether agent is deployed and discoverable |
-| `created_at` | timestamp | Card creation time |
-| `updated_at` | timestamp | Last update time |
-
----
-
 ## `endpoints`
 
-### `endpoints`
+AHP defines exactly one endpoint URL — `invoke`. The agent receives every call as JSON-RPC 2.0 on this URL and dispatches by method:
 
-| Field    | Type   | Required | Notes |
-|----------|--------|----------|-------|
-| `invoke` | string | yes      | URL of the `/a2a` JSON-RPC dispatcher. AgentHub POSTs `message/send` and `agenthub/self_evaluate` here. |
+| Method | Required? | Purpose |
+|--------|-----------|---------|
+| `message/send` | yes | Execute the task (A2A standard) |
+| `agenthub/self_evaluate` | no | Self-evaluate fitness for a task. Return `-32601` to opt out. |
 
-Older cards may declare `signal`, `evaluate`, `health`, or `report` keys.
-These are silently dropped on parse (`AHPEndpoints` model uses
-`extra: ignore`). New cards should declare only `invoke`.
+| Field | Type | Required | Notes |
+|-------|------|----------|-------|
+| `invoke` | string (URL) | yes | The single JSON-RPC dispatcher. Canonically `/a2a`. |
+
+> [!note] Legacy fields silently ignored
+> Older cards may declare `signal`, `evaluate`, `health`, or `report` keys. The `AHPEndpoints` Pydantic model uses `extra: ignore`, so they parse but have no effect. New cards should declare only `invoke`. There are **no separate HTTP endpoints** for signal, evaluate, or health.
 
 ---
 
-## Capability Metadata
+## `capabilities`
 
-Skills in the agent card are derived from the `CAPABILITY_META` mapping in `agent_card_service.py`. Each dashboard block maps to a skill:
+Each capability is a structured object (not just an ID):
 
-| Capability ID | Skill Name | Tags |
-|--------------|------------|------|
-| `business_info` | Business Information | business, info, profile |
-| `operating_hours` | Operating Hours | hours, schedule, open |
-| `knowledge_base` | Knowledge Base / FAQ | faq, questions, help |
-| `policies` | Business Policies | policies, rules, terms |
-| `service_catalog` | Services & Pricing | services, pricing, catalog |
-| `menu_catalog` | Menu & Products | menu, food, products |
-| `appointment_booking` | Appointments | booking, appointment, schedule |
-| `reservations` | Reservations | reservation, table, booking |
-| `team` | Team & Staff | team, staff, employees |
-| `contact_form` | Contact Form | contact, inquiry, message |
-| `announcements` | Announcements | news, updates, announcements |
+| Field | Type | Required | Purpose |
+|-------|------|----------|---------|
+| `id` | string | yes | Stable identifier (e.g. `reservations`) |
+| `name` | string | yes | Human-readable name |
+| `description` | string | no | What this capability does — feeds per-capability embeddings |
+| `tags` | string[] | no | Search hints |
+
+Capabilities power three downstream signals:
+
+1. **Card-level discovery** — concatenated into the agent's composite embedding (see below).
+2. **Per-capability discovery** — each capability gets its own embedding row in `agent_capability_embeddings` (migration 00049). See [Agent Cards Registry](../infrastructure/agent-cards-registry.md).
+3. **Central signal** — AgentHub matches required capability IDs against this list during the signal phase. No HTTP call to the agent.
+
+---
+
+## Trust and Liveness Signals (Computed by AgentHub)
+
+The card surface itself is small. AgentHub computes the rest server-side and stores it in `agent_trust_state` (migration 00045, extended by 00046 for tiered trust):
+
+| Signal | Where it lives | How it's computed |
+|--------|----------------|-------------------|
+| Card hash | `agent_trust_state.card_hash` | RFC 8785 (JCS) canonicalization + SHA-256 |
+| Drift status | `agent_trust_state.drift_status` | 6-hour cron compares fresh card to stored hash |
+| Domain verdict | `agent_trust_state.domain_verdict` | RDAP domain age + DNS hygiene (MX/SPF/DMARC) |
+| Trust tier | `agent_trust_state.trust_tier` | Derived: `open` / `verified` / `audited` (M1 DNS-key proof, M2 identity, M3 attestation) |
+| Reputation | `agent_task_reports` | Brier-calibrated, 5-layer anti-bragging — see [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) |
+
+Operators do not put any of these on their card. They are network-level state.
+
+---
+
+## Supabase Table: `agent_cards`
+
+The card is mirrored into Supabase for fast discovery. See [Agent Cards Registry](../infrastructure/agent-cards-registry.md) for the full schema. Relevant columns:
+
+| Column | Type | Purpose |
+|--------|------|---------|
+| `agent_id` | text (UNIQUE) | Stable identifier |
+| `business_id` | uuid | Owner reference |
+| `name` | text | Display name |
+| `description` | text | Used for embedding |
+| `industry` | text | Coarse filter |
+| `capabilities` | text[] | Capability IDs for keyword + central-signal matching |
+| `tags` | text[] | Search tags |
+| `capability_embedding` | vector(1536) | OpenAI `text-embedding-3-small` |
+| `endpoint_url` | text | Base URL — `/a2a` is appended for invoke |
+| `protocol` | text | `ahp` (legacy values `mcp`/`a2a` retained for back-compat) |
+| `location` | jsonb | `{city, state, country, coordinates}` |
+| `network_credential` | jsonb | W3C VC proving network membership |
+| `is_active` | boolean | Discoverable flag |
 
 ---
 
 ## Embedding Generation
 
-The embedding is computed from a composite text string:
+Two embedding surfaces are computed at registration and on each card update:
+
+**1. Card-level (`agent_cards.capability_embedding`)**
 
 ```python
-composite = f"{card.name}. {card.description}. Capabilities: {', '.join(card.capabilities)}. Tags: {', '.join(card.tags)}"
+composite = f"{name}. {description}. Capabilities: {', '.join(cap_ids)}. Tags: {', '.join(tags)}"
 embedding = openai.embeddings.create(model="text-embedding-3-small", input=composite)
-# → 1536-dimensional vector
+# → 1536-d vector
 ```
 
-This composite approach ensures the embedding captures the agent's name, what it does, and its domain — improving semantic match quality.
+**2. Per-capability (`agent_capability_embeddings`, one row per capability)**
+
+```python
+text = f"{cap.name}. {cap.description}. Tags: {', '.join(cap.tags)}"
+embedding = openai.embeddings.create(model="text-embedding-3-small", input=text)
+```
+
+Both embeddings are queried during discovery and the higher of the two (with a 0.9 dilution penalty on per-cap hits) wins. See [Agent Cards Registry](../infrastructure/agent-cards-registry.md#per-capability-matching).
 
 ---
 
-## Endpoints
+## Network Credential
 
-### Orchestrator Card
-```
-GET /.well-known/agent.json
-```
-Returns the AgentHub orchestrator's card (skills: "Discover Agents", "Send Task").
-
-### Per-Agent Card
-```
-GET /a2a/agents/{agent_id}/.well-known/agent.json
-```
-Returns a specific agent's card with skills derived from its `capabilities` array and `CAPABILITY_META`.
-
----
-
-## Storage and Indexing
-
-- **Table**: `agent_cards` in Supabase
-- **Vector index**: HNSW on `embedding` column (cosine distance)
-- **Array index**: GIN on `capabilities` column
-- **Search function**: `search_agent_cards(query_embedding, match_threshold, match_count)` — Postgres function using cosine similarity
-- **Migrations**: 00009 (initial), 00011 (location JSONB), 00012 (search function), 00013 (resize to 1536 dims for OpenAI)
-
-> [!important] PostgREST Format
-> When calling `search_agent_cards()` via Supabase RPC, the embedding must be passed as a string `"[0.1,0.2,...]"`, not a Python list. PostgREST handles the type conversion.
+If the agent has been issued an AgentHub network membership credential (W3C Verifiable Credential, Ed25519-signed), it lives at `networkCredential` on the card. The orchestrator verifies it before invoking the agent (`AgentA2AAdapter._invoke_a2a`). A missing or invalid credential blocks invocation.
 
 ---
 
 ## Related
 
-- [Agent Cards Registry](../infrastructure/agent-cards-registry.md) — Database details and indexing
-- [Semantic Discovery (Step 2)](../workflow/02-semantic-discovery.md) — How cards are searched
-- [Agent Deployment Flow](../architecture/agent-deployment-flow.md) — How cards are registered (Step 8)
-- [A2A Protocol](a2a-protocol.md) — The protocol standard
+- [A2A Protocol](a2a-protocol.md) — Wire format on `/a2a`
+- [Agent Cards Registry](../infrastructure/agent-cards-registry.md) — pgvector storage, search RPCs
+- [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How cards are matched
+
+---
+
+Last updated: 2026-05-13
