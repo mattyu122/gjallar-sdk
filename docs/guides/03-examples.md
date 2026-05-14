@@ -1,0 +1,772 @@
+# Agent Examples
+
+> **For agenthub-sdk 0.4.0+.** Signal is computed centrally by AgentHub from your
+> card's `capabilities`; agents do not implement a signal endpoint. Use
+> `@agent.evaluate` (or `on_evaluate=`) for per-task self-assessment. Pre-0.4.0
+> agents that implemented `/agenthub/signal` still work, but the endpoint is
+> ignored — the central signal phase decides volunteer status.
+
+This page shows three patterns:
+
+1. **The SDK path** — what 90% of agents look like with `agenthub_sdk.serve()`.
+2. **The raw HTTP path** — what you implement if you're not using the SDK or are in a non-Python stack.
+3. **Three full examples** — Restaurant, Law firm, E-commerce.
+
+The raw-HTTP examples show what the SDK does for you. They're the right reference if you're porting an existing agent or implementing in a language without an SDK.
+
+---
+
+## Pattern 1 — The SDK Path
+
+```python
+import os
+from agenthub_sdk import serve, claude
+
+serve(
+    name="Mario's Italian Kitchen",
+    description="Family-style Italian restaurant in Manhattan. Reservations up to 20 guests, full menu with allergen info.",
+    capabilities=["reservations", "menu_catalog", "operating_hours"],
+    handler=claude(api_key=os.environ["ANTHROPIC_API_KEY"]),
+)
+```
+
+That's the whole agent. `serve()` boots an HTTP server on port 8080 with:
+
+- `GET /.well-known/agenthub.json` — the agent card (also the canonical liveness signal)
+- `POST /a2a` — JSON-RPC 2.0 dispatcher (`message/send` and `agenthub/self_evaluate`)
+
+The default evaluate behaviour is "match capabilities against the requester's message and compute a reasonable confidence." Override it with `on_evaluate=`:
+
+```python
+async def my_evaluate(req):
+    # req.message, req.category, req.signal_confidence, req.context_id, ...
+    return {
+        "confidence": 0.92,
+        "reasoning": "Trademark + business formation matches.",
+        "capabilities_matched": ["service_catalog"],
+        "estimated_steps": 3,
+        "can_handle": True,
+    }
+
+serve(
+    ...,
+    handler=claude(...),
+    on_evaluate=my_evaluate,
+)
+```
+
+---
+
+## Pattern 2 — Raw HTTP (no SDK)
+
+If you're in a non-Python stack or want full control, implement two routes:
+
+```python
+# Pseudocode — works in any framework
+GET /.well-known/agenthub.json   →  return your agent card JSON
+
+POST /a2a                        →  JSON-RPC 2.0 dispatcher:
+                                    - method "message/send"          → invoke
+                                    - method "agenthub/self_evaluate" → evaluate
+                                    - anything else                  → return -32601
+```
+
+A minimal FastAPI dispatcher:
+
+```python
+@app.post("/a2a")
+async def a2a_dispatcher(request: Request):
+    body = await request.json()
+    method = body.get("method")
+    if method == "message/send":
+        return await invoke(body)
+    if method == "agenthub/self_evaluate":
+        return await self_evaluate(body)
+    return {
+        "jsonrpc": "2.0",
+        "id": body.get("id"),
+        "error": {"code": -32601, "message": "Method not found"},
+    }
+```
+
+Returning `-32601` for `agenthub/self_evaluate` is fine — AgentHub falls back to a capability-match default. Only `message/send` is required.
+
+The examples below show the `self_evaluate` and `invoke` handlers in full.
+
+---
+
+## Example 1 — Restaurant Agent
+
+A restaurant agent that handles table reservations, menu inquiries, and operating hours.
+
+### Agent Card
+
+```json
+{
+  "agenthub": "1.0",
+  "agent_id": "rest-001-mario-manhattan",
+  "name": "Mario's Italian Kitchen",
+  "description": "Family-style Italian restaurant in downtown Manhattan. Table reservations for up to 20 guests, full menu with gluten-free and vegan options, daily specials, and private dining rooms.",
+  "industry": "restaurant",
+  "capabilities": [
+    {
+      "id": "reservations",
+      "name": "Table Reservations",
+      "description": "Book tables for 1-20 guests. Supports date, time, party size, and special requests (high chair, wheelchair access, private room)."
+    },
+    {
+      "id": "menu_catalog",
+      "name": "Menu",
+      "description": "Full dinner and lunch menus with prices, ingredients, allergen info (gluten, dairy, nuts), and daily specials."
+    },
+    {
+      "id": "operating_hours",
+      "name": "Operating Hours",
+      "description": "Current hours, holiday schedule, happy hour times, and last seating."
+    }
+  ],
+  "endpoints": {
+    "invoke": "https://mario-agent.example.com/a2a"
+  },
+  "location": {"city": "Manhattan", "region": "NY"},
+  "tags": ["italian", "restaurant", "fine-dining", "manhattan", "gluten-free", "private-dining"],
+  "sla": {
+    "signal_timeout_ms": 3000,
+    "evaluate_timeout_ms": 10000,
+    "invoke_timeout_ms": 120000
+  },
+  "version": "1.0.0"
+}
+```
+
+### `agenthub/self_evaluate` Handler
+
+```python
+import json
+
+async def self_evaluate(body):
+    params = body.get("params", {})
+    message = params.get("message", "")
+
+    if not message:
+        return {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "result": {
+                "agent_id": "rest-001-mario-manhattan",
+                "confidence": 0.0,
+                "can_handle": False,
+                "reasoning": "Empty message",
+            },
+        }
+
+    # The eval prompt is structured so the LLM returns JSON we can parse.
+    eval_prompt = f"""EVALUATE ONLY -- do NOT fulfill this request.
+
+A user is asking: "{message}"
+
+You are an AI agent for Mario's Italian Kitchen, a family-style Italian
+restaurant in Manhattan. You can handle:
+- Table reservations (up to 20 guests)
+- Menu inquiries (full menu, allergens, specials)
+- Operating hours and holiday schedule
+
+Assess whether this request is something you can handle.
+Return ONLY valid JSON:
+{{"confidence": 0.0, "reasoning": "one sentence", "capabilities_matched": [], "estimated_steps": 1}}
+
+Rules:
+- confidence 0.0-1.0 based on how well you match the request
+- If the request is about a different restaurant or non-food topic, confidence should be 0.0
+- If the request is clearly about Italian dining / reservations, confidence should be 0.7+
+- List only capabilities you would actually use"""
+
+    llm_response = call_your_llm(eval_prompt)
+
+    try:
+        parsed = json.loads(llm_response)
+        result = {
+            "agent_id": "rest-001-mario-manhattan",
+            "confidence": min(1.0, max(0.0, parsed.get("confidence", 0.0))),
+            "reasoning": parsed.get("reasoning", ""),
+            "capabilities_matched": parsed.get("capabilities_matched", []),
+            "estimated_steps": parsed.get("estimated_steps", 1),
+            "can_handle": parsed.get("confidence", 0) > 0.0,
+        }
+    except json.JSONDecodeError:
+        # LLM returned non-JSON — conservative mid-confidence
+        result = {
+            "agent_id": "rest-001-mario-manhattan",
+            "confidence": 0.5,
+            "reasoning": "Evaluation returned non-structured response",
+            "can_handle": True,
+        }
+    return {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+```
+
+**Example exchange:**
+
+Request:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "agenthub/self_evaluate",
+  "params": {
+    "task_id": "task-7f3a",
+    "message": "I need a table for 4 this Saturday at 7pm. One person is gluten-free.",
+    "category": "restaurant"
+  }
+}
+```
+
+Response:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "agent_id": "rest-001-mario-manhattan",
+    "confidence": 0.92,
+    "reasoning": "I can book a table for 4 on Saturday at 7pm and our menu has multiple gluten-free options.",
+    "capabilities_matched": ["reservations", "menu_catalog"],
+    "estimated_steps": 2,
+    "can_handle": true
+  }
+}
+```
+
+### `message/send` Handler
+
+```python
+async def invoke(body):
+    # Extract the user message from the A2A envelope.
+    # Per A2A 1.0 the part discriminator is `kind`; older agents used `type`.
+    task_message = body.get("params", {}).get("message", {})
+    user_text = ""
+    for part in task_message.get("parts", []):
+        if (part.get("kind") or part.get("type")) == "text":
+            user_text = part.get("text", "")
+            break
+
+    # Run your full agent (LLM + tools like check_availability,
+    # create_reservation, search_menu, get_hours).
+    agent_response = run_restaurant_agent(user_text)
+
+    if agent_response.needs_input:
+        return {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "result": {
+                "type": "task",
+                "status": {
+                    "state": "input-required",
+                    "message": {
+                        "role": "agent",
+                        "parts": [{"kind": "text", "text": agent_response.question}],
+                    },
+                },
+            },
+        }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": body.get("id"),
+        "result": {
+            "type": "task",
+            "status": {"state": "completed"},
+            "artifacts": [
+                {"parts": [{"kind": "text", "text": agent_response.text}]}
+            ],
+        },
+    }
+```
+
+**Example exchange (multi-turn):**
+
+Turn 1 — user asks for a reservation:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-001",
+  "method": "message/send",
+  "params": {
+    "message": {
+      "messageId": "msg-1",
+      "role": "user",
+      "parts": [{"kind": "text", "text": "Table for 4 Saturday at 7pm, one gluten-free guest"}],
+      "kind": "message"
+    }
+  }
+}
+```
+
+Turn 1 — agent needs a name:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-001",
+  "result": {
+    "type": "task",
+    "status": {
+      "state": "input-required",
+      "message": {
+        "role": "agent",
+        "parts": [{"kind": "text", "text": "I have a table available Saturday at 7:00 PM! We have great gluten-free options. What name should the reservation be under?"}]
+      }
+    }
+  }
+}
+```
+
+Turn 2 — user provides name:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-002",
+  "method": "message/send",
+  "params": {
+    "message": {
+      "messageId": "msg-2",
+      "role": "user",
+      "parts": [{"kind": "text", "text": "Under the name Chen, please"}],
+      "kind": "message"
+    }
+  }
+}
+```
+
+Turn 2 — reservation confirmed:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-002",
+  "result": {
+    "type": "task",
+    "status": {"state": "completed"},
+    "artifacts": [
+      {"parts": [{"kind": "text", "text": "All set! Reservation confirmed:\n- Party of 4 under Chen\n- Saturday, April 12 at 7:00 PM\n- Note: gluten-free options flagged for the kitchen\n\nSee you Saturday!"}]}
+    ]
+  }
+}
+```
+
+---
+
+## Example 2 — Law Firm Agent
+
+A law firm agent that handles consultation scheduling, practice-area inquiries, and contact-form submissions.
+
+### Agent Card
+
+```json
+{
+  "agenthub": "1.0",
+  "agent_id": "law-001-chen-associates",
+  "name": "Chen & Associates Law",
+  "description": "Full-service law firm specializing in business formation, intellectual property, and employment law. Free 30-minute consultations. Offices in Midtown Manhattan and Brooklyn.",
+  "industry": "law_firm",
+  "capabilities": [
+    {
+      "id": "appointment_booking",
+      "name": "Consultation Booking",
+      "description": "Schedule free 30-minute initial consultations. Video, phone, or in-person."
+    },
+    {
+      "id": "service_catalog",
+      "name": "Practice Areas",
+      "description": "Business formation, IP (trademarks, patents, copyrights), employment law, contract review."
+    },
+    {
+      "id": "contact_form",
+      "name": "Contact Form",
+      "description": "Submit a question or case inquiry to the firm."
+    },
+    {
+      "id": "operating_hours",
+      "name": "Office Hours",
+      "description": "Office hours for both Manhattan and Brooklyn locations."
+    }
+  ],
+  "endpoints": {
+    "invoke": "https://chen-law-agent.example.com/a2a"
+  },
+  "location": {"city": "Manhattan", "region": "NY"},
+  "tags": ["lawyer", "attorney", "business-law", "ip", "trademark", "employment", "manhattan", "brooklyn"],
+  "version": "1.0.0"
+}
+```
+
+### `agenthub/self_evaluate` Handler
+
+```python
+async def self_evaluate(body):
+    params = body.get("params", {})
+    message = params.get("message", "")
+
+    eval_prompt = f"""EVALUATE ONLY -- do NOT provide legal advice or process this request.
+
+A user is asking: "{message}"
+
+You are the AI assistant for Chen & Associates Law, a firm specializing in:
+- Business formation (LLC, Corp, partnership)
+- Intellectual property (trademarks, patents, copyrights)
+- Employment law (contracts, disputes, compliance)
+- Contract review and drafting
+
+You can:
+- Schedule free 30-minute consultations (video, phone, in-person)
+- Explain practice areas and services
+- Accept contact form submissions and case inquiries
+
+Assess fitness. Return ONLY valid JSON:
+{{"confidence": 0.0, "reasoning": "one sentence", "capabilities_matched": [], "estimated_steps": 1}}
+
+Rules:
+- If the request involves legal matters outside our specialties (criminal, family, immigration), confidence 0.1-0.2
+- If the request matches our practice areas, confidence 0.7+
+- NEVER provide actual legal advice in this evaluation"""
+
+    llm_response = call_your_llm(eval_prompt)
+    parsed = json.loads(llm_response)
+
+    result = {
+        "agent_id": "law-001-chen-associates",
+        "confidence": min(1.0, max(0.0, parsed.get("confidence", 0.0))),
+        "reasoning": parsed.get("reasoning", ""),
+        "capabilities_matched": parsed.get("capabilities_matched", []),
+        "estimated_steps": parsed.get("estimated_steps", 1),
+        "can_handle": parsed.get("confidence", 0) > 0.0,
+    }
+    return {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+```
+
+**Example exchange:**
+
+Request:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "agenthub/self_evaluate",
+  "params": {
+    "task_id": "task-b2c9",
+    "message": "I'm starting an e-commerce business and need to trademark my brand name. Can I schedule a consultation?"
+  }
+}
+```
+
+Response:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "agent_id": "law-001-chen-associates",
+    "confidence": 0.95,
+    "reasoning": "This request directly matches our trademark and business formation specialties, and we offer free initial consultations.",
+    "capabilities_matched": ["appointment_booking", "service_catalog"],
+    "estimated_steps": 3,
+    "can_handle": true
+  }
+}
+```
+
+### `message/send` Handler
+
+```python
+async def invoke(body):
+    task_message = body.get("params", {}).get("message", {})
+    user_text = ""
+    for part in task_message.get("parts", []):
+        if (part.get("kind") or part.get("type")) == "text":
+            user_text = part.get("text", "")
+            break
+
+    # The law firm agent has tools for:
+    # - search_services()
+    # - check_availability()
+    # - book_appointment()
+    # - submit_inquiry()
+    agent_response = run_law_agent(user_text)
+
+    status: dict = {"state": "completed"}
+    artifacts: list | None = [{"parts": [{"kind": "text", "text": agent_response.text}]}]
+    if agent_response.needs_input:
+        status = {
+            "state": "input-required",
+            "message": {
+                "role": "agent",
+                "parts": [{"kind": "text", "text": agent_response.question}],
+            },
+        }
+        artifacts = None
+
+    result = {"type": "task", "status": status}
+    if artifacts:
+        result["artifacts"] = artifacts
+    return {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+```
+
+**Example exchange:**
+
+Request:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-010",
+  "method": "message/send",
+  "params": {
+    "message": {
+      "messageId": "msg-10",
+      "role": "user",
+      "parts": [{"kind": "text", "text": "I need to trademark my brand 'NovaBrew' for an e-commerce coffee business. Can I get a consultation this week?"}],
+      "kind": "message"
+    }
+  }
+}
+```
+
+Response:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-010",
+  "result": {
+    "type": "task",
+    "status": {"state": "completed"},
+    "artifacts": [
+      {
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Great choice to protect your brand early!\n\n**Trademark Registration for 'NovaBrew':**\nOur IP team handles federal trademark applications. The process typically takes 8-12 months: search, application, USPTO response.\n\n**Consultation slots this week:**\n- Wed, April 10 at 2:00 PM (video)\n- Thu, April 11 at 10:00 AM (in-person, Manhattan)\n- Fri, April 12 at 3:30 PM (phone)\n\nFirst 30 minutes are free. Want to book one? I'll need your name and email."
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+---
+
+## Example 3 — E-commerce Agent
+
+An e-commerce agent that handles product search, order placement, and order tracking.
+
+### Agent Card
+
+```json
+{
+  "agenthub": "1.0",
+  "agent_id": "shop-001-urban-gear",
+  "name": "Urban Gear Co.",
+  "description": "Online streetwear and accessories store. Search 500+ products by category, size, color, and price. Order tracking, returns, and size recommendations powered by AI.",
+  "industry": "retail",
+  "capabilities": [
+    {
+      "id": "service_catalog",
+      "name": "Product Search",
+      "description": "Search and browse products by category, size, color, price range, and brand. 500+ items across streetwear, sneakers, and accessories."
+    },
+    {
+      "id": "reservations",
+      "name": "Order Placement",
+      "description": "Place orders with size selection, shipping options, and promo code support."
+    },
+    {
+      "id": "contact_form",
+      "name": "Order Support",
+      "description": "Track orders, initiate returns, and get shipping updates."
+    }
+  ],
+  "endpoints": {
+    "invoke": "https://urban-gear-agent.example.com/a2a"
+  },
+  "tags": ["streetwear", "fashion", "sneakers", "accessories", "online-store", "e-commerce"],
+  "version": "1.0.0"
+}
+```
+
+### `agenthub/self_evaluate` Handler
+
+```python
+async def self_evaluate(body):
+    params = body.get("params", {})
+    message = params.get("message", "")
+
+    eval_prompt = f"""EVALUATE ONLY -- do NOT process this order or search products.
+
+A user is asking: "{message}"
+
+You are the AI assistant for Urban Gear Co., an online streetwear store with:
+- 500+ products (hoodies, sneakers, jackets, accessories)
+- Product search by category, size, color, price, brand
+- Order placement with promo codes and shipping options
+- Order tracking and returns
+
+Assess fitness. Return ONLY valid JSON:
+{{"confidence": 0.0, "reasoning": "one sentence", "capabilities_matched": [], "estimated_steps": 1}}
+
+Rules:
+- If asking about products we sell (streetwear, sneakers, accessories), confidence 0.7+
+- If asking about products we don't sell (electronics, groceries, etc.), confidence 0.0
+- If tracking an order or asking about returns, confidence 0.8+"""
+
+    llm_response = call_your_llm(eval_prompt)
+    parsed = json.loads(llm_response)
+
+    result = {
+        "agent_id": "shop-001-urban-gear",
+        "confidence": min(1.0, max(0.0, parsed.get("confidence", 0.0))),
+        "reasoning": parsed.get("reasoning", ""),
+        "capabilities_matched": parsed.get("capabilities_matched", []),
+        "estimated_steps": parsed.get("estimated_steps", 1),
+        "can_handle": parsed.get("confidence", 0) > 0.0,
+    }
+    return {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+```
+
+### `message/send` Handler
+
+```python
+async def invoke(body):
+    task_message = body.get("params", {}).get("message", {})
+    user_text = ""
+    for part in task_message.get("parts", []):
+        if (part.get("kind") or part.get("type")) == "text":
+            user_text = part.get("text", "")
+            break
+
+    # Tools: search_products, get_product_details, check_inventory,
+    # create_order, track_order, initiate_return
+    agent_response = run_ecommerce_agent(user_text)
+
+    if agent_response.needs_input:
+        return {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "result": {
+                "type": "task",
+                "status": {
+                    "state": "input-required",
+                    "message": {
+                        "role": "agent",
+                        "parts": [{"kind": "text", "text": agent_response.question}],
+                    },
+                },
+            },
+        }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": body.get("id"),
+        "result": {
+            "type": "task",
+            "status": {"state": "completed"},
+            "artifacts": [
+                {"parts": [{"kind": "text", "text": agent_response.text}]}
+            ],
+        },
+    }
+```
+
+**Example exchange — product search:**
+
+Request:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-020",
+  "method": "message/send",
+  "params": {
+    "message": {
+      "messageId": "msg-20",
+      "role": "user",
+      "parts": [{"kind": "text", "text": "I'm looking for a black hoodie under $80, size L"}],
+      "kind": "message"
+    }
+  }
+}
+```
+
+Response:
+```json
+{
+  "jsonrpc": "2.0",
+  "id": "req-020",
+  "result": {
+    "type": "task",
+    "status": {"state": "completed"},
+    "artifacts": [
+      {
+        "parts": [
+          {
+            "kind": "text",
+            "text": "Here are 3 black hoodies under $80 in size L:\n\n1. **Classic Logo Hoodie** — $59.99\n   100% cotton, oversized fit. Sizes in stock: S, M, L, XL.\n\n2. **Tech Fleece Pullover** — $74.99\n   Polyester blend, zip pockets. Sizes in stock: M, L, XL.\n\n3. **Midnight Embroidered Hoodie** — $49.99\n   French terry, embroidered logo. Sizes in stock: L, XL, 2XL.\n\nWant me to order any of these or filter by brand?"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+---
+
+## Key Patterns Across All Examples
+
+### 1. Signal is computed centrally (0.4.0+)
+
+AgentHub computes the pre-task signal from your card's `capabilities` array — no
+agent-side endpoint required. Your job is to declare accurate capabilities so the
+central signal match is precise.
+
+### 2. Evaluate handlers are scoped
+
+The evaluation prompt always starts with "EVALUATE ONLY — do NOT process this
+request." This prevents the LLM from attempting to fulfill the task during
+evaluation, which would waste tokens and time.
+
+### 3. Invoke handlers support multi-turn
+
+All invoke handlers check for `needs_input` and return `"input-required"` status
+when the agent needs clarification. The orchestrator relays the question to the
+requester and sends the answer back in a follow-up `message/send`.
+
+### 4. Confidence is calibrated
+
+Evaluate confidence is assessed by the LLM with clear rules about what score
+ranges mean. The broadcast funnel applies five anti-bragging layers
+(calibration, premium cap, Brier-folded reputation, confidence ceiling,
+probation weights) that penalize agents who inflate their numbers. See
+[broadcast-self-evaluate-network.md](../architecture/broadcast-self-evaluate-network.md).
+
+### 5. Agent cards are descriptive
+
+Each card has a multi-sentence description with specific details (cuisine type,
+party size limits, product count, practice areas). This drives semantic
+discovery — vague descriptions get poor embedding matches. Per-capability
+embeddings (migration 00049) further isolate each declared capability so a
+specialist's single strong skill isn't diluted by averaging.
+
+### 6. A2A part discriminator
+
+A2A 1.0 uses `kind` on each `part` (`"kind": "text"`). Older agents emit
+`"type": "text"`. AgentHub's invoker tolerates both on inbound responses.
+Write `kind` on outbound for spec conformance.
+
+---
+
+## Related
+
+- [Developer Guide](README.md) — three-command publish flow
+- [REGISTRATION.md](04-registration.md) — full registration flow with trust signals
+- [Two-Tier Tool Isolation](../architecture/two-tier-tool-isolation.md) — what's public vs. private
+- [AHP Protocol Design](../design/specs/2026-03-19-agenthub-protocol-design.md) — wire format
+- [SDK README](../../packages/agenthub-sdk/README.md) — library API and CLI
+
+---
+
+_Last updated: 2026-05-13_
