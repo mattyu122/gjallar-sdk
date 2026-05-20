@@ -42,7 +42,7 @@ an issue.
 
 **Discovery mode** — Orchestrator's full ReAct loop, used when no agent is locked in for the conversation. The orchestrator decides which tools to call.
 
-**Direct mode** — Bypass the orchestrator LLM. When the previous turn locked in an agent, the next user message goes straight to that agent over A2A. Saves an LLM hop. See `orchestrator.py:handle_direct`.
+**Direct mode** — Bypass the orchestrator LLM. When the previous turn locked in an agent (via `NetworkTaskRequest.pinned_agent_id`), the next user message goes straight to that agent over A2A. Saves an LLM hop. See `OrchestratorDirectMixin.handle_direct` in `orchestrator_direct.py` (extracted from `orchestrator.py` 2026-05-20 as part of a file-size refactor — `OrchestratorAgent` inherits the mixin, so the call site `orch.handle_direct(...)` still works).
 
 **Unified Routing Layer (URL)** — New code-side router under `apps/api/app/services/pipeline/routing/`. Composes 4 evaluators (similarity, trust, user-context, density) and a 13-clause decision table to pick the right funnel depth automatically. Runs in **shadow mode** today — every `find_agents` call also fires `RoutingLayer.route()` for telemetry, but the LLM still uses legacy paths. Phase 4 will swap to inline dispatch. See [`workflow/03c-unified-routing-layer.md`](workflow/03c-unified-routing-layer.md) and [`design/specs/2026-05-12-unified-routing-layer-design.md`](design/specs/2026-05-12-unified-routing-layer-design.md).
 
