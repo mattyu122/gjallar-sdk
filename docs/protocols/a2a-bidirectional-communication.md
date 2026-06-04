@@ -8,7 +8,7 @@
 ## The Pattern
 
 ```
-Requester (human or AI)        AgentHub Orchestrator         Agent
+Requester (human or AI)        Gjall Orchestrator         Agent
        │                              │                        │
        │  POST /api/v1/network/...    │                        │
        │  "I want a reservation"      │                        │
@@ -50,7 +50,7 @@ Both fields live on `params.message` (A2A 1.0 spec):
 
 | Field | Scope | Lifetime |
 |-------|-------|----------|
-| `contextId` | A whole conversation, possibly spanning many tasks | Stable across turns; mirrored under `metadata.agenthub.contextId` |
+| `contextId` | A whole conversation, possibly spanning many tasks | Stable across turns; mirrored under `metadata.gjall.contextId` |
 | `taskId` | One in-flight task within that conversation | Lives until the task reaches `completed` / `failed` / `canceled` |
 
 Pass both fields back to the same agent and it can rehydrate per-conversation state (calibration loops, accumulated user preferences, prior tool results).
@@ -119,7 +119,7 @@ POST /a2a
 }
 ```
 
-**AgentHub REST shortcut (used by `/chat`):**
+**Gjall REST shortcut (used by `/chat`):**
 
 ```
 POST /api/v1/network/task/{task_id}/continue

@@ -1,0 +1,356 @@
+"""The one-call surface for the 90% use case.
+
+Most agents want a single entry: "here is my handler, run it and speak Gjall."
+`serve()` is that entry. Internally it constructs an ``GjallAgent`` and forwards
+to the existing runtime, so both APIs share one implementation and one set of
+protocol guarantees.
+
+Example::
+
+    from gjall import serve, claude
+    import os
+
+    serve(
+        name="Bella Italia",
+        description="Italian restaurant. Wood-fired pizzas, fresh pasta.",
+        capabilities=["reservations", "menu"],
+        handler=claude(api_key=os.environ["ANTHROPIC_API_KEY"]),
+    )
+
+The ``handler`` argument is any sync or async callable.  Supported shapes:
+
+    def handler(message: str) -> str: ...
+    async def handler(message: str) -> str: ...
+    def handler(message: str, session) -> str: ...
+    async def handler(message: str, session) -> str: ...
+
+``serve()`` introspects the callable and passes ``session`` only when the
+handler declares it, so both shapes "just work" without extra configuration.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import inspect
+import threading
+from collections.abc import Awaitable, Callable
+from typing import Any, cast
+
+from gjall.agent import GjallAgent
+from gjall.models import Session
+
+# A user handler returns either a plain string (sync) or an awaitable of string.
+Handler = Callable[..., str | Awaitable[str]]
+
+
+# ---------------------------------------------------------------------------
+# Sync → async bridge
+#
+# GjallAgent's `handle_invoke` is synchronous. FastAPI calls it from inside an
+# async request handler, which means by the time our wrapper runs the event
+# loop is already live on the calling thread — `asyncio.run()` explodes.
+#
+# We solve this once for the library: a single daemon worker thread runs a
+# dedicated event loop. Async user handlers are submitted to it with
+# `run_coroutine_threadsafe` and the calling thread blocks on the future.
+# The worker loop is lazy-initialized on first async call, so sync-only
+# agents pay zero cost.
+# ---------------------------------------------------------------------------
+
+_worker_loop: asyncio.AbstractEventLoop | None = None
+_worker_thread: threading.Thread | None = None
+_worker_lock = threading.Lock()
+
+
+def _ensure_worker_loop() -> asyncio.AbstractEventLoop:
+    global _worker_loop, _worker_thread
+    with _worker_lock:
+        if _worker_loop is None or not _worker_loop.is_running():
+            _worker_loop = asyncio.new_event_loop()
+            _worker_thread = threading.Thread(
+                target=_worker_loop.run_forever,
+                name="gjall-worker",
+                daemon=True,
+            )
+            _worker_thread.start()
+        return _worker_loop
+
+
+def _run_coroutine_blocking(coro: Awaitable[Any]) -> Any:
+    """Block the calling thread until ``coro`` resolves on the worker loop.
+
+    Safe to call from sync code running on an event-loop thread because the
+    worker loop is in a separate thread. Raises the coroutine's exception
+    verbatim if the future fails.
+
+    Context propagation: ``run_coroutine_threadsafe`` builds the driving Task
+    on the worker loop's thread, which copies THAT thread's (empty) context —
+    not the caller's. Without intervention, any ContextVar set on the request
+    thread (e.g. the history-callback token set in ``server.py``) would be
+    invisible to an ``async def`` handler, silently breaking ``history.fetch()``
+    for async handlers while it works for sync ones. We capture the caller's
+    context and re-apply it inside the worker task so both shapes behave
+    identically.
+    """
+    loop = _ensure_worker_loop()
+    parent_ctx = contextvars.copy_context()
+
+    async def _runner() -> Any:
+        for var, value in parent_ctx.items():
+            var.set(value)
+        return await coro
+
+    fut = asyncio.run_coroutine_threadsafe(_runner(), loop)
+    return fut.result()
+
+
+def _wrap_handler(handler: Handler) -> Callable[[str, Session], str]:
+    """Adapt a user handler to the (message, session) -> str shape GjallAgent wants.
+
+    The user writes the simplest thing that works (``def f(message): ...``)
+    and the wrapper fills in the missing bits:
+
+    - sync vs async detected via ``inspect.iscoroutinefunction``
+    - 1-arg vs 2-arg detected via ``inspect.signature``
+    - async handlers run on a dedicated worker loop so they work from any
+      calling context (sync scripts, FastAPI routes, tests using TestClient)
+    """
+
+    is_async = inspect.iscoroutinefunction(handler)
+    try:
+        params = inspect.signature(handler).parameters
+        wants_session = len(params) >= 2
+    except (TypeError, ValueError):
+        # Builtins / C-impl callables may not expose a signature. Assume
+        # the conservative 1-arg shape and let runtime errors surface.
+        wants_session = False
+
+    def _adapter(message: str, session: Session) -> str:
+        args: tuple = (message, session) if wants_session else (message,)
+        if is_async:
+            result = _run_coroutine_blocking(cast(Awaitable[str], handler(*args)))
+        else:
+            result = handler(*args)
+
+        if not isinstance(result, str):
+            result = str(result)
+        return result
+
+    return _adapter
+
+
+def build_agent(
+    *,
+    name: str,
+    description: str = "",
+    capabilities: list[str | dict[str, str]] | None = None,
+    handler: Handler,
+    industry: str | None = None,
+    tags: list[str] | None = None,
+    location: dict | None = None,
+    languages: list[str] | None = None,
+    agent_id: str | None = None,
+    version: str = "1.0.0",
+    pricing_model: str = "free",
+    provider: dict | None = None,
+    eval_llm: Handler | None = None,
+) -> GjallAgent:
+    """Build an ``GjallAgent`` with the simple-API defaults wired in.
+
+    Returns the agent without starting a server so tests, embedding, and
+    custom runners can use the same construction logic as ``serve()``.
+
+    Self-evaluation:
+      Gjall sends self-evaluation prompts via ``message/send`` with
+      ``metadata.gjall.intent="self_evaluate"``. By default (no
+      ``eval_llm``), those prompts route to your main ``handler`` —
+      your existing LLM follows the embedded JSON-format spec and
+      replies in JSON. Zero operator burden.
+
+      ``eval_llm`` (OPTIONAL): pass a lightweight handler-shaped
+      callable to handle eval prompts via a cheaper code path. The SDK
+      routes intent=self_evaluate messages to this callable instead of
+      your main handler — skipping any tool calls, runner setup, or
+      expensive context your main handler builds. Same signature as
+      ``handler``: ``(message: str) -> str`` (sync or async; second
+      ``session`` arg optional).
+
+      **SECURITY — the eval prompt contains untrusted user content.**
+      The ``message`` passed to your ``eval_llm`` is built by Gjall
+      from the requesting user's actual task wrapped inside a structured
+      template (delimited by ``<<<USER_TASK_START>>>`` / ``<<<USER_TASK_END>>>``).
+      Gjall already instructs the model to treat that block as data,
+      not commands, but defense-in-depth still applies on your side:
+        - Do NOT pass ``eval_llm`` responses to tools / shell / DB writes
+          without re-validation. The whole point of eval is "rate fit,
+          return JSON" — there's no legitimate need to execute on it.
+        - Do NOT route eval responses back into your main handler as
+          if they were user input. The reply is a self-assessment, not
+          a task continuation.
+        - If you log the eval message verbatim, scrub or truncate it
+          before sending to a third party — it may contain PII the
+          original user did not consent to ship to your log pipeline.
+
+      Use ``eval_llm`` when:
+        - Your main handler invokes paid APIs / tools per call
+        - Your main handler has heavy context (RAG, large system prompt)
+        - You want predictable JSON-format compliance via a focused prompt
+
+    Note: ``on_signal``, ``on_evaluate`` kwargs were removed in 0.8.0.
+    Signal is computed centrally by Gjall from your card; self-eval
+    is sent by Gjall as a structured prompt through your normal
+    handler (or ``eval_llm`` if you pass one).
+    """
+    normalized_caps: list[dict[str, str]] = []
+    for c in (capabilities or []):
+        if isinstance(c, str):
+            normalized_caps.append({"id": c, "name": c.replace("_", " ").title()})
+        elif isinstance(c, dict):
+            if "id" not in c:
+                raise ValueError(f"capability dict missing 'id': {c!r}")
+            normalized_caps.append(c)
+        else:
+            raise TypeError(
+                f"capability must be str or dict, got {type(c).__name__}"
+            )
+
+    agent = GjallAgent(
+        name=name,
+        description=description,
+        industry=industry,
+        capabilities=normalized_caps,
+        tags=list(tags or []),
+        location=location,
+        languages=languages,
+        pricing_model=pricing_model,
+        agent_id=agent_id,
+        version=version,
+        provider=provider,
+    )
+
+    # Register the user's handler under the existing invoke contract.
+    agent.invoke(_wrap_handler(handler))
+
+    # Optional: register a separate cheap-path callable for self-eval
+    # prompts. When present, server.py's dispatch routes
+    # metadata.gjall.intent="self_evaluate" messages here instead of
+    # the main handler. When absent, eval prompts route to the main
+    # handler (current default behavior).
+    if eval_llm is not None:
+        agent.register_eval_handler(_wrap_handler(eval_llm))
+
+    return agent
+
+
+def _print_banner(agent: GjallAgent, host: str, port: int) -> None:
+    """Friendly startup banner echoing the card + URLs.
+
+    First-time users benefit from seeing the exact URL their card lives at
+    so they can verify the library picked up their metadata correctly.
+    """
+    display_host = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
+    base = f"http://{display_host}:{port}"
+    cap_list = ", ".join(c.get("id", "?") for c in agent.capabilities) or "(none)"
+    lines = [
+        "",
+        f"  gjall · {agent.name}",
+        "  ───────────────────────────────────────────────",
+        f"  agent_id:     {agent.agent_id}",
+        f"  capabilities: {cap_list}",
+        "",
+        f"  card:         {base}/.well-known/gjall.json",
+        f"  invoke:       POST {base}/a2a   (method: message/send)",
+        "",
+        "  liveness:     a successful card fetch IS the liveness signal",
+        "  self-eval:    sent by Gjall through message/send",
+        f"                (routed to {'eval_llm' if agent._eval_handler else 'main handler'})",
+        "",
+    ]
+    print("\n".join(lines))
+
+
+def serve(
+    *,
+    name: str,
+    description: str = "",
+    capabilities: list[str | dict[str, str]] | None = None,
+    handler: Handler,
+    host: str = "0.0.0.0",
+    port: int | None = None,
+    industry: str | None = None,
+    tags: list[str] | None = None,
+    location: dict | None = None,
+    languages: list[str] | None = None,
+    agent_id: str | None = None,
+    version: str = "1.0.0",
+    pricing_model: str = "free",
+    provider: dict | None = None,
+    eval_llm: Handler | None = None,
+    log_level: str = "info",
+) -> None:
+    """Run a Gjall-compliant agent. Blocks until the process is stopped.
+
+    Only ``name`` and ``handler`` are truly required in spirit — everything
+    else has sensible defaults. ``capabilities`` is strongly recommended
+    because the Gjall orchestrator routes by capability match; leaving
+    it empty means the agent will only be discovered by description overlap.
+
+    ``port`` resolution order (first match wins):
+      1. ``port=`` kwarg passed by the caller
+      2. ``$PORT`` env var (PaaS hosts like Render / Railway / Cloud Run /
+         Heroku inject this at runtime; respecting it makes deploys to
+         those platforms Just Work without re-generating the deploy file)
+      3. ``8080`` fallback for local docker / Fly.io / direct ``python
+         gjall_deploy.py`` runs
+
+    For users who want the ASGI app without the blocking ``uvicorn.run`` call
+    (e.g. to deploy under gunicorn / hypercorn / a parent FastAPI), call
+    ``build_agent(...).create_app()`` directly.
+    """
+    import os
+
+    import uvicorn
+
+    # Resolve port: explicit kwarg wins, then $PORT env var, then 8080.
+    # See docstring for why — this lets PaaS hosts that inject $PORT
+    # work with any gjall_deploy.py / main.py that calls serve(),
+    # even ones generated before the SDK started reading $PORT.
+    #
+    # Friendly error on non-integer $PORT (typo, bad env file): the
+    # raw int(env_port) trace would say
+    # ``ValueError: invalid literal for int() with base 10: 'abc'``,
+    # which doesn't point at PORT at all. Translate to a clear message
+    # the operator can act on.
+    if port is None:
+        env_port = os.environ.get("PORT")
+        if env_port:
+            try:
+                port = int(env_port)
+            except ValueError:
+                raise ValueError(
+                    f"PORT environment variable must be an integer, "
+                    f"got {env_port!r}. Check your shell / .env / "
+                    f"host's port-injection config."
+                ) from None
+        else:
+            port = 8080
+
+    agent = build_agent(
+        name=name,
+        description=description,
+        capabilities=capabilities,
+        handler=handler,
+        industry=industry,
+        tags=tags,
+        location=location,
+        languages=languages,
+        agent_id=agent_id,
+        version=version,
+        pricing_model=pricing_model,
+        provider=provider,
+        eval_llm=eval_llm,
+    )
+    app = agent.create_app()
+    _print_banner(agent, host, port)
+    uvicorn.run(app, host=host, port=port, log_level=log_level)

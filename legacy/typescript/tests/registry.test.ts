@@ -30,14 +30,14 @@ describe('register', () => {
       )
     })
     const result = await register({
-      cardUrl: 'https://a.example/.well-known/agenthub.json',
+      cardUrl: 'https://a.example/.well-known/gjall.json',
       contactEmail: 'ops@example.com',
       fetch: fetchImpl,
     })
     expect(result.id).toBe('reg-123')
     expect(result.status).toBe('pending_review')
     const parsed = JSON.parse(capturedBody ?? '{}') as Record<string, string>
-    expect(parsed.agent_card_url).toBe('https://a.example/.well-known/agenthub.json')
+    expect(parsed.agent_card_url).toBe('https://a.example/.well-known/gjall.json')
     expect(parsed.contact_email).toBe('ops@example.com')
   })
 
@@ -66,10 +66,10 @@ describe('register', () => {
     await register({
       cardUrl: 'https://a.example/card',
       contactEmail: 'o@e.com',
-      baseUrl: 'https://staging.agenthub.test/',
+      baseUrl: 'https://staging.gjall.test/',
       fetch: fetchImpl,
     })
-    expect(capturedUrl).toBe('https://staging.agenthub.test/api/v1/registry/apply')
+    expect(capturedUrl).toBe('https://staging.gjall.test/api/v1/registry/apply')
   })
 })
 

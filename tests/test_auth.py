@@ -1,0 +1,457 @@
+"""Tests for the SDK device-code auth module."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from gjall import auth
+
+
+@pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch):
+    """Prevent ``device_login`` tests from launching a real browser window.
+
+    The default ``webbrowser.open`` would actually pop up the user's
+    browser on the dev machine. We replace it with a no-op recorder so
+    every test in this module stays headless. Tests that want to assert
+    on the URL passed to ``webbrowser.open`` receive the captured list
+    via the fixture yield (declare ``_no_real_browser`` as a parameter).
+    """
+    opened: list[str] = []
+    monkeypatch.setattr(
+        "webbrowser.open",
+        lambda url, *a, **kw: opened.append(url) or True,
+    )
+    yield opened
+
+
+def _make_token(*, expires_in_s: int = 30 * 24 * 3600) -> auth.AuthToken:
+    return auth.AuthToken(
+        access_token="ah_access_fake",
+        refresh_token="ahr_refresh_fake",
+        expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in_s),
+        account_id="00000000-0000-0000-0000-000000000001",
+        email="user@example.com",
+    )
+
+
+def _make_fake_response(status_code: int, body):
+    class FakeResp:
+        def __init__(self):
+            self.status_code = status_code
+            self._body = body
+            self.text = json.dumps(body) if not isinstance(body, str) else body
+
+        def json(self):
+            if isinstance(self._body, str):
+                raise ValueError("not json")
+            return self._body
+
+    return FakeResp()
+
+
+# ─────────────────────────────────────────────────────────────────
+# File round-trip
+# ─────────────────────────────────────────────────────────────────
+
+
+def test_save_load_round_trip(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    loaded = auth.load_token()
+    assert loaded is not None
+    assert loaded.access_token == token.access_token
+    assert loaded.refresh_token == token.refresh_token
+    assert loaded.account_id == token.account_id
+    assert loaded.email == token.email
+    # Compare expires_at via timestamp to side-step microsecond serialization
+    assert loaded.expires_at.timestamp() == pytest.approx(
+        token.expires_at.timestamp(), abs=1.0,
+    )
+
+
+def test_save_token_mode_0600(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    auth.save_token(_make_token())
+    mode = stat.S_IMODE(os.stat(auth._credentials_path()).st_mode)
+    assert mode == 0o600
+
+
+def test_load_token_returns_none_when_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert auth.load_token() is None
+
+
+def test_load_token_returns_none_when_file_corrupt(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    cred_path = auth._credentials_path()
+    cred_path.parent.mkdir(parents=True, exist_ok=True)
+    cred_path.write_text("{this is not valid json")
+    assert auth.load_token() is None
+
+
+def test_load_token_returns_none_when_missing_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    cred_path = auth._credentials_path()
+    cred_path.parent.mkdir(parents=True, exist_ok=True)
+    cred_path.write_text(json.dumps({"access_token": "x"}))
+    assert auth.load_token() is None
+
+
+def test_delete_token_removes_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    auth.save_token(_make_token())
+    assert auth._credentials_path().exists()
+    auth.delete_token()
+    assert not auth._credentials_path().exists()
+
+
+def test_delete_token_noop_when_absent(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    # Must not raise
+    auth.delete_token()
+
+
+# ─────────────────────────────────────────────────────────────────
+# device_login
+# ─────────────────────────────────────────────────────────────────
+
+
+def test_device_login_happy_path(tmp_path, monkeypatch):
+    """Server returns code on first request, token on second poll."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+
+    calls = []
+
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+    def fake_post(url, *, json, timeout):
+        calls.append((url, json))
+        if url.endswith("/api/v1/sdk/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc_fake",
+                "user_code": "AB12-CD34",
+                "verification_uri": "http://localhost:5173/cli-auth",
+                "expires_in_s": 600,
+            })
+        if url.endswith("/api/v1/sdk/auth/token"):
+            return _make_fake_response(200, {
+                "access_token": "ah_access_fake",
+                "refresh_token": "ahr_refresh_fake",
+                "expires_at": expires_at,
+                "account_id": "00000000-0000-0000-0000-000000000001",
+                "email": "user@example.com",
+            })
+        raise AssertionError(f"unexpected url {url}")
+
+    monkeypatch.setattr("httpx.post", fake_post)
+
+    token = auth.device_login(poll_interval_s=0.01)
+    assert token.access_token == "ah_access_fake"
+    assert token.email == "user@example.com"
+    # Persisted to disk
+    assert auth._credentials_path().exists()
+    # Issued device request first, then poll
+    assert calls[0][0].endswith("/sdk/auth/device")
+    assert calls[1][0].endswith("/sdk/auth/token")
+
+
+def test_device_login_opens_browser_with_code_prefilled(
+    tmp_path, monkeypatch, _no_real_browser,
+):
+    """``device_login`` should auto-open the browser at the verification
+    URI with ``?code=<user_code>`` appended, so the /cli-auth page
+    pre-fills the form. The user clicks once in the browser and the
+    polling loop in the terminal does the rest.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+    def fake_post(url, *, json, timeout):
+        if url.endswith("/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc_fake",
+                "user_code": "WXYZ-1234",
+                "verification_uri": "https://gjall.io/cli-auth",
+                "expires_in_s": 600,
+            })
+        if url.endswith("/auth/token"):
+            return _make_fake_response(200, {
+                "access_token": "a", "refresh_token": "r",
+                "expires_at": expires_at, "account_id": "uuid",
+            })
+        raise AssertionError(url)
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    auth.device_login(poll_interval_s=0.001)
+
+    # The fixture captured every webbrowser.open() call.
+    assert len(_no_real_browser) == 1, "browser should be opened exactly once"
+    opened = _no_real_browser[0]
+    assert opened.startswith("https://gjall.io/cli-auth")
+    assert "code=WXYZ-1234" in opened
+
+
+def test_device_login_survives_browser_open_failure(tmp_path, monkeypatch):
+    """If ``webbrowser.open`` can't actually launch a browser (headless
+    CI, SSH without DISPLAY), ``device_login`` must still print the URL
+    and proceed to polling — it should NOT crash with the OS error.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    def boom(*_a, **_kw):
+        raise OSError("no DISPLAY")
+    monkeypatch.setattr("webbrowser.open", boom)
+
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+    def fake_post(url, *, json, timeout):
+        if url.endswith("/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc",
+                "user_code": "AAAA-BBBB",
+                "verification_uri": "https://gjall.io/cli-auth",
+                "expires_in_s": 600,
+            })
+        return _make_fake_response(200, {
+            "access_token": "a", "refresh_token": "r",
+            "expires_at": expires_at, "account_id": "uuid",
+        })
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    # Must NOT raise — the canonical URL/code is still printed for the
+    # user to copy-paste, and polling proceeds normally.
+    token = auth.device_login(poll_interval_s=0.001)
+    assert token.access_token == "a"
+
+
+def test_with_code_query_appends_param():
+    """Plain URI gets ``?code=``; URI with existing query string gets ``&code=``."""
+    assert auth._with_code_query(
+        "https://gjall.io/cli-auth", "WXYZ-1234",
+    ) == "https://gjall.io/cli-auth?code=WXYZ-1234"
+    assert auth._with_code_query(
+        "https://gjall.io/cli-auth?tenant=acme", "WXYZ-1234",
+    ) == "https://gjall.io/cli-auth?tenant=acme&code=WXYZ-1234"
+
+
+def test_device_login_polls_until_authorized(tmp_path, monkeypatch):
+    """First poll returns 400 (pending), second returns 200."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+    poll_count = [0]
+
+    def fake_post(url, *, json, timeout):
+        if url.endswith("/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc",
+                "user_code": "X",
+                "verification_uri": "x",
+                "expires_in_s": 600,
+            })
+        if url.endswith("/auth/token"):
+            poll_count[0] += 1
+            if poll_count[0] == 1:
+                return _make_fake_response(400, {"detail": "authorization_pending"})
+            return _make_fake_response(200, {
+                "access_token": "ah_a", "refresh_token": "ah_r",
+                "expires_at": expires_at, "account_id": "uuid",
+            })
+        raise AssertionError(url)
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    token = auth.device_login(poll_interval_s=0.001)
+    assert token.access_token == "ah_a"
+    assert poll_count[0] == 2
+
+
+def test_device_login_handles_expired_code(tmp_path, monkeypatch):
+    """A 410 from /token (device-code-expired) → AuthError."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    def fake_post(url, *, json, timeout):
+        if url.endswith("/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc",
+                "user_code": "X",
+                "verification_uri": "x",
+                "expires_in_s": 600,
+            })
+        return _make_fake_response(410, {"detail": "device_code_expired"})
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.device_login(poll_interval_s=0.001)
+    assert exc.value.reason == "device-code-expired"
+
+
+def test_device_login_handles_network_error_on_device_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    def boom(*a, **kw):
+        raise httpx.ConnectError("dns")
+
+    monkeypatch.setattr("httpx.post", boom)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.device_login(poll_interval_s=0.001)
+    assert exc.value.reason == "network-error"
+
+
+def test_device_login_timeout_when_user_never_authorizes(tmp_path, monkeypatch):
+    """If polls keep returning 400 past the deadline, raise timeout."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    def fake_post(url, *, json, timeout):
+        if url.endswith("/auth/device"):
+            return _make_fake_response(200, {
+                "device_code": "dc",
+                "user_code": "X",
+                "verification_uri": "x",
+                "expires_in_s": 0,  # immediate timeout
+            })
+        return _make_fake_response(400, {"detail": "authorization_pending"})
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.device_login(poll_interval_s=0.001)
+    assert exc.value.reason == "timeout"
+
+
+# ─────────────────────────────────────────────────────────────────
+# refresh_if_needed
+# ─────────────────────────────────────────────────────────────────
+
+
+def test_refresh_if_needed_skips_when_far_from_expiry(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token(expires_in_s=60 * 24 * 3600)  # 60 days out
+
+    called = [False]
+
+    def fake_post(*a, **kw):
+        called[0] = True
+        raise AssertionError("should not call server")
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    result = auth.refresh_if_needed(token)
+    assert result is token
+    assert called[0] is False
+
+
+def test_refresh_if_needed_rotates_when_near_expiry(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    near_token = _make_token(expires_in_s=60 * 60)  # 1 hour — within lead
+
+    new_expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+
+    def fake_post(url, *, json, timeout):
+        assert url.endswith("/auth/refresh")
+        assert json["refresh_token"] == near_token.refresh_token
+        return _make_fake_response(200, {
+            "access_token": "ah_new",
+            "refresh_token": "ahr_new",
+            "expires_at": new_expires,
+            "account_id": near_token.account_id,
+            "email": near_token.email,
+        })
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    rotated = auth.refresh_if_needed(near_token)
+    assert rotated.access_token == "ah_new"
+    assert rotated.refresh_token == "ahr_new"
+    # New token persisted
+    loaded = auth.load_token()
+    assert loaded is not None
+    assert loaded.access_token == "ah_new"
+
+
+def test_refresh_if_needed_raises_unauthorized_on_401(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    near_token = _make_token(expires_in_s=60 * 60)
+    monkeypatch.setattr(
+        "httpx.post",
+        lambda *a, **kw: _make_fake_response(401, {"detail": "invalid"}),
+    )
+    with pytest.raises(auth.AuthError) as exc:
+        auth.refresh_if_needed(near_token)
+    assert exc.value.reason == "unauthorized"
+
+
+def test_refresh_if_needed_handles_network_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    near_token = _make_token(expires_in_s=60 * 60)
+
+    def boom(*a, **kw):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr("httpx.post", boom)
+    with pytest.raises(auth.AuthError) as exc:
+        auth.refresh_if_needed(near_token)
+    assert exc.value.reason == "network-error"
+
+
+# ─────────────────────────────────────────────────────────────────
+# logout
+# ─────────────────────────────────────────────────────────────────
+
+
+def test_logout_calls_revoke_and_deletes_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    posted: dict = {}
+
+    def fake_post(url, *, json, timeout):
+        posted["url"] = url
+        posted["json"] = json
+        return _make_fake_response(204, {})
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    auth.logout(token)
+
+    assert posted["url"].endswith("/api/v1/sdk/auth/revoke")
+    assert posted["json"]["access_token"] == token.access_token
+    assert not auth._credentials_path().exists()
+
+
+def test_logout_network_failure_still_clears_local(tmp_path, monkeypatch):
+    """A revoke network failure must NOT prevent local cleanup."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    def boom(*a, **kw):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr("httpx.post", boom)
+    auth.logout(token)
+    assert not auth._credentials_path().exists()
+
+
+def test_logout_with_none_token_just_deletes(tmp_path, monkeypatch):
+    """Passing None means there's nothing to revoke, but still clear local file."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    cred_path = auth._credentials_path()
+    cred_path.parent.mkdir(parents=True, exist_ok=True)
+    cred_path.write_text("garbage")
+
+    called = [False]
+
+    def fake_post(*a, **kw):
+        called[0] = True
+        return _make_fake_response(204, {})
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    auth.logout(None)
+    assert called[0] is False
+    assert not cred_path.exists()

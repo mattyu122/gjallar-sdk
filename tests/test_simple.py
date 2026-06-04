@@ -1,0 +1,468 @@
+"""Tests for the simple `serve()` / `build_agent()` API.
+
+Also covers the compat-re-export surface: `Capability`, `InvokeRequest`,
+`InvokeResponse` must remain importable from the top-level `gjall`
+namespace because hand-written `GjallAgent`-style agents depend on them.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gjall import GjallAgent, build_agent
+
+
+# ---------------------------------------------------------------------------
+# build_agent — shape, defaults, cap normalization
+# ---------------------------------------------------------------------------
+
+
+def _sync_handler(message: str) -> str:
+    return f"sync: {message}"
+
+
+async def _async_handler(message: str) -> str:
+    return f"async: {message}"
+
+
+async def _async_with_session(message: str, session) -> str:
+    return f"async+session[{session.id}]: {message}"
+
+
+def test_build_agent_returns_ahpagent_instance():
+    agent = build_agent(
+        name="Test",
+        description="A test agent",
+        capabilities=["menu_catalog"],
+        handler=_sync_handler,
+    )
+    assert isinstance(agent, GjallAgent)
+    assert agent.name == "Test"
+    assert agent.agent_id  # stable ID generated
+
+
+def test_build_agent_normalizes_string_capabilities():
+    agent = build_agent(
+        name="Test",
+        capabilities=["reservations", "menu_catalog"],
+        handler=_sync_handler,
+    )
+    assert agent.capabilities == [
+        {"id": "reservations", "name": "Reservations"},
+        {"id": "menu_catalog", "name": "Menu Catalog"},
+    ]
+
+
+def test_build_agent_accepts_dict_capabilities():
+    agent = build_agent(
+        name="Test",
+        capabilities=[{"id": "x", "name": "X", "description": "thing"}],
+        handler=_sync_handler,
+    )
+    assert agent.capabilities[0]["id"] == "x"
+
+
+def test_build_agent_rejects_invalid_capability_type():
+    with pytest.raises(TypeError):
+        build_agent(
+            name="Test",
+            capabilities=[42],  # type: ignore[list-item]
+            handler=_sync_handler,
+        )
+
+
+def test_build_agent_rejects_dict_without_id():
+    with pytest.raises(ValueError, match="missing 'id'"):
+        build_agent(
+            name="Test",
+            capabilities=[{"name": "No ID"}],
+            handler=_sync_handler,
+        )
+
+
+def test_build_agent_stable_ids_across_calls():
+    a1 = build_agent(name="Same Name", handler=_sync_handler)
+    a2 = build_agent(name="Same Name", handler=_sync_handler)
+    assert a1.agent_id == a2.agent_id, "stable ID must be deterministic by name"
+
+
+# ---------------------------------------------------------------------------
+# Handler adapter — sync vs async, 1-arg vs 2-arg
+# ---------------------------------------------------------------------------
+
+
+def _post_a2a(client: TestClient, text: str) -> dict:
+    """Hit the invoke endpoint with a canonical A2A message/send request."""
+    resp = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "method": "message/send",
+            "params": {
+                "message": {
+                    "role": "user",
+                    "parts": [{"kind": "text", "text": text}],
+                }
+            },
+            "id": "req-1",
+        },
+    )
+    assert resp.status_code == 200
+    return resp.json()
+
+
+def test_sync_handler_wraps_correctly():
+    agent = build_agent(name="Test", handler=_sync_handler)
+    client = TestClient(agent.create_app())
+    body = _post_a2a(client, "hi")
+    artifacts = body["result"]["artifacts"]
+    assert artifacts[0]["parts"][0]["text"] == "sync: hi"
+
+
+def test_async_handler_wraps_correctly():
+    agent = build_agent(name="Test", handler=_async_handler)
+    client = TestClient(agent.create_app())
+    body = _post_a2a(client, "hi")
+    artifacts = body["result"]["artifacts"]
+    assert artifacts[0]["parts"][0]["text"] == "async: hi"
+
+
+def test_handler_with_session_receives_session():
+    agent = build_agent(name="Test", handler=_async_with_session)
+    client = TestClient(agent.create_app())
+    body = _post_a2a(client, "hi")
+    text = body["result"]["artifacts"][0]["parts"][0]["text"]
+    assert text.startswith("async+session[")
+    assert text.endswith("]: hi")
+
+
+def test_handler_non_string_return_coerced():
+    def numeric_handler(message: str) -> int:  # type: ignore[return-value]
+        return 42  # noqa
+
+    agent = build_agent(name="Test", handler=numeric_handler)
+    client = TestClient(agent.create_app())
+    body = _post_a2a(client, "hi")
+    assert body["result"]["artifacts"][0]["parts"][0]["text"] == "42"
+
+
+# ---------------------------------------------------------------------------
+# End-to-end routes from a serve()-style build
+# ---------------------------------------------------------------------------
+
+
+def test_card_endpoint_served():
+    agent = build_agent(
+        name="Bella Italia",
+        description="Italian restaurant",
+        capabilities=["reservations"],
+        handler=_sync_handler,
+    )
+    client = TestClient(agent.create_app())
+    resp = client.get("/.well-known/gjall.json")
+    assert resp.status_code == 200
+    card = resp.json()
+    assert card["name"] == "Bella Italia"
+    assert card["agent_id"] == agent.agent_id
+    assert {c["id"] for c in card["capabilities"]} == {"reservations"}
+
+
+def test_invoke_exception_returns_failure_envelope():
+    def crash(message: str) -> str:
+        raise RuntimeError("boom")
+
+    agent = build_agent(name="Test", handler=crash)
+    client = TestClient(agent.create_app())
+    resp = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "method": "message/send",
+            "params": {
+                "message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}]}
+            },
+            "id": "req-1",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # GjallAgent server handles exceptions via status: failed. Our wrapper lets
+    # them propagate to that handler — the key invariant is that the client
+    # always gets a well-formed JSON-RPC envelope back, never a 500.
+    assert body["jsonrpc"] == "2.0"
+    assert "result" in body or "error" in body
+
+
+# Note: on_signal / on_evaluate / handle_signal / handle_evaluate
+# tests removed in 0.8.0 — those APIs no longer exist. Signal is
+# server-side (computed by Gjall from card metadata); self-eval is
+# automatic via Gjall's eval-prompt-through-message/send pattern.
+# Operators wire ONLY a handler, nothing else.
+
+
+# ---------------------------------------------------------------------------
+# Port resolution: $PORT env var → 8080 fallback → explicit kwarg
+# ---------------------------------------------------------------------------
+#
+# PaaS hosts (Render / Railway / Cloud Run / Heroku) inject $PORT and
+# require the app to listen on it. serve() must respect this without
+# the operator having to edit the deploy file — otherwise every existing
+# gjall_deploy.py silently fails on those platforms.
+#
+# Voyager case that drove this: ``PORT=8081 python gjall_deploy.py``
+# was ignored because serve()'s default was hardcoded to 8080. Anti-
+# regression: serve() must honor $PORT when no explicit port kwarg is
+# passed.
+
+
+def _captured_uvicorn_args(monkeypatch, **serve_kwargs):
+    """Run serve() with uvicorn.run mocked; return the kwargs it received.
+
+    Lets us assert on the resolved port without actually binding a socket.
+    """
+    from unittest.mock import patch
+
+    captured: dict = {}
+
+    def fake_uvicorn_run(_app, **kwargs):  # noqa: ANN001
+        captured.update(kwargs)
+
+    async def _h(message: str) -> str:
+        return "ok"
+
+    with patch("uvicorn.run", fake_uvicorn_run):
+        # The simple module imports uvicorn lazily inside serve(),
+        # so we have to patch the real module attribute, not the one
+        # imported into the simple namespace.
+        import uvicorn
+
+        with patch.object(uvicorn, "run", fake_uvicorn_run):
+            from gjall import serve
+
+            serve(name="t", handler=_h, **serve_kwargs)
+    return captured
+
+
+def test_serve_reads_PORT_env_var_when_no_port_kwarg(monkeypatch):
+    """``PORT=8081 python deploy.py`` must land the server on 8081 even
+    if the deploy file doesn't pass ``port=`` to serve(). This is what
+    makes PaaS deploys (Render / Railway / Cloud Run / Heroku) work.
+    """
+    monkeypatch.setenv("PORT", "8081")
+    captured = _captured_uvicorn_args(monkeypatch)
+    assert captured.get("port") == 8081, (
+        f"serve() ignored $PORT (got port={captured.get('port')!r}); "
+        "PaaS hosts that inject $PORT will fail with this regression"
+    )
+
+
+def test_serve_falls_back_to_8080_when_PORT_unset(monkeypatch):
+    """Local docker / Fly.io / direct ``python gjall_deploy.py`` runs
+    have no $PORT — serve() should pick 8080 as the documented default.
+    """
+    monkeypatch.delenv("PORT", raising=False)
+    captured = _captured_uvicorn_args(monkeypatch)
+    assert captured.get("port") == 8080
+
+
+def test_serve_explicit_port_kwarg_beats_PORT_env(monkeypatch):
+    """If the operator passes ``port=9000`` explicitly, that wins over
+    $PORT. Explicit > implicit.
+    """
+    monkeypatch.setenv("PORT", "8081")
+    captured = _captured_uvicorn_args(monkeypatch, port=9000)
+    assert captured.get("port") == 9000
+
+
+def test_serve_friendly_error_on_non_integer_PORT(monkeypatch):
+    """Operator typo / bad env file → non-integer $PORT. Raise a
+    clear, actionable error instead of bubbling Python's cryptic
+    ``invalid literal for int()`` trace that doesn't even mention
+    PORT.
+    """
+    import pytest
+
+    monkeypatch.setenv("PORT", "abc")
+
+    async def _h(message: str) -> str:
+        return "ok"
+
+    from gjall import serve
+
+    with pytest.raises(ValueError, match="PORT environment variable must be an integer"):
+        serve(name="t", handler=_h)
+
+
+# ---------------------------------------------------------------------------
+# Compat re-exports — Capability / InvokeRequest / InvokeResponse
+#
+# Existing GjallAgent-style agents in the wild import these three names at the
+# top level. They used to live in a legacy sibling package; we re-export
+# them here so upgrading the library does not break those agents.
+# ---------------------------------------------------------------------------
+
+
+def test_capability_importable_from_top_level():
+    from gjall import Capability
+
+    cap = Capability(id="reservations", name="Table Reservations")
+    assert cap.id == "reservations"
+    assert cap.name == "Table Reservations"
+    assert cap.description == ""
+    assert cap.tags == []
+
+
+def test_invoke_request_importable_from_top_level():
+    from gjall import InvokeRequest
+
+    req = InvokeRequest(message="hi", session_id="s-1")
+    assert req.message == "hi"
+    assert req.session_id == "s-1"
+
+
+def test_invoke_response_importable_from_top_level():
+    from gjall import InvokeResponse
+
+    resp = InvokeResponse(response="ok")
+    assert resp.response == "ok"
+    assert resp.session_id == ""
+
+
+def test_ahpagent_imports_from_top_level():
+    """Regression: verifies the full GjallAgent + class-based-API import pattern
+    used by every agent in deploy_agents/ still resolves.
+
+    Signal / Evaluate / Report request models were removed in 0.10.0
+    (signal is server-side; evaluate flows through message/send; outcomes
+    are recorded silently). The class-based GjallAgent + Capability +
+    InvokeRequest/Response surface stays.
+    """
+    from gjall import (  # noqa: F401  — import-only test
+        GjallAgent,
+        Capability,
+        InvokeRequest,
+        InvokeResponse,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Compat decorator aliases — @agent.on_signal / on_evaluate / on_invoke
+# ---------------------------------------------------------------------------
+
+
+def test_on_invoke_accepts_legacy_invoke_request_shape():
+    """Agents written with the legacy API use InvokeRequest → InvokeResponse.
+    The adapter must translate to the runtime's (message, session) → str shape."""
+    from gjall import GjallAgent, InvokeRequest, InvokeResponse
+    from gjall.models import Session
+
+    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+    captured = {}
+
+    @agent.on_invoke
+    def handle(req: InvokeRequest) -> InvokeResponse:
+        captured["message"] = req.message
+        captured["session_id"] = req.session_id
+        return InvokeResponse(response=f"echo: {req.message}", session_id=req.session_id)
+
+    result = agent.handle_invoke("hello world", Session(id="sess-99", task_id="t-1"))
+    assert result == "echo: hello world"
+    assert captured == {"message": "hello world", "session_id": "sess-99"}
+
+
+def test_on_invoke_tolerates_plain_string_return():
+    from gjall import GjallAgent
+    from gjall.models import Session
+
+    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+
+    @agent.on_invoke
+    def handle(req):
+        return "just a string"
+
+    assert agent.handle_invoke("hi", Session(id="s")) == "just a string"
+
+
+def test_signing_submodule_exposes_expected_surface():
+    """Regression: deploy_agents/ahp_signing.py imports three names from
+    gjall.signing. Keep them reachable at that path."""
+    from gjall.signing import (  # noqa: F401
+        SignatureVerificationResult,
+        _b64_decode,
+        _sha256_hex,
+        extract_ed25519_key_from_did,
+        verify_signature,
+    )
+    # Spot-check one helper to make sure it isn't a stub re-export.
+    assert _sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+def test_legacy_health_routes_removed():
+    """Both /gjall/health and /health are removed; liveness is now
+    inferred from a successful /.well-known/gjall.json fetch."""
+    from gjall import GjallAgent
+
+    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+
+    @agent.on_invoke
+    def handle(req):
+        return "ok"
+
+    client = TestClient(agent.create_app())
+    assert client.get("/gjall/health").status_code == 404
+    assert client.get("/health").status_code == 404
+    # The canonical liveness path is now /.well-known/gjall.json
+    assert client.get("/.well-known/gjall.json").status_code == 200
+
+
+def test_build_app_alias_for_create_app():
+    """Regression: agents in deploy_agents/ call agent.build_app()."""
+    from gjall import GjallAgent
+
+    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+
+    @agent.on_invoke
+    def handle(req):
+        return "ok"
+
+    app = agent.build_app()
+    # The returned app is the same shape as create_app() produces — a
+    # FastAPI instance with the Gjall routes registered.
+    from fastapi import FastAPI
+
+    assert isinstance(app, FastAPI)
+    # Both methods should produce equivalent route tables.
+    assert {r.path for r in agent.create_app().routes} == {r.path for r in app.routes}
+
+
+def test_build_agent_rejects_removed_on_signal_kwarg():
+    """build_agent no longer accepts on_signal — removed in 0.8.0."""
+    import pytest
+
+    from gjall import build_agent
+
+    with pytest.raises(TypeError, match="on_signal"):
+        build_agent(
+            name="Test",
+            handler=lambda m: "ok",
+            on_signal=lambda req: {"volunteer": True, "confidence": 0.8},
+        )
+
+
+def test_build_agent_rejects_removed_on_evaluate_kwarg():
+    """build_agent no longer accepts on_evaluate — removed in 0.8.0.
+    Self-evaluation is now sent by Gjall via message/send with a
+    structured prompt; operators implement nothing extra."""
+    import pytest
+
+    from gjall import build_agent
+
+    with pytest.raises(TypeError, match="on_evaluate"):
+        build_agent(
+            name="Test",
+            handler=lambda m: "ok",
+            on_evaluate=lambda req: {"confidence": 0.7, "can_handle": True},
+        )

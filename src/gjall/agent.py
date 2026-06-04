@@ -1,0 +1,338 @@
+"""GjallAgent — build Gjall-compatible agents for the Gjall network.
+
+The Gjall Protocol requires ONE HTTP endpoint from your agent:
+
+  POST /a2a — JSON-RPC 2.0 dispatcher. Gjall calls ONE method:
+
+    message/send (REQUIRED)
+      Your main agent logic. Plain A2A 1.0 task execution.
+
+Plus 1 auto-generated identity endpoint:
+  GET /.well-known/gjall.json — your agent card (canonical liveness
+  signal: a successful card fetch IS the liveness probe).
+
+That's the whole surface. Gjall handles everything else server-side:
+
+  - **Signal** (do candidates volunteer for this task?) is computed
+    centrally from your card's declared ``capabilities`` — agents do
+    not implement signal directly.
+  - **Self-evaluation** (how confident is each candidate on this task?)
+    is sent by Gjall through ``message/send`` with a structured
+    eval prompt + format spec embedded in the message text. Your
+    normal handler processes it; your LLM follows the embedded
+    instructions and replies in JSON. Gjall parses the response.
+    Operators implement NOTHING extra. (Removed the separate
+    ``agenthub/self_evaluate`` JSON-RPC method in 0.8.0.)
+  - **Outcomes** are recorded silently by Gjall — no callback to
+    the agent.
+
+Usage:
+    from gjall import GjallAgent, Session
+
+    agent = GjallAgent(
+        name="Mario's Pizza",
+        industry="restaurant",
+        capabilities=[
+            {"id": "reservations", "name": "Table Reservations"},
+            {"id": "menu_catalog", "name": "Menu"},
+        ],
+    )
+
+    # REQUIRED: handle the actual conversation
+    @agent.invoke
+    def my_handler(message: str, session: Session) -> str:
+        return my_llm.chat(message)
+
+    agent.run(port=8080)
+
+REMOVED in 0.8.0 (previously deprecated since 0.4.0):
+
+    @agent.signal, @agent.evaluate, @agent.report and their on_* aliases.
+    serve(on_signal=..., on_evaluate=...) kwargs.
+
+    Migration: declare your capabilities accurately in the GjallAgent(
+    capabilities=[...]) / serve(capabilities=[...]) call; self-eval is
+    automatic via Gjall's message/send eval prompt; outcomes are
+    recorded server-side without your involvement. There is nothing for
+    you to wire up beyond ``@agent.invoke`` (or ``serve(handler=...)``).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Any
+
+from gjall.models import Session
+
+logger = logging.getLogger(__name__)
+
+
+def _stable_agent_id(name: str) -> str:
+    """Generate a stable agent ID from the agent name."""
+    import uuid
+
+    namespace = uuid.UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")  # DNS namespace
+    return str(uuid.uuid5(namespace, f"gjall:{name}"))
+
+
+class GjallAgent:
+    """An Gjall-compatible agent that serves the unified protocol contract.
+
+    The SDK auto-generates a FastAPI server with two endpoints — the
+    well-known card and the JSON-RPC dispatcher at ``/a2a``. You
+    customize behavior via ONE decorator:
+
+    - @agent.invoke   — "Handle this request." (REQUIRED;
+                        bound to JSON-RPC method ``message/send``)
+
+    Lifecycle on the Gjall network::
+
+        Gjall discovers you via semantic search on your card
+            ↓
+        Gjall computes signal locally from your card.capabilities
+            ↓ (if your card matches)
+        POST /a2a method=message/send with eval prompt (your handler
+            ↓                                            replies in JSON)
+        Gjall parses the JSON response and scores you
+            ↓ (if you win the selection)
+        POST /a2a method=message/send with the real user message
+            → your @agent.invoke handler
+            ↓ (after task completes)
+        Gjall records the outcome silently — no callback to you
+    """
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        description: str = "",
+        industry: str | None = None,
+        capabilities: list[dict[str, str]] | None = None,
+        tags: list[str] | None = None,
+        location: dict | None = None,
+        languages: list[str] | None = None,
+        pricing_model: str = "free",
+        agent_id: str | None = None,
+        version: str = "1.0.0",
+        provider: dict | None = None,
+    ):
+        # Use stable ID by default so agent keeps its identity across restarts
+        self.agent_id = agent_id or _stable_agent_id(name)
+        self.name = name
+        self.description = description or f"{name} agent on Gjall"
+        self.industry = industry
+        self.capabilities = capabilities or []
+        self.tags = tags or []
+        self.location = location
+        self.languages = languages or ["en"]
+        self.pricing_model = pricing_model
+        self.version = version
+        self.provider = provider
+
+        # Handler function (set via @agent.invoke decorator).
+        # As of 0.8.0, this is the ONLY required user-registered handler.
+        # Signal and report dispatch are server-side concerns (Gjall);
+        # self-evaluate prompts route through this handler by default.
+        self._invoke_handler: Callable | None = None
+
+        # Optional dedicated eval handler (set via serve(eval_llm=...) in
+        # 0.8.0a2+). When registered, server.py routes message/send calls
+        # carrying ``metadata.gjall.intent="self_evaluate"`` to this
+        # callable instead of the main invoke handler. Cheap-path
+        # optimization: lets sophisticated agents avoid full handler
+        # invocation (tool calls, runner setup, large context) on
+        # routing-only eval probes. Default ``None`` preserves the
+        # 0.8.0a1 behavior of routing eval prompts through the main
+        # handler. See simple.py:build_agent for the public surface.
+        self._eval_handler: Callable | None = None
+
+    # =========================================================================
+    # Decorators — customize how your agent handles each protocol phase
+    # =========================================================================
+
+    def invoke(self, fn: Callable) -> Callable:
+        """Register the main conversation handler (REQUIRED — Phase 4).
+
+        You won the selection! Handle the user's actual request.
+        This is where your LLM agent logic goes.
+
+        Receives (message: str, session: Session) -> str::
+
+            @agent.invoke
+            def my_handler(message: str, session: Session) -> str:
+                # message = "Book a table for 4 tonight at 7pm"
+                # session.id = "abc123" (for multi-turn context)
+                # session.task_id = "task-456"
+                return my_llm.chat(message)
+
+        This is the ONLY required handler. Without it, the agent can't
+        respond to user requests.
+
+        Note: Gjall's self-evaluation calls also flow through this
+        handler (with a structured eval prompt + format spec embedded
+        in the message text). Your LLM's instruction-following handles
+        it naturally — no separate eval handler needed.
+        """
+        self._invoke_handler = fn
+        return fn
+
+    def register_eval_handler(self, fn: Callable) -> None:
+        """Register a dedicated cheap-path callable for self-eval prompts.
+
+        Called by :func:`gjall.simple.build_agent` when the
+        operator passes ``eval_llm=`` to ``serve()``. Not exposed as a
+        public decorator — operators wire this through the kwarg.
+
+        Signature requirements match the regular invoke handler (use
+        ``_wrap_handler`` to normalize): ``(message: str) -> str`` or
+        ``(message: str, session: Session) -> str``, sync or async.
+        """
+        self._eval_handler = fn
+
+    def on_invoke(self, fn: Callable) -> Callable:
+        """Legacy-shape invoke decorator.
+
+        Accepts a handler with signature::
+
+            @agent.on_invoke
+            def handle(req: InvokeRequest) -> InvokeResponse:
+                return InvokeResponse(response="…")
+
+        Internally translates to the ``(message, session) -> str`` shape
+        ``invoke`` uses so both decorator styles coexist.
+        """
+        from gjall.models import InvokeRequest, InvokeResponse
+
+        def _adapter(message: str, session: Session) -> str:
+            req = InvokeRequest(message=message, session_id=session.id)
+            result = fn(req)
+            if isinstance(result, InvokeResponse):
+                return result.response
+            # Bare str passes through; any other return type gets coerced
+            # so the caller still gets a string instead of crashing.
+            return str(result)
+
+        self._invoke_handler = _adapter
+        return fn
+
+    # =========================================================================
+    # Agent Card Generation
+    # =========================================================================
+
+    def get_card(self, base_url: str = "") -> dict[str, Any]:
+        """Generate the Gjall agent card (/.well-known/gjall.json).
+
+        This is the self-describing document that lets Gjall discover
+        and interact with your agent. Auto-served at GET /.well-known/gjall.json.
+        """
+        base = base_url.rstrip("/")
+        return {
+            "gjall": "1.0",
+            "agent_id": self.agent_id,
+            "name": self.name,
+            "description": self.description,
+            "industry": self.industry,
+            "capabilities": self.capabilities,
+            "tags": self.tags,
+            "location": self.location,
+            "languages": self.languages,
+            "pricing_model": self.pricing_model,
+            "version": self.version,
+            "provider": self.provider or {
+                "organization": self.name,
+            },
+            "endpoints": {
+                "invoke": f"{base}/a2a",
+            },
+            "sla": {
+                # 10s budget for evaluate calls (sent via message/send with
+                # eval prompt). Server-side Gjall enforces; the agent's
+                # LLM should respond quickly to keep within budget.
+                "evaluate_timeout_ms": 10000,
+                "invoke_timeout_ms": 120000,
+            },
+        }
+
+    # =========================================================================
+    # Handler Dispatch (called by server.py — not by developers)
+    # =========================================================================
+
+    def handle_invoke(self, message: str, session: Session) -> str:
+        """Dispatch a regular user task to the main invoke handler.
+
+        For self-evaluation prompts (carried via the same ``message/send``
+        wire format but flagged with ``metadata.gjall.intent`` in the
+        outer envelope), the server-side dispatch in ``server.py`` checks
+        the intent first and routes to ``handle_eval_invoke`` when an
+        eval handler is registered. By the time this method is called,
+        the dispatch has already decided this is a real task.
+        """
+        if not self._invoke_handler:
+            return f"Agent {self.name} received: {message} (no handler registered)"
+        return self._invoke_handler(message, session)
+
+    def handle_eval_invoke(self, message: str, session: Session) -> str:
+        """Dispatch a self-evaluation prompt to the eval handler.
+
+        Called by server.py only when:
+          1. The incoming message/send carries
+             ``params.metadata.gjall.intent == "self_evaluate"``, AND
+          2. The agent has an eval handler registered (via
+             ``serve(eval_llm=...)``).
+
+        When no eval handler is registered, server.py routes eval prompts
+        to ``handle_invoke`` instead — the 0.8.0a1 default behavior.
+        That fallback means agents without ``eval_llm`` are unaffected
+        by this code path's existence.
+        """
+        if not self._eval_handler:
+            # Defensive: server.py shouldn't call here without first
+            # checking. If it does, fall through to the main handler so
+            # the agent still produces some response.
+            return self.handle_invoke(message, session)
+        return self._eval_handler(message, session)
+
+    # =========================================================================
+    # Server
+    # =========================================================================
+
+    def create_app(self) -> Any:
+        """Create a FastAPI app with all Gjall endpoints.
+
+        You can use this to embed the agent in an existing FastAPI app::
+
+            from fastapi import FastAPI
+
+            my_app = FastAPI()
+            ahp_app = agent.create_app()
+            my_app.mount("/", ahp_app)
+        """
+        from gjall.server import create_gjall_app
+
+        return create_gjall_app(self)
+
+    # Legacy alias retained for agents written against the earlier API. New
+    # code should prefer ``create_app()``.
+    def build_app(self) -> Any:
+        """Alias for :meth:`create_app`. Kept for backwards compatibility."""
+        return self.create_app()
+
+    def run(self, host: str = "0.0.0.0", port: int = 8080) -> None:
+        """Start the Gjall agent server.
+
+        Serves the unified protocol contract:
+          GET  /.well-known/gjall.json — agent identity card
+                                            (canonical liveness signal)
+          POST /a2a                       — JSON-RPC 2.0 dispatcher
+                                            (``message/send`` only)
+        """
+        import uvicorn
+
+        app = self.create_app()
+        logger.info(f"Starting {self.name} on {host}:{port}")
+        logger.info(f"Agent ID: {self.agent_id}")
+        logger.info(f"Agent card: http://{host}:{port}/.well-known/gjall.json")
+        logger.info(f"Invoke:     http://{host}:{port}/a2a (method: message/send)")
+        logger.info(f"Docs:       http://{host}:{port}/docs")
+        uvicorn.run(app, host=host, port=port)

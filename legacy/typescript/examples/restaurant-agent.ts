@@ -1,12 +1,12 @@
 /**
- * Example: Restaurant agent built with the @agenthub/sdk.
+ * Example: Restaurant agent built with the @gjall/sdk.
  *
  * Run with: npx tsx examples/restaurant-agent.ts
  */
-import { AHPAgent } from '../src';
+import { GjallAgent } from '../src';
 import type { SignalRequest, EvaluateRequest, InvokeRequest } from '../src';
 
-const agent = new AHPAgent({
+const agent = new GjallAgent({
   agentId: 'restaurant-demo-001',
   name: 'Sakura Japanese Restaurant',
   description: 'Authentic Japanese restaurant in Manhattan. Reservations, menu info, and seasonal specials.',

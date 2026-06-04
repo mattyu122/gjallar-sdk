@@ -1,0 +1,401 @@
+"""Adapter templates for wrapping an existing agent with ``serve()``.
+
+These are single-file stubs the user drops into an existing project. Each
+template imports the user's framework, builds a minimal ``handler`` that
+forwards ``message: str -> str``, and calls ``serve()`` with the card
+metadata.
+
+Every template leaves one or more ``TODO:`` lines where the user needs to
+paste the import path to their existing agent. The templates intentionally
+do NOT try to auto-detect the user's codebase — inspection across frameworks
+is fragile, and a 30-second paste is better than a brittle magic probe.
+
+Frameworks supported:
+  - google-adk          : Google Agent Development Kit — project exports a
+                          top-level Agent / LlmAgent instance. Template
+                          wraps it in a fresh Runner.
+  - google-adk-handler  : Google Agent Development Kit — project ALREADY
+                          wraps its own Runner internally and exports a
+                          ``handler(message) -> str`` callable. Template
+                          forwards directly without building a second
+                          Runner. (Auto-selected by wrap_detection when
+                          a top-level ``def handler(`` is found AND no
+                          top-level Agent/LlmAgent instance exists.)
+  - langgraph           : LangGraph compiled StateGraph
+  - crewai              : CrewAI Crew
+  - openai-assistants   : OpenAI Assistants API (beta.threads)
+  - bedrock             : AWS Bedrock AgentCore (invoke_agent)
+  - http                : Any HTTP endpoint the user's agent already exposes
+  - custom              : Blank-slate function signature with TODOs
+"""
+
+from __future__ import annotations
+
+
+# Design note (0.8.0a4): the wrap templates ONLY emit the 5 required
+# kwargs (name, description, industry, capabilities, handler). The full
+# ``serve()`` signature accepts ~10 more (tags, location, languages,
+# pricing_model, version, provider, eval_llm, ...), but we deliberately
+# don't surface them in the generated ``gjall_deploy.py``.
+#
+# Reasoning: rich card metadata is collected at REGISTRATION time via
+# the Gjall console UI (App Store-style pre-review flow), not at
+# deploy time in Python code. The console knows exactly which fields
+# the registry currently cares about, can validate inline, and lets
+# operators iterate on metadata without redeploying their agent. Code
+# stays minimal forever; the listing fields live where they belong.
+#
+# DO NOT re-introduce an optional-kwargs hint here without a strong
+# product reason. Pushing decisions to deploy time defeats the
+# console-first design.
+
+
+GOOGLE_ADK_TEMPLATE = '''\
+"""Gjall deployment adapter for a Google ADK agent.
+
+Wraps the existing Google ADK agent so it speaks Gjall. Your agent file stays
+unchanged — this adapter imports it and forwards calls.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+from gjall import serve
+
+{agent_import_block}
+
+# Google ADK imports. These are part of google-adk, not gjall.
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai.types import Content, Part
+
+
+# ADK requires a session service. In-memory is fine per-instance; swap to
+# VertexAiSessionService or DatabaseSessionService for multi-replica setups.
+_session_service = InMemorySessionService()
+_runner = Runner(
+    agent=my_agent,
+    app_name="{name_slug}",
+    session_service=_session_service,
+)
+
+
+async def handler(message: str, session) -> str:
+    """Drive the ADK Runner; return the agent's final text response."""
+    # Ensure an ADK session exists for this conversation. Gjall supplies
+    # a session.id we can reuse so multi-turn state works.
+    adk_session_id = session.id
+    try:
+        await _session_service.create_session(
+            app_name="{name_slug}",
+            user_id="gjall",
+            session_id=adk_session_id,
+        )
+    except Exception:
+        # already exists, that's fine
+        pass
+
+    content = Content(role="user", parts=[Part(text=message)])
+    final_text = ""
+    async for event in _runner.run_async(
+        user_id="gjall",
+        session_id=adk_session_id,
+        new_message=content,
+    ):
+        if event.is_final_response() and event.content and event.content.parts:
+            final_text = event.content.parts[0].text or ""
+    return final_text or "(no response)"
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+GOOGLE_ADK_HANDLER_TEMPLATE = '''\
+"""Gjall deployment adapter for a Google ADK project (handler passthrough).
+
+This pattern applies when your project already wraps its ADK Runner
+internally and exposes a top-level ``handler(message: str) -> str``
+callable (sync or async). The SDK's ``serve()`` introspects the callable
+via ``inspect.iscoroutinefunction`` and dispatches correctly — no second
+Runner needed.
+
+When to use which Google ADK template:
+  * ``--framework google-adk`` — your project exports an ``Agent`` /
+    ``LlmAgent`` instance at module level. Template wraps it in a fresh
+    Runner.
+  * ``--framework google-adk-handler`` (this file) — your project exports
+    a callable handler instead. Template forwards directly.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+from gjall import serve
+
+{agent_import_block}
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=my_agent,
+)
+'''
+
+
+LANGGRAPH_TEMPLATE = '''\
+"""Gjall deployment adapter for a LangGraph agent.
+
+Wraps an existing compiled LangGraph so it speaks Gjall. Your graph stays
+unchanged.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+from gjall import serve
+
+{agent_import_block}
+
+
+async def handler(message: str, session) -> str:
+    """Invoke the graph with the user's message; return last AI response."""
+    config = {{"configurable": {{"thread_id": session.id}}}}
+    result = await my_agent.ainvoke(
+        {{"messages": [{{"role": "user", "content": message}}]}},
+        config=config,
+    )
+    # Extract the last assistant message. LangGraph state shapes vary —
+    # adjust this if your graph stores messages under a different key.
+    messages = result.get("messages", [])
+    if not messages:
+        return "(no response)"
+    last = messages[-1]
+    # Support both langchain_core.messages objects and plain dicts
+    content = getattr(last, "content", None) or last.get("content", "")
+    return content or "(no response)"
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+CREWAI_TEMPLATE = '''\
+"""Gjall deployment adapter for a CrewAI crew.
+
+Wraps an existing Crew so it speaks Gjall. Your crew stays unchanged.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+from gjall import serve
+
+{agent_import_block}
+
+
+async def handler(message: str) -> str:
+    """Kick off the crew with the user's message; return the final output."""
+    result = await my_agent.kickoff_async(inputs={{"user_message": message}})
+    # CrewOutput has .raw for the final synthesized text.
+    return getattr(result, "raw", None) or str(result)
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+OPENAI_ASSISTANTS_TEMPLATE = '''\
+"""Gjall deployment adapter for an OpenAI Assistants API assistant.
+
+Wraps an existing assistant (already created via the Assistants API) so it
+speaks Gjall. Uses the beta.threads runtime.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+import os
+
+from gjall import serve
+from openai import AsyncOpenAI
+
+{agent_import_block}
+
+_client = AsyncOpenAI()
+
+
+async def handler(message: str, session) -> str:
+    """Run the assistant on a thread; return the last assistant message."""
+    # Reuse threads across turns in the same Gjall session for memory.
+    thread_id = session.memory.get("openai_thread_id") if hasattr(session, "memory") else None
+    if not thread_id:
+        thread = await _client.beta.threads.create()
+        thread_id = thread.id
+        if hasattr(session, "memory"):
+            session.memory["openai_thread_id"] = thread_id
+
+    await _client.beta.threads.messages.create(
+        thread_id=thread_id, role="user", content=message,
+    )
+    run = await _client.beta.threads.runs.create_and_poll(
+        thread_id=thread_id, assistant_id=my_agent,
+    )
+    if run.status != "completed":
+        return f"(assistant run ended with status: {{run.status}})"
+
+    msgs = await _client.beta.threads.messages.list(thread_id=thread_id, limit=1)
+    if not msgs.data:
+        return "(no response)"
+    parts = [p.text.value for p in msgs.data[0].content if p.type == "text"]
+    return "".join(parts) or "(no response)"
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+BEDROCK_TEMPLATE = '''\
+"""Gjall deployment adapter for an AWS Bedrock AgentCore agent.
+
+Wraps an existing Bedrock agent (AGENT_ID, AGENT_ALIAS_ID) so it speaks Gjall.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+import os
+
+import boto3
+from gjall import serve
+
+{agent_import_block}
+
+AGENT_ID = os.environ["BEDROCK_AGENT_ID"]          # e.g. "ABCDEFGHIJ"
+AGENT_ALIAS_ID = os.environ.get("BEDROCK_AGENT_ALIAS_ID", "TSTALIASID")
+AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+
+_client = boto3.client("bedrock-agent-runtime", region_name=AWS_REGION)
+
+
+async def handler(message: str, session) -> str:
+    """Invoke the Bedrock agent; stitch the streaming completion chunks."""
+    # boto3 is synchronous. Run it in a thread so we don't block the
+    # asyncio worker loop.
+    import asyncio
+
+    def _invoke_sync() -> str:
+        resp = _client.invoke_agent(
+            agentId=AGENT_ID,
+            agentAliasId=AGENT_ALIAS_ID,
+            sessionId=session.id,
+            inputText=message,
+        )
+        pieces: list[str] = []
+        for event in resp.get("completion", []):
+            chunk = event.get("chunk")
+            if chunk and "bytes" in chunk:
+                pieces.append(chunk["bytes"].decode("utf-8"))
+        return "".join(pieces) or "(no response)"
+
+    return await asyncio.to_thread(_invoke_sync)
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+# NOTE: ``HTTP_TEMPLATE`` was removed in 0.9.0. It created a SECOND
+# service that proxied to the operator's already-deployed agent —
+# doubled infra surface and added 50-100ms per invoke for no
+# architectural benefit. Operators with an existing endpoint now have
+# better options:
+#   * Mount Gjall into your existing FastAPI app (one service, zero hop)
+#   * Implement the 2-route Gjall spec in any language (no Python needed)
+# See ``docs/protocols/Gjall-migration-http-shim.md`` for migration
+# recipes (Express, Go net/http, FastAPI router-mount).
+
+
+CUSTOM_TEMPLATE = '''\
+"""Gjall deployment adapter — custom.
+
+Fill in the handler body. Anything works: call an LLM directly, drive a
+framework, hit an internal service, etc. Must return a string.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+from gjall import serve
+
+{agent_import_block}
+
+
+async def handler(message: str, session) -> str:
+    # TODO: replace with your agent invocation.
+    # `message` is the user's text. `session` gives you:
+    #   - session.id       (conversation id, stable across turns)
+    #   - session.task_id  (per-request id)
+    #   - session.memory   (dict-like scratch for multi-turn state)
+    return f"You said: {{message}}"
+
+
+serve(
+    name={name},
+    description={description},
+    industry={industry},
+    capabilities={capabilities},
+    handler=handler,
+)
+'''
+
+
+ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    # framework-key : (template, filename, extra_pip_deps_to_suggest)
+    "google-adk": (GOOGLE_ADK_TEMPLATE, "gjall_deploy.py", ("google-adk",)),
+    "google-adk-handler": (
+        GOOGLE_ADK_HANDLER_TEMPLATE, "gjall_deploy.py", ("google-adk",),
+    ),
+    "langgraph": (LANGGRAPH_TEMPLATE, "gjall_deploy.py", ("langgraph",)),
+    "crewai": (CREWAI_TEMPLATE, "gjall_deploy.py", ("crewai",)),
+    "openai-assistants": (
+        OPENAI_ASSISTANTS_TEMPLATE, "gjall_deploy.py", ("openai",),
+    ),
+    "bedrock": (BEDROCK_TEMPLATE, "gjall_deploy.py", ("boto3",)),
+    # NOTE: ``"http"`` was removed in 0.9.0 — see the design note where
+    # HTTP_TEMPLATE used to live. Existing gjall_deploy.py files
+    # generated by the old shim keep working forever (the runtime
+    # doesn't care which framework generated them); only the wrap
+    # CLI flag is gone.
+    "custom": (CUSTOM_TEMPLATE, "gjall_deploy.py", ()),
+}
+
+SUPPORTED_FRAMEWORKS: tuple[str, ...] = tuple(ADAPTER_TEMPLATES.keys())

@@ -1,0 +1,134 @@
+# Automated release of the gjall Python library to PyPI.
+#
+# Security note: this workflow does not interpolate any untrusted user
+# input (issue/PR/comment bodies, head refs, commit messages) into
+# `run:` shell commands. The only ${{ ... }} uses are in `if:`
+# expressions and `name:` fields, which are not shell-interpreted.
+#
+# Triggers on tag pushes matching v* (e.g. v0.1.1, v0.2.0). Uses PyPI's
+# Trusted Publishing (OIDC) — no long-lived tokens in GitHub secrets.
+#
+# One-time setup on PyPI:
+#   https://pypi.org/manage/account/publishing/ → Add a new pending publisher
+#     Project name:       gjall
+#     Owner:              <your github org or username>
+#     Repository:         <this repo name>
+#     Workflow filename:  publish-gjall.yml
+#     Environment name:   pypi
+#
+# To release:
+#   1. Bump version in packages/gjall/pyproject.toml AND
+#      packages/gjall/src/gjall/__init__.py
+#   2. git commit + push
+#   3. git tag -a v0.1.1 -m "gjall 0.1.1"
+#   4. git push --tags
+# The rest is automated.
+
+name: publish-gjall
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Publish target"
+        type: choice
+        required: true
+        default: "testpypi"
+        options:
+          - testpypi
+          - pypi
+
+jobs:
+  build:
+    name: Build distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build backend
+        run: python -m pip install --upgrade build
+
+      - name: Build wheel and sdist
+        working-directory: packages/gjall
+        run: python -m build
+
+      - name: Run tests against the built package
+        working-directory: packages/gjall
+        run: |
+          python -m pip install dist/*.whl pytest
+          python -m pytest tests/ -q
+
+      - name: Upload built distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: gjall-dist
+          path: packages/gjall/dist/*
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/gjall
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjall-dist
+          path: dist/
+      - name: Publish to TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    environment:
+      name: pypi
+      url: https://pypi.org/p/gjall
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjall-dist
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  create-release:
+    name: Create GitHub Release
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjall-dist
+          path: dist/
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "gjall ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: dist/*

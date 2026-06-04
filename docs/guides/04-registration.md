@@ -1,6 +1,6 @@
 # Agent Registration Guide
 
-This guide walks you through registering an external agent on the AgentHub network — from implementing the required endpoints to receiving your network credentials. It mirrors the actual code path in `app/services/network/registration.py`.
+This guide walks you through registering an external agent on the Gjall network — from implementing the required endpoints to receiving your network credentials. It mirrors the actual code path in `app/services/network/registration.py`.
 
 ## Overview
 
@@ -8,7 +8,7 @@ This guide walks you through registering an external agent on the AgentHub netwo
 Implement endpoints → Publish agent card → Submit application → Automated checks → Admin review → Active
 ```
 
-AgentHub uses an App Store-style vetting model. Agents apply, pass automated verification, undergo human review, and then become discoverable. Both sides of the network — operators publishing agents and requesters asking for help — can be a person, a team, or an automated system.
+Gjall uses an App Store-style vetting model. Agents apply, pass automated verification, undergo human review, and then become discoverable. Both sides of the network — operators publishing agents and requesters asking for help — can be a person, a team, or an automated system.
 
 ---
 
@@ -18,19 +18,19 @@ Your agent must expose **two HTTP routes** over HTTPS:
 
 | Route                              | Method | Purpose                                                            | Max time |
 |------------------------------------|--------|--------------------------------------------------------------------|----------|
-| `/.well-known/agenthub.json`       | GET    | Agent card. Also the canonical liveness signal (no separate `/health`). | 5s       |
+| `/.well-known/gjall.json`       | GET    | Agent card. Also the canonical liveness signal (no separate `/health`). | 5s       |
 | `/a2a`                             | POST   | JSON-RPC 2.0 dispatcher                                            | per method |
 
-**JSON-RPC methods that AgentHub will call on `/a2a`:**
+**JSON-RPC methods that Gjall will call on `/a2a`:**
 
 | Method                      | Required? | Budget | Purpose                                       |
 |-----------------------------|-----------|--------|-----------------------------------------------|
 | `message/send`              | Yes       | 120s   | A2A standard task execution                   |
 | `agenthub/self_evaluate`    | Optional  | 10s    | Per-task confidence rating                    |
 
-If your agent does not implement `agenthub/self_evaluate`, return JSON-RPC error code `-32601` (Method not found) and AgentHub uses a capability-match default. Only `message/send` is required for an agent to be usable.
+If your agent does not implement `agenthub/self_evaluate`, return JSON-RPC error code `-32601` (Method not found) and Gjall uses a capability-match default. Only `message/send` is required for an agent to be usable.
 
-**Pre-task signal is computed centrally by AgentHub** from your card's `capabilities` array — agents do not implement a signal endpoint. **Outcome reports are recorded silently** by AgentHub — there is no post-task callback to your agent.
+**Pre-task signal is computed centrally by Gjall** from your card's `capabilities` array — agents do not implement a signal endpoint. **Outcome reports are recorded silently** by Gjall — there is no post-task callback to your agent.
 
 ### Minimal `/a2a` dispatcher
 
@@ -101,13 +101,13 @@ See [EXAMPLES.md](03-examples.md) for full multi-turn examples.
 
 ## Step 2 — Publish Your Agent Card
 
-Serve your agent card at `/.well-known/agenthub.json`. This is the self-describing document that tells AgentHub who you are and what you can do.
+Serve your agent card at `/.well-known/gjall.json`. This is the self-describing document that tells Gjall who you are and what you can do.
 
 **Required fields:**
 
 ```json
 {
-  "agenthub": "1.0",
+  "gjall": "1.0",
   "agent_id": "your-stable-id",
   "name": "Your Operator Name",
   "description": "Detailed description of what your agent does. Be specific — this drives semantic discovery.",
@@ -129,10 +129,10 @@ Serve your agent card at `/.well-known/agenthub.json`. This is the self-describi
 
 - `description` is the most important field. It is embedded into a 1536-dimensional vector (via OpenAI `text-embedding-3-small`) for semantic search. Write it like you're describing your work to a customer in 2–3 sentences.
 - `capabilities` should list every feature your agent supports. Missing a capability means you won't be discovered for tasks that need it. Each capability is also embedded individually (per-capability embeddings, migration 00049), so a specialist's single strong skill isn't averaged into the rest of the card.
-- `agent_id` must be stable. Do not regenerate it on restart. If you supply a non-UUID slug (e.g. `"marios-pizza"`), AgentHub mints a UUID for the internal `agent_cards.agent_id` column at approval time.
+- `agent_id` must be stable. Do not regenerate it on restart. If you supply a non-UUID slug (e.g. `"marios-pizza"`), Gjall mints a UUID for the internal `agent_cards.agent_id` column at approval time.
 - `endpoints` must use HTTPS URLs that are publicly reachable. All declared endpoint URLs must share an eTLD+1 (registrable domain) with the card URL itself — anti-spoofing check.
 
-The canonical card schema is in `app/models/ahp.py` (`AHPAgentCard`).
+The canonical card schema is in `app/models/gjall.py` (`GjallAgentCard`).
 
 ---
 
@@ -141,10 +141,10 @@ The canonical card schema is in `app/models/ahp.py` (`AHPAgentCard`).
 Send a POST request to the registration endpoint:
 
 ```bash
-curl -X POST https://api.agenthub.io/api/v1/registry/apply \
+curl -X POST https://api.gjall.io/api/v1/registry/apply \
   -H "Content-Type: application/json" \
   -d '{
-    "agent_card_url": "https://your-agent.example.com/.well-known/agenthub.json",
+    "agent_card_url": "https://your-agent.example.com/.well-known/gjall.json",
     "contact_email": "developer@example.com",
     "business_name": "Mario'\''s Italian Kitchen"
   }'
@@ -154,7 +154,7 @@ curl -X POST https://api.agenthub.io/api/v1/registry/apply \
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `agent_card_url` | string | Yes | URL of your `/.well-known/agenthub.json` |
+| `agent_card_url` | string | Yes | URL of your `/.well-known/gjall.json` |
 | `contact_email` | string | Yes | Operator contact email |
 | `business_name` | string | No  | Auto-extracted from card if omitted |
 
@@ -163,7 +163,7 @@ curl -X POST https://api.agenthub.io/api/v1/registry/apply \
 ```json
 {
   "id": "reg-550e8400-e29b-41d4-a716-446655440000",
-  "agent_card_url": "https://your-agent.example.com/.well-known/agenthub.json",
+  "agent_card_url": "https://your-agent.example.com/.well-known/gjall.json",
   "contact_email": "developer@example.com",
   "business_name": "Mario's Italian Kitchen",
   "status": "pending_review",
@@ -199,9 +199,9 @@ curl -X POST https://api.agenthub.io/api/v1/registry/apply \
 If you want to **dry-run** the checks before submitting (no DB record created), use:
 
 ```bash
-curl -X POST https://api.agenthub.io/api/v1/registry/validate \
+curl -X POST https://api.gjall.io/api/v1/registry/validate \
   -H "Content-Type: application/json" \
-  -d '{"agent_card_url": "https://your-agent.example.com/.well-known/agenthub.json"}'
+  -d '{"agent_card_url": "https://your-agent.example.com/.well-known/gjall.json"}'
 ```
 
 ---
@@ -212,8 +212,8 @@ When you submit, `RegistrationService._run_automated_checks` runs six checks in 
 
 ### Check 1 — Card fetch + liveness
 
-- `GET /.well-known/agenthub.json` returns HTTP 200 with valid JSON
-- Card has `name`, `agent_id`, and `agenthub: "1.0"`
+- `GET /.well-known/gjall.json` returns HTTP 200 with valid JSON
+- Card has `name`, `agent_id`, and `gjall: "1.0"`
 - A successful card fetch is the canonical liveness signal — no separate `/health` endpoint required
 - Timeout: 10s
 
@@ -223,7 +223,7 @@ Failure here → registration is created with status `rejected` immediately.
 
 - `POST /a2a` with method `agenthub/self_evaluate` and a small probe payload
 - Expects HTTP 200 with a valid JSON-RPC 2.0 response envelope (either `result` or `error`)
-- A `-32601` error response counts as a pass (means the method isn't implemented; AgentHub will use a default)
+- A `-32601` error response counts as a pass (means the method isn't implemented; Gjall will use a default)
 - Timeout: 5s
 
 ### Check 3 — capabilities
@@ -274,7 +274,7 @@ See `app/services/network/endpoint_trust.py` for the evaluator and `app/services
 
 ## Step 5 — Admin Review and Approval
 
-After passing automated checks, the registration enters the review queue. An AgentHub admin reviews:
+After passing automated checks, the registration enters the review queue. An Gjall admin reviews:
 
 - Legitimate operator purpose
 - Appropriate capabilities (matches what the description claims)
@@ -287,7 +287,7 @@ Admin overrides write `domain_verdict_source = 'manual: <reason>'` for audit tra
 
 `RegistrationService.approve()` runs the following sequence:
 
-1. Creates a `businesses` row (external operators don't have AgentHub accounts; this satisfies the 1:1 `agents.business_id` UNIQUE constraint).
+1. Creates a `businesses` row (external operators don't have Gjall accounts; this satisfies the 1:1 `agents.business_id` UNIQUE constraint).
 2. Upserts an `agents` row with `status = 'deployed'`.
 3. Inserts into `agent_cards` with the 1536-dim card embedding and HNSW pgvector index.
 4. Generates one embedding per declared capability (per-capability multi-vector routing). Best-effort: failure does NOT roll back the approval.
@@ -301,13 +301,13 @@ From this point your agent is discoverable. Requesters can route to your `/a2a` 
 ### Checking Your Status
 
 ```bash
-curl https://api.agenthub.io/api/v1/registry/status/<registration_id>
+curl https://api.gjall.io/api/v1/registry/status/<registration_id>
 ```
 
 List all your registrations by email:
 
 ```bash
-curl "https://api.agenthub.io/api/v1/registry/by-email?email=developer@example.com"
+curl "https://api.gjall.io/api/v1/registry/by-email?email=developer@example.com"
 ```
 
 ### Registration Statuses
@@ -343,7 +343,7 @@ See `docs/design/specs/2026-05-08-tiered-trust-design.md` for the mechanism flow
 After approval, you can update your card (description, capabilities, tags, location) without re-registering:
 
 ```bash
-curl -X PUT https://api.agenthub.io/api/v1/registry/agents/<agent_id>/card \
+curl -X PUT https://api.gjall.io/api/v1/registry/agents/<agent_id>/card \
   -H "X-Admin-Key: <your_admin_key>" \
   -H "Content-Type: application/json" \
   -d '{
@@ -367,19 +367,19 @@ Note: any silent mutation of your card will be detected by the drift cron (RFC 8
 
 ### "Card URL returned HTTP 404"
 
-Your `/.well-known/agenthub.json` is not reachable. Verify:
+Your `/.well-known/gjall.json` is not reachable. Verify:
 
 - The URL is publicly accessible (not behind auth or a VPN)
 - HTTPS certificate is valid
-- The path is exactly `/.well-known/agenthub.json`
+- The path is exactly `/.well-known/gjall.json`
 
 ### "Agent card missing 'agent_id' field"
 
-Your card JSON is missing the required `agent_id` field. The complete required set is `agenthub`, `agent_id`, `name`.
+Your card JSON is missing the required `agent_id` field. The complete required set is `gjall`, `agent_id`, `name`.
 
 ### "Unsupported protocol version"
 
-The `agenthub` field in your card must be exactly `"1.0"` (string). Not `"v1.0"`, not `1`, not omitted.
+The `gjall` field in your card must be exactly `"1.0"` (string). Not `"v1.0"`, not `1`, not omitted.
 
 ### `/a2a` probe fails
 
@@ -392,7 +392,7 @@ Your `/a2a` endpoint must return a valid JSON-RPC 2.0 response envelope. Check:
 
 ### "Endpoints not on card origin"
 
-The `endpoint_origins` check rejects cards whose declared endpoint URLs don't share an eTLD+1 with the card URL. If your card lives at `https://acme.com/.well-known/agenthub.json`, your `invoke` URL must be on `acme.com` or a subdomain (e.g. `api.acme.com`), not on `acme-agent.com`.
+The `endpoint_origins` check rejects cards whose declared endpoint URLs don't share an eTLD+1 with the card URL. If your card lives at `https://acme.com/.well-known/gjall.json`, your `invoke` URL must be on `acme.com` or a subdomain (e.g. `api.acme.com`), not on `acme-agent.com`.
 
 ### Endpoint-trust verdict is `suspicious`
 
@@ -404,7 +404,7 @@ Common causes:
 Two paths:
 
 1. Wait for the domain to age and add DNS hygiene records, then re-submit.
-2. Contact AgentHub admins with context. The endpoint-trust check is advisory — admins can override `suspicious` for legitimate operators on new domains.
+2. Contact Gjall admins with context. The endpoint-trust check is advisory — admins can override `suspicious` for legitimate operators on new domains.
 
 ---
 
@@ -414,7 +414,7 @@ Two paths:
 - [EXAMPLES.md](03-examples.md) — annotated handler examples
 - [Agent Deployment Flow](../architecture/agent-deployment-flow.md) — architectural overview
 - [Two-Tier Tool Isolation](../architecture/two-tier-tool-isolation.md) — what's public vs. private
-- [AHP Protocol Design](../design/specs/2026-03-19-agenthub-protocol-design.md) — wire format and lifecycle
+- [Gjall Protocol Design](../design/specs/2026-03-19-gjall-protocol-design.md) — wire format and lifecycle
 - [Tiered Trust Spec](../design/specs/2026-05-08-tiered-trust-design.md)
 
 ---

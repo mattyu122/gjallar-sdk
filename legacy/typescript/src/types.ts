@@ -1,5 +1,5 @@
 // ============================================================================
-// AHP Protocol Types — TypeScript equivalents of apps/api/app/models/ahp.py
+// Gjall Protocol Types — TypeScript equivalents of apps/api/app/models/gjall.py
 // ============================================================================
 
 /**
@@ -17,7 +17,7 @@ export interface Capability {
 }
 
 /**
- * Configuration for creating an AHP agent.
+ * Configuration for creating a Gjall agent.
  */
 export interface AgentConfig {
   /** Unique agent identifier (UUID) */
@@ -39,12 +39,13 @@ export interface AgentConfig {
 }
 
 // ============================================================================
-// Self-evaluate — confidence rating, called by AgentHub's broadcast funnel
+// Self-evaluate — confidence rating, called by Gjall's broadcast funnel
 // ============================================================================
 
 /**
  * Self-evaluation request sent to candidate agents during broadcast.
- * Method: `agenthub/self_evaluate` on the agent's `/a2a` endpoint.
+ * Delivered via `message/send` with `metadata.gjall.intent="self_evaluate"`
+ * (the standalone `agenthub/self_evaluate` method was removed in 0.8.0).
  *
  * `contextId` is the A2A-standard conversation grouping key — stable across
  * all turns of the same conversation. Optional; absent for one-shot evaluations.
@@ -96,15 +97,15 @@ export interface EvaluateResponse {
  *   - `taskId` — per-turn (new every call). Use for receipts / audit logs.
  *     Don't use as a session key — that breaks multi-turn continuity.
  *
- * AgentHub-specific extensions (from `params.metadata.agenthub` on the wire):
- *   - `signalConfidence` — AgentHub's selection confidence (0.0-1.0)
+ * Gjall-specific extensions (from `params.metadata.gjall` on the wire):
+ *   - `signalConfidence` — Gjall's selection confidence (0.0-1.0)
  *   - `userPreferences` — anonymized user memory snippets
  *   - `locale` — BCP-47 locale (e.g. "en-US", "ja-JP")
  *   - `turnIndex` — zero-based turn position in the conversation
  *   - `category` — broadcast industry category
  *
  * All extensions are optional. They are absent when the agent is invoked
- * from a non-AgentHub A2A network (in which case `params.metadata.agenthub`
+ * from a non-Gjall A2A network (in which case `params.metadata.gjall`
  * doesn't exist). Handlers should default gracefully.
  */
 export interface InvokeRequest {
@@ -116,7 +117,7 @@ export interface InvokeRequest {
   contextId?: string;
   /** A2A-standard per-task identifier. New for every turn. */
   taskId?: string;
-  /** AgentHub's selection confidence at signal phase (0.0-1.0). */
+  /** Gjall's selection confidence at signal phase (0.0-1.0). */
   signalConfidence?: number;
   /** Anonymized user preferences (memory snippets) for personalization. */
   userPreferences?: string[];
@@ -143,8 +144,8 @@ export interface InvokeResponse {
 // ============================================================================
 // Health
 // ============================================================================
-// Operational convenience served on /health. Not part of the AHP contract —
-// AgentHub uses a successful card fetch as the canonical liveness signal.
+// Operational convenience served on /health. Not part of the Gjall contract —
+// Gjall uses a successful card fetch as the canonical liveness signal.
 
 export interface HealthResponse {
   /** "healthy" | "degraded" | "unhealthy" */

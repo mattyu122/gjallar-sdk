@@ -1,0 +1,263 @@
+"""FastAPI server that exposes all Gjall protocol endpoints for a GjallAgent."""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from gjall.history import Callback, _reset_callback, _set_callback
+from gjall.models import Session
+
+if TYPE_CHECKING:
+    from gjall.agent import GjallAgent
+
+logger = logging.getLogger(__name__)
+
+
+def _extract_callback(gjall_meta: dict) -> Callback | None:
+    """Build a Callback from ``metadata.gjall.callback``, or None.
+
+    Gjall sends ``{url, token, expires_at}``. Both url and token are
+    required; a malformed or absent block yields None, in which case
+    ``history.fetch()`` raises a clear RuntimeError if the handler tries it.
+    """
+    cb = gjall_meta.get("callback")
+    if not isinstance(cb, dict):
+        return None
+    url, token = cb.get("url"), cb.get("token")
+    if not url or not token:
+        return None
+    return Callback(
+        url=str(url), token=str(token), expires_at=str(cb.get("expires_at", ""))
+    )
+
+
+def create_gjall_app(agent: GjallAgent) -> FastAPI:
+    """Create a FastAPI app serving the Gjall protocol endpoints."""
+
+    app = FastAPI(
+        title=f"{agent.name} — Gjall Agent",
+        description=f"Gjall Protocol endpoints for {agent.name}",
+        version=agent.version,
+    )
+
+    # -----------------------------------------------------------------
+    # Gjall Agent Card
+    # -----------------------------------------------------------------
+
+    @app.get("/.well-known/gjall.json")
+    async def get_agent_card(request: Request) -> dict:
+        base_url = str(request.base_url).rstrip("/")
+        return agent.get_card(base_url)
+
+    # Also serve A2A agent card for compatibility
+    @app.get("/.well-known/agent.json")
+    async def get_a2a_card(request: Request) -> dict:
+        base_url = str(request.base_url).rstrip("/")
+        card = agent.get_card(base_url)
+        # A2A format
+        return {
+            "name": card["name"],
+            "description": card["description"],
+            "url": f"{base_url}/a2a",
+            "capabilities": {
+                "streaming": False,
+                "pushNotifications": False,
+            },
+            "skills": [
+                {"id": c["id"], "name": c.get("name", c["id"])}
+                for c in card.get("capabilities", [])
+            ],
+            "version": card["version"],
+        }
+
+    # -----------------------------------------------------------------
+    # A2A Invoke (JSON-RPC 2.0)
+    # -----------------------------------------------------------------
+
+    @app.post("/a2a")
+    async def handle_a2a(request: Request) -> JSONResponse:
+        body = await request.json()
+
+        # Direct-invoke form: ``{"message": "..."}`` → ``{"response": "..."}``.
+        # Clients that don't want to wrangle a JSON-RPC envelope (scripts,
+        # curl, simple integrations, legacy probes) can POST the message
+        # directly and receive a flat response. JSON-RPC callers are detected
+        # by the presence of either ``jsonrpc`` or ``method`` and get the
+        # full envelope back.
+        if (
+            "message" in body
+            and "method" not in body
+            and "jsonrpc" not in body
+        ):
+            return await _handle_direct_message(body)
+
+        method = body.get("method", "")
+        rpc_id = body.get("id", str(uuid4()))
+        params = body.get("params", {})
+
+        if method == "message/send":
+            return await _handle_message_send(rpc_id, params)
+
+        if method == "tasks/get":
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"status": "completed"},
+            })
+
+        if method == "tasks/cancel":
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "result": {"cancelled": True},
+            })
+
+        return JSONResponse({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "error": {"code": -32601, "message": f"Method not found: {method}"},
+        })
+
+    async def _handle_direct_message(body: dict) -> JSONResponse:
+        """Flat ``{"message": ...}`` → flat ``{"response": ...}`` invoke.
+
+        No JSON-RPC envelope either direction. Useful for curl, smoke
+        tests, and simple integrations that don't speak A2A.
+        """
+        message = str(body.get("message") or "")
+        session = Session(
+            id=str(body.get("session_id") or body.get("sessionId") or uuid4()),
+            task_id=str(body.get("task_id") or body.get("taskId") or uuid4()),
+        )
+
+        try:
+            response_text = agent.handle_invoke(message, session)
+        except Exception as e:
+            # Server-side gets the full traceback; the wire body gets the
+            # exception class name only. The handler exception body could
+            # carry user data / internal paths / secrets, and Gjall or
+            # any other caller has no need for that detail.
+            logger.exception("Agent invoke failed (direct shape)")
+            return JSONResponse(
+                {"error": f"Internal handler error ({type(e).__name__})"},
+                status_code=500,
+            )
+
+        return JSONResponse({
+            "response": response_text,
+            "taskId": session.task_id,
+        })
+
+    async def _handle_message_send(rpc_id: Any, params: dict) -> JSONResponse:
+        """Handle A2A message/send — the main agent invocation."""
+        message_data = params.get("message", {})
+        parts = message_data.get("parts", [])
+
+        # Extract text from message parts
+        text = ""
+        for part in parts:
+            if isinstance(part, dict) and "text" in part:
+                text = part["text"]
+                break
+            if isinstance(part, str):
+                text = part
+                break
+
+        if not text:
+            text = json.dumps(params) if params else "Hello"
+
+        # A2A 1.0 puts the stable conversation identity on the message
+        # itself (``params.message.contextId``), not on the params envelope.
+        # Gjall's invoker.py sets it there; older / direct callers may
+        # use ``params.sessionId``; if neither is present we mint a UUID.
+        # taskId is per-invocation and lives in the same place.
+        session = Session(
+            id=str(
+                message_data.get("contextId")
+                or params.get("sessionId")
+                or uuid4()
+            ),
+            task_id=str(
+                message_data.get("taskId")
+                or params.get("taskId")
+                or uuid4()
+            ),
+        )
+
+        # Intent-based dispatch (added 0.8.0a2):
+        #   Gjall flags self-evaluation prompts with
+        #   ``params.metadata.gjall.intent == "self_evaluate"``. When
+        #   the operator passed ``eval_llm=`` to serve(), we route to
+        #   their cheap eval handler — skipping any tool calls / runner
+        #   setup / large context the main handler would build. When no
+        #   eval handler is registered (the 0.8.0a1 default), route
+        #   eval prompts to the main handler exactly as before.
+        #
+        # The intent flag lives in metadata, not in the message text
+        # itself, so the agent's main handler (when used for evals)
+        # doesn't see protocol-level noise — just the prompt the LLM
+        # needs to follow.
+        gjall_meta = params.get("metadata", {}).get("gjall", {})
+        is_eval = gjall_meta.get("intent") == "self_evaluate"
+
+        # Stash the history-callback token (if Gjall sent one) for the
+        # duration of this handler call so the handler can use
+        # ``gjall.history.fetch()`` without token wrangling. Scoped via
+        # a ContextVar and always reset in ``finally`` so it never leaks into
+        # the next request.
+        callback = _extract_callback(gjall_meta)
+        cb_reset = _set_callback(callback)
+        try:
+            if is_eval and agent._eval_handler is not None:
+                response_text = agent.handle_eval_invoke(text, session)
+            else:
+                response_text = agent.handle_invoke(text, session)
+        except Exception as e:
+            # See note above: full traceback to logs, exception class only
+            # on the wire so we don't leak handler-side detail.
+            logger.exception(
+                "Agent %s failed (message/send, intent=%s)",
+                "eval handler" if is_eval and agent._eval_handler else "invoke handler",
+                "self_evaluate" if is_eval else "task",
+            )
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {
+                    "code": -32000,
+                    "message": f"Internal handler error ({type(e).__name__})",
+                },
+            })
+        finally:
+            _reset_callback(cb_reset)
+
+        return JSONResponse({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "result": {
+                "taskId": session.task_id,
+                "status": {"state": "completed"},
+                "artifacts": [
+                    {
+                        "parts": [{"kind": "text", "text": response_text}],
+                    }
+                ],
+            },
+        })
+
+    # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
+    # separate JSON-RPC method. Gjall now sends self-evaluation
+    # prompts via ``message/send`` (with intent flagged in
+    # ``metadata.gjall.intent``). By default the agent's main handler
+    # processes the prompt and its LLM follows the embedded JSON-format
+    # spec. As of 0.8.0a2, agents can optionally pass ``eval_llm=`` to
+    # ``serve()`` for a cheaper code path that skips the main handler
+    # on eval prompts.
+
+    return app

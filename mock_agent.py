@@ -12,18 +12,18 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/.well-known/agenthub.json")
-def agenthub_json():
+@app.get("/.well-known/gjall.json")
+def gjall_json():
     return {
-        "agenthub": "1.0",
+        "gjall": "1.0",
         "name": "Local Mock Agent",
         "agent_id": "mock_123",
         "industry": "testing",
         "description": "A mock agent for testing.",
         "endpoints": {
-            "health": "http://127.0.0.1:8001/agenthub/health",
-            "signal": "http://127.0.0.1:8001/agenthub/signal",
-            "evaluate": "http://127.0.0.1:8001/agenthub/evaluate",
+            "health": "http://127.0.0.1:8001/gjall/health",
+            "signal": "http://127.0.0.1:8001/gjall/signal",
+            "evaluate": "http://127.0.0.1:8001/gjall/evaluate",
             "a2a": "http://127.0.0.1:8001/a2a"
         },
         "capabilities": [
@@ -31,11 +31,11 @@ def agenthub_json():
         ]
     }
 
-@app.get("/agenthub/health")
+@app.get("/gjall/health")
 def health():
     return {"status": "ok"}
 
-@app.post("/agenthub/signal")
+@app.post("/gjall/signal")
 def signal():
     return JSONResponse(content={"volunteer": True, "confidence": 0.95, "message": "I can definitely handle this request."})
 

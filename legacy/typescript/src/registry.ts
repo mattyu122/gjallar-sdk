@@ -1,18 +1,18 @@
 // ============================================================================
-// Registry client — submit an agent card to the AgentHub network.
+// Registry client — submit an agent card to the Gjall network.
 // ============================================================================
 //
 // Closes the onboarding gap: developers no longer need to find
 // /api/v1/registry/apply and hand-write the JSON body. One SDK call.
 //
-//   import { register } from "@agenthub/sdk";
+//   import { register } from "@gjall/sdk";
 //
 //   const status = await register({
-//     cardUrl: "https://myagent.example.com/.well-known/agenthub.json",
+//     cardUrl: "https://myagent.example.com/.well-known/gjall.json",
 //     contactEmail: "ops@example.com",
 //   });
 
-const DEFAULT_BASE_URL = "https://api.agenthub.network";
+const DEFAULT_BASE_URL = "https://api.gjall.io";
 
 export interface RegistrationStatus {
   id: string;
@@ -36,9 +36,9 @@ export class RegistrationError extends Error {
 export interface RegisterOptions {
   /** Publicly reachable URL where your agent's card is served. */
   cardUrl: string;
-  /** Email AgentHub can use to report verification issues. */
+  /** Email Gjall can use to report verification issues. */
   contactEmail: string;
-  /** Base URL of the AgentHub API. Defaults to production. */
+  /** Base URL of the Gjall API. Defaults to production. */
   baseUrl?: string;
   /** Optional injected fetch implementation (useful in tests). */
   fetch?: typeof globalThis.fetch;

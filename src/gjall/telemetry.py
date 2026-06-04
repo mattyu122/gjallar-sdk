@@ -1,0 +1,177 @@
+"""Opt-in CLI telemetry (Phase 0a).
+
+Stores config at ``$XDG_CONFIG_HOME/gjall/config.json`` (defaults to
+``~/.config/gjall/config.json``). Mode 0600 so other users on a shared
+machine can't read the installation_id.
+
+Privacy contract enforced in code: only event_type, sdk_version, framework,
+and a payload dict (no paths, no file content) are sent. The installation_id
+is a random UUID generated once on first opt-in; it is NEVER tied to an
+Gjall account.
+
+The user can disable telemetry anytime via env var ``GJALL_TELEMETRY=off``
+or by deleting/editing ``~/.config/gjall/config.json``.
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+from uuid import UUID, uuid4
+
+import httpx
+
+# Telemetry endpoint resolution mirrors ``analyzer._api_base()`` so
+# both subsystems point at the same environment per-invocation:
+#   1. ``GJALL_TELEMETRY_ENDPOINT`` — explicit URL override
+#   2. ``GJALL_ENV=production`` — production shortcut
+#   3. Default — localhost (pre-PMF; see CHANGELOG 0.9.1 + 0.9.2)
+#
+# Operators who set ``GJALL_ENV=production`` in their shell get
+# BOTH the analyzer AND telemetry pointing at production with one
+# env-var flip. Without it, both stay on localhost.
+_DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
+_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjall.io/api/v1/sdk/telemetry"
+
+# Backward-compat alias for callers that imported the old name.
+TELEMETRY_ENDPOINT_DEFAULT = _DEVELOPMENT_TELEMETRY_ENDPOINT
+HTTP_TIMEOUT_S = 2.0
+
+
+def _resolve_telemetry_endpoint() -> str:
+    """Resolve the telemetry endpoint using the same rules as
+    ``analyzer._api_base()`` for symmetry. See module docstring."""
+    explicit = os.environ.get("GJALL_TELEMETRY_ENDPOINT")
+    if explicit:
+        return explicit
+    env_mode = os.environ.get("GJALL_ENV", "").lower()
+    if env_mode == "production":
+        return _PRODUCTION_TELEMETRY_ENDPOINT
+    return _DEVELOPMENT_TELEMETRY_ENDPOINT
+
+
+@dataclass(frozen=True)
+class Config:
+    telemetry: Literal["on", "off"]
+    installation_id: UUID
+
+
+def _config_dir() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / "gjall"
+
+
+def _config_path() -> Path:
+    return _config_dir() / "config.json"
+
+
+def load_config() -> Config | None:
+    """Return the persisted config, or None if not yet created."""
+    path = _config_path()
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text())
+        return Config(
+            telemetry=data["telemetry"],
+            installation_id=UUID(data["installation_id"]),
+        )
+    except (OSError, json.JSONDecodeError, KeyError, ValueError):
+        return None
+
+
+def save_config(cfg: Config) -> None:
+    """Persist config with mode 0600 (owner-only readable)."""
+    path = _config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "telemetry": cfg.telemetry,
+        "installation_id": str(cfg.installation_id),
+    }
+    path.write_text(json.dumps(payload, indent=2))
+    os.chmod(path, 0o600)
+
+
+def first_run_prompt() -> Config:
+    """Ask the user once. Default Y (opt-in recommended).
+
+    Called from cmd_wrap when load_config() returns None.
+    """
+    print()
+    print("  Help improve gjall by sharing anonymous usage data? [Y/n]")
+    print("  (No code, no file paths, no project content.")
+    print("   Change anytime: GJALL_TELEMETRY=off, or edit")
+    print(f"   {_config_path()}.)")
+    try:
+        ans = input("  > ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        ans = "n"
+    telemetry_val: Literal["on", "off"] = "off" if ans in ("n", "no") else "on"
+    cfg = Config(telemetry=telemetry_val, installation_id=uuid4())
+    save_config(cfg)
+    return cfg
+
+
+def is_enabled() -> bool:
+    """Effective telemetry state. Env var overrides config."""
+    env = os.environ.get("GJALL_TELEMETRY", "").strip().lower()
+    if env == "off":
+        return False
+    if env == "on":
+        return True
+    cfg = load_config()
+    return cfg is not None and cfg.telemetry == "on"
+
+
+def post_event(
+    event_type: str,
+    *,
+    sdk_version: str,
+    framework: str | None = None,
+    payload: dict | None = None,
+    endpoint: str | None = None,
+) -> None:
+    """Fire-and-forget POST. Silent on all failures.
+
+    Network errors are written to a debug log in the config dir but never
+    surface to the user. Telemetry must NEVER block or slow the CLI.
+
+    Endpoint resolution (when not passed explicitly):
+    ``GJALL_TELEMETRY_ENDPOINT`` > ``GJALL_ENV=production`` >
+    localhost default. See ``_resolve_telemetry_endpoint`` for details.
+    """
+    if not is_enabled():
+        return
+    cfg = load_config()
+    if cfg is None:
+        return
+    if endpoint is None:
+        endpoint = _resolve_telemetry_endpoint()
+    try:
+        httpx.post(
+            endpoint,
+            json={
+                "installation_id": str(cfg.installation_id),
+                "event_type": event_type,
+                "sdk_version": sdk_version,
+                "framework": framework,
+                "payload": payload or {},
+            },
+            timeout=HTTP_TIMEOUT_S,
+        )
+    except Exception as exc:  # noqa: BLE001 - silent by design
+        _log_error(exc)
+
+
+def _log_error(exc: Exception) -> None:
+    """Append errors to telemetry_errors.log for debugging."""
+    try:
+        log_path = _config_dir() / "telemetry_errors.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a") as f:
+            f.write(f"{exc.__class__.__name__}: {exc}\n")
+    except Exception:  # noqa: BLE001
+        pass  # Even logging failures must be silent.

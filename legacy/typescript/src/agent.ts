@@ -14,23 +14,25 @@ export type InvokeHandler = (req: InvokeRequest) => InvokeResponse | Promise<Inv
 export type EvaluateHandler = (req: EvaluateRequest) => EvaluateResponse | Promise<EvaluateResponse>;
 
 // ============================================================================
-// AHP Agent
+// Gjall Agent
 // ============================================================================
 
 /**
- * AHP Agent — an Express-based server that implements the AgentHub Protocol.
+ * Gjall Agent — an Express-based server that implements the Gjall Protocol.
  *
- * Implement ONE handler (`onInvoke`) and you're an AHP agent. Your `/a2a`
- * endpoint receives all calls as JSON-RPC 2.0:
+ * Implement ONE handler (`onInvoke`) and you're a Gjall agent. Your `/a2a`
+ * endpoint receives all calls as JSON-RPC 2.0 `message/send`:
  *
- *   method=`message/send`           → run your invoke handler
- *   method=`agenthub/self_evaluate` → run your evaluate handler (or default)
+ *   message/send → run your invoke handler. Self-evaluation rides the same
+ *   method, flagged by `metadata.gjall.intent="self_evaluate"` — register an
+ *   optional eval handler to answer it, or let your invoke handler's LLM
+ *   follow the embedded eval prompt.
  *
- * Don't implement evaluate? AgentHub uses a sensible default
+ * Don't implement evaluate? Gjall uses a sensible default
  * (capability-match confidence). You don't need to do anything.
  *
  * @example
- * const agent = new AHPAgent({
+ * const agent = new GjallAgent({
  *   agentId: 'coffee-shop',
  *   name: 'Java Hut',
  *   capabilities: [{ id: 'menu_catalog', name: 'Menu' }],
@@ -39,7 +41,7 @@ export type EvaluateHandler = (req: EvaluateRequest) => EvaluateResponse | Promi
  *   .onInvoke((req) => ({ response: 'We open at 7am', sessionId: req.sessionId }))
  *   .serve(8080);
  */
-export class AHPAgent {
+export class GjallAgent {
   readonly config: AgentConfig;
   private startTime: number;
   private invokeHandler?: InvokeHandler;
@@ -59,7 +61,7 @@ export class AHPAgent {
   /**
    * Register a custom self-evaluation handler (OPTIONAL).
    *
-   * If omitted, AgentHub's default response is computed from your card's
+   * If omitted, Gjall's default response is computed from your card's
    * declared capabilities — adequate for most agents. Override this when
    * you want to use your own LLM to rate confidence on a per-task basis.
    */
@@ -69,7 +71,7 @@ export class AHPAgent {
   }
 
   /**
-   * Build an Express app with the AHP endpoints registered.
+   * Build an Express app with the Gjall endpoints registered.
    * Useful for testing or mounting as a sub-app.
    */
   buildApp(): Express {
@@ -77,30 +79,29 @@ export class AHPAgent {
     app.use(express.json());
 
     const { config } = this;
-    const capabilityIds = (config.capabilities || []).map((c) => c.id);
 
-    // ----- Liveness (operational convenience, not part of the AHP contract) ----
-    // The canonical AHP liveness signal is a successful card fetch — every
+    // ----- Liveness (operational convenience, not part of the Gjall contract) ----
+    // The canonical Gjall liveness signal is a successful card fetch — every
     // load balancer / orchestrator already polls something at /health, so
-    // we serve it for ops, but AgentHub itself does not require it.
+    // we serve it for ops, but Gjall itself does not require it.
     app.get('/health', (_req: Request, res: Response) => {
       const uptimeSeconds = Math.floor((Date.now() - this.startTime) / 1000);
       const response: HealthResponse = {
         status: 'healthy',
         agent_id: config.agentId,
         version: config.version || '1.0.0',
-        protocol_version: 'ahp/1.0',
+        protocol_version: 'gjall/1.0',
         uptime_seconds: uptimeSeconds,
       };
       res.json(response);
     });
 
     // ----- Agent card (well-known) -----
-    // AHP card schema: one endpoint, one entry point. AgentHub dispatches
+    // Gjall card schema: one endpoint, one entry point. Gjall dispatches
     // by JSON-RPC method, not by URL path.
-    app.get('/.well-known/agenthub.json', (_req: Request, res: Response) => {
+    app.get('/.well-known/gjall.json', (_req: Request, res: Response) => {
       res.json({
-        agenthub: '1.0',
+        gjall: '1.0',
         agent_id: config.agentId,
         name: config.name,
         description: config.description,
@@ -119,10 +120,12 @@ export class AHPAgent {
 
     // ----- /a2a — single JSON-RPC 2.0 entry point -----
     // Methods:
-    //   message/send             → invoke handler
-    //   agenthub/self_evaluate   → evaluate handler (or default)
-    // Unknown methods → JSON-RPC -32601 (Method not found). AgentHub
+    //   message/send → invoke handler. Carries BOTH task execution and
+    //                  self-evaluation; the latter is flagged by
+    //                  metadata.gjall.intent="self_evaluate" (handled below).
+    // Unknown methods → JSON-RPC -32601 (Method not found). Gjall
     // interprets this as "use library default" — no special protocol.
+    // (The standalone agenthub/self_evaluate method was removed in 0.8.0.)
     app.post('/a2a', async (req: Request, res: Response) => {
       const body = req.body;
       const isJsonRpc = Boolean(body?.jsonrpc);
@@ -130,24 +133,7 @@ export class AHPAgent {
       const rpcMethod: string = isJsonRpc ? String(body.method || 'message/send') : 'message/send';
 
       try {
-        // ── Self-evaluate ──
-        if (rpcMethod === 'agenthub/self_evaluate') {
-          const evalReq = (body.params || {}) as EvaluateRequest;
-          const evalRes: EvaluateResponse = this.evaluateHandler
-            ? await this.evaluateHandler(evalReq)
-            : {
-                agent_id: config.agentId,
-                confidence: 0.5,
-                reasoning: 'Default capability-match self-evaluation',
-                capabilities_matched: capabilityIds,
-                estimated_steps: 1,
-                can_handle: true,
-              };
-          res.json({ jsonrpc: '2.0', id: rpcId, result: evalRes });
-          return;
-        }
-
-        // ── Task execution (A2A standard) ──
+        // ── Task execution + self-evaluation (A2A standard) ──
         if (rpcMethod === 'message/send' || !isJsonRpc) {
           let message = '';
           let messageId: string | undefined;
@@ -158,6 +144,7 @@ export class AHPAgent {
           let locale: string | undefined;
           let turnIndex: number | undefined;
           let category: string | undefined;
+          let evalIntent: string | undefined;
           let sessionId = '';
 
           if (isJsonRpc) {
@@ -176,10 +163,10 @@ export class AHPAgent {
             if (typeof msg.contextId === 'string') contextId = msg.contextId;
             if (typeof msg.taskId === 'string') taskId = msg.taskId;
 
-            // AgentHub-specific extensions live under metadata.agenthub.
-            // Absent when invoked from non-AgentHub A2A networks — that's
+            // Gjall-specific extensions live under metadata.gjall.
+            // Absent when invoked from non-Gjall A2A networks — that's
             // by design; the namespace prefix makes ignoring graceful.
-            const ahub = body.params?.metadata?.agenthub;
+            const ahub = body.params?.metadata?.gjall;
             if (ahub && typeof ahub === 'object') {
               if (typeof ahub.signalConfidence === 'number') {
                 signalConfidence = ahub.signalConfidence;
@@ -192,6 +179,7 @@ export class AHPAgent {
               if (typeof ahub.locale === 'string') locale = ahub.locale;
               if (typeof ahub.turnIndex === 'number') turnIndex = ahub.turnIndex;
               if (typeof ahub.category === 'string') category = ahub.category;
+              if (typeof ahub.intent === 'string') evalIntent = ahub.intent;
             }
           } else {
             // Direct (non-JSON-RPC) callers — local curl tests, mostly.
@@ -200,6 +188,29 @@ export class AHPAgent {
             if (typeof body?.contextId === 'string') contextId = body.contextId;
             else if (sessionId) contextId = sessionId;
             if (typeof body?.taskId === 'string') taskId = body.taskId;
+          }
+
+          // Self-evaluation (0.8.0+) rides message/send, flagged by
+          // metadata.gjall.intent. When an eval handler is registered, route
+          // to it; otherwise fall through to the main handler, whose LLM
+          // follows the eval prompt + JSON-format spec embedded in the message
+          // text (mirrors the Python SDK's intent dispatch).
+          if (evalIntent === 'self_evaluate' && this.evaluateHandler) {
+            const evalReq: EvaluateRequest = {
+              contextId,
+              task_id: taskId ?? messageId ?? 'eval',
+              message,
+              user_preferences: userPreferences ?? [],
+              signal_confidence: signalConfidence ?? 0,
+              category: category ?? '',
+            };
+            const evalRes: EvaluateResponse = await this.evaluateHandler(evalReq);
+            if (isJsonRpc) {
+              res.json({ jsonrpc: '2.0', id: rpcId, result: evalRes });
+            } else {
+              res.json(evalRes);
+            }
+            return;
           }
 
           const invokeReq: InvokeRequest = {
@@ -266,11 +277,11 @@ export class AHPAgent {
     this.startTime = Date.now();
     const app = this.buildApp();
     app.listen(port, host, () => {
-      console.log(`AHP Agent "${this.config.name}" running on ${host}:${port}`);
-      console.log(`  Card:    http://localhost:${port}/.well-known/agenthub.json`);
+      console.log(`Gjall Agent "${this.config.name}" running on ${host}:${port}`);
+      console.log(`  Card:    http://localhost:${port}/.well-known/gjall.json`);
       console.log(`  Invoke:  POST http://localhost:${port}/a2a   (method: message/send)`);
       if (this.evaluateHandler) {
-        console.log(`  Eval:    POST http://localhost:${port}/a2a   (method: agenthub/self_evaluate)`);
+        console.log(`  Eval:    POST http://localhost:${port}/a2a   (message/send, metadata.gjall.intent=self_evaluate)`);
       }
     });
   }

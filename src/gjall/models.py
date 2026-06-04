@@ -1,0 +1,93 @@
+"""SDK-side protocol models.
+
+The unified A2A contract (`POST /a2a` with method `message/send`) means
+operators don't construct A2A envelopes by hand. The SDK does that for them.
+What stays here is the small set of types operators actually touch:
+
+  * ``Session`` — passed to a session-aware invoke handler.
+  * ``Capability`` / ``InvokeRequest`` / ``InvokeResponse`` — the class-based
+    ``GjallAgent`` + ``@agent.on_invoke`` shape. The ``serve()`` entry point
+    accepts plain strings instead, so most new code never touches these.
+
+See CHANGELOG 0.10.0 for the protocol envelope and health types removed
+when the SDK consolidated on the unified A2A contract.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from pydantic import BaseModel, Field
+
+
+# =============================================================================
+# Session (passed to invoke handlers)
+# =============================================================================
+
+
+@dataclass
+class Session:
+    """Invocation session context passed to the @agent.invoke handler.
+
+    Only ``id`` and ``task_id`` are populated by the SDK dispatcher.
+    Conversation history is bundled INTO the message text by Gjall
+    (see the ``[CONVERSATION HISTORY]`` block injected in
+    ``apps/api/app/services/pipeline/orchestrator_direct.py``), so
+    operator handlers don't need to manage per-conversation state.
+
+    ``id`` is the A2A ``contextId`` — stable across all turns of a
+    conversation. Safe to use as a key for any per-conversation
+    caching you do inside your handler.
+    """
+
+    id: str = ""
+    task_id: str = ""
+
+
+# =============================================================================
+# Class-based GjallAgent surface
+# =============================================================================
+#
+# ``Capability``, ``InvokeRequest``, and ``InvokeResponse`` exist for the
+# class-based ``GjallAgent`` + ``@agent.on_invoke`` pattern. ``serve()`` accepts
+# plain strings and string-returning callables and is the recommended path
+# for new code, but both styles are supported.
+
+
+class Capability(BaseModel):
+    """A single capability an agent advertises on the network.
+
+    Used when constructing the ``capabilities=`` list on ``GjallAgent``. With
+    ``serve()`` you can alternatively pass plain strings, which are expanded
+    into ``Capability(id=..., name=...)`` automatically.
+    """
+
+    id: str = Field(description="Capability identifier (e.g. 'reservations')")
+    name: str = Field(default="", description="Human-readable name")
+    description: str = Field(default="", description="What this capability does")
+    tags: list[str] = Field(default_factory=list)
+
+
+class InvokeRequest(BaseModel):
+    """A2A message/send payload — the actual task-execution request.
+
+    Convenience wrapper for the subset of A2A envelope fields most handlers
+    care about. The library's ``/a2a`` route unwraps the full JSON-RPC
+    envelope into this shape before handing off to ``@agent.on_invoke`` in
+    the class-based API.
+    """
+
+    message: str
+    session_id: str = ""
+
+
+class InvokeResponse(BaseModel):
+    """Agent's response to an invocation.
+
+    Convenience wrapper. Returning a bare ``str`` from your handler is also
+    supported — the library wraps either shape into the A2A envelope before
+    replying to Gjall.
+    """
+
+    response: str
+    session_id: str = ""

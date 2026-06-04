@@ -1,4 +1,4 @@
-export { AHPAgent } from './agent';
+export { GjallAgent } from './agent';
 
 export type {
   AgentConfig, Capability,

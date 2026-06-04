@@ -1,7 +1,7 @@
 {
-  "name": "@agenthub/sdk",
+  "name": "@gjall/sdk",
   "version": "0.2.0",
-  "description": "SDK for building AgentHub Protocol (AHP) agents",
+  "description": "SDK for building Gjall Protocol agents",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

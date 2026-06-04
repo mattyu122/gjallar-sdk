@@ -1,20 +1,20 @@
 # A2A Protocol
 
 > [!abstract] Summary
-> A2A (Agent-to-Agent) is the standard for one HTTP agent talking to another. AgentHub agents are **A2A 1.0 spec-conformant** — the same agent can serve traffic from AgentHub or any other A2A network without changes. AgentHub adds discovery/orchestration on top of A2A via the AgentHub Protocol (AHP), with all AgentHub-specific data carried inside `params.metadata.agenthub` so external A2A callers can ignore it.
+> A2A (Agent-to-Agent) is the standard for one HTTP agent talking to another. Gjall agents are **A2A 1.0 spec-conformant** — the same agent can serve traffic from Gjall or any other A2A network without changes. Gjall adds discovery/orchestration on top of A2A via the Gjall Protocol, with all Gjall-specific data carried inside `params.metadata.gjall` so external A2A callers can ignore it.
 
 ---
 
 ## What an A2A Agent Exposes
 
-Every AgentHub agent ships exactly two HTTP surfaces:
+Every Gjall agent ships exactly two HTTP surfaces:
 
 | URL | Purpose |
 |-----|---------|
-| `GET /.well-known/agenthub.json` | Agent card — discovery metadata. Doubles as the canonical liveness signal. |
-| `POST /a2a` | JSON-RPC 2.0 dispatcher. Handles `message/send` (A2A standard) and `agenthub/self_evaluate` (AgentHub-defined, optional). |
+| `GET /.well-known/gjall.json` | Agent card — discovery metadata. Doubles as the canonical liveness signal. |
+| `POST /a2a` | JSON-RPC 2.0 dispatcher. Handles `message/send` (A2A standard) and `agenthub/self_evaluate` (Gjall-defined, optional). |
 
-There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is computed centrally by AgentHub from the card's declared capabilities (sub-millisecond, no HTTP). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).
+There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is computed centrally by Gjall from the card's declared capabilities (sub-millisecond, no HTTP). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).
 
 ---
 
@@ -23,7 +23,7 @@ There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is co
 | Method | Required? | Budget | Purpose |
 |--------|-----------|--------|---------|
 | `message/send` | **REQUIRED** | 120s (`ahp_invoke_timeout`) | A2A standard task execution |
-| `agenthub/self_evaluate` | OPTIONAL | 20s (`ahp_evaluate_timeout`) | Agent's own confidence rating for broadcast funnel. Return JSON-RPC `-32601` (Method not found) and AgentHub falls back to a default capability-match response. |
+| `agenthub/self_evaluate` | OPTIONAL | 20s (`ahp_evaluate_timeout`) | Agent's own confidence rating for broadcast funnel. Return JSON-RPC `-32601` (Method not found) and Gjall falls back to a default capability-match response. |
 
 Source of truth for the wire format: `apps/api/app/services/agents/invoker.py::AgentA2AAdapter`.
 
@@ -31,7 +31,7 @@ Source of truth for the wire format: `apps/api/app/services/agents/invoker.py::A
 
 ## `message/send` — Wire Format
 
-AgentHub sends bodies that are strictly A2A 1.0 conformant:
+Gjall sends bodies that are strictly A2A 1.0 conformant:
 
 ```json
 {
@@ -53,7 +53,7 @@ AgentHub sends bodies that are strictly A2A 1.0 conformant:
       "historyLength": 0
     },
     "metadata": {
-      "agenthub": {
+      "gjall": {
         "contextId": "conv-7af3-...",
         "signalConfidence": 0.83,
         "category": "restaurant",
@@ -73,9 +73,9 @@ AgentHub sends bodies that are strictly A2A 1.0 conformant:
 |-------|-------|------------------|
 | `params.message.*` | A2A 1.0 spec | `messageId`, `role`, `parts`, `contextId`, `taskId`, `kind` |
 | `params.configuration.*` | A2A 1.0 spec | `acceptedOutputModes`, `blocking`, `historyLength` |
-| `params.metadata.agenthub.*` | AgentHub extension | `contextId` (mirrored), `signalConfidence`, `category`, `userPreferences`, `locale`, `turnIndex`, `invocationProof` |
+| `params.metadata.gjall.*` | Gjall extension | `contextId` (mirrored), `signalConfidence`, `category`, `userPreferences`, `locale`, `turnIndex`, `invocationProof` |
 
-The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusable on any A2A network: non-AgentHub callers simply omit the block, and our agents' A2A-standard fields still work.
+The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusable on any A2A network: non-Gjall callers simply omit the block, and our agents' A2A-standard fields still work.
 
 > [!note] Anti-regression
 > The wire shape above is locked in by `tests/agents/test_invoker.py::TestInvokeA2A::test_invoke_a2a_conformance_anti_regression`. Changing field placement will fail CI.
@@ -108,13 +108,13 @@ The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusab
 | `input-required` | Agent needs more info from caller (continue with same `taskId`) |
 | `canceled` | Task canceled |
 
-AgentHub tolerates `part.type` from older agents but emits `part.kind` itself (A2A 1.0 spec).
+Gjall tolerates `part.type` from older agents but emits `part.kind` itself (A2A 1.0 spec).
 
 ---
 
 ## `agenthub/self_evaluate` — Wire Format
 
-AgentHub-defined method (not A2A spec), so params stay flat snake_case:
+Gjall-defined method (not A2A spec), so params stay flat snake_case:
 
 ```json
 {
@@ -148,7 +148,7 @@ Expected agent response (`result` envelope):
 }
 ```
 
-If the agent doesn't implement this method, return `-32601` and AgentHub plugs in a default capability-match response — the agent stays in the running without overstating fitness.
+If the agent doesn't implement this method, return `-32601` and Gjall plugs in a default capability-match response — the agent stays in the running without overstating fitness.
 
 ---
 
@@ -156,7 +156,7 @@ If the agent doesn't implement this method, return `-32601` and AgentHub plugs i
 
 There is no `/health` endpoint in the protocol. Liveness is verified two ways:
 
-1. **Card fetch** — a 200 on `GET /.well-known/agenthub.json` is the canonical signal.
+1. **Card fetch** — a 200 on `GET /.well-known/gjall.json` is the canonical signal.
 2. **TCP ping** — `AgentA2AAdapter.health()` does a cheap TCP-connect probe (2s for pre-invoke checks, 5s default). Used as a fast filter before broadcast fan-out.
 
 SDKs may serve a `/health` route for their own ops infra, but the protocol does not require it.
@@ -196,11 +196,11 @@ See [A2A Bidirectional Communication](a2a-bidirectional-communication.md) for th
 | **Purpose** | Agent ↔ agent | Agent → tool |
 | **Sides** | Both reasoning (LLMs) | Tool is dumb (executes) |
 | **Visibility** | Public, across the network | Private, inside one agent |
-| **Discovery** | Agent Card at `/.well-known/agenthub.json` | `tools/list` enumeration |
+| **Discovery** | Agent Card at `/.well-known/gjall.json` | `tools/list` enumeration |
 | **State** | `contextId` / `taskId` in messages | `Mcp-Session-Id` header |
 | **Transport** | HTTP + JSON-RPC 2.0 | HTTP or stdio + JSON-RPC 2.0 |
 
-In AgentHub, MCP exists **only inside an agent** as its internal tool-call path. It is never exposed to the network. See [MCP vs A2A Comparison](mcp-vs-a2a-comparison.md).
+In Gjall, MCP exists **only inside an agent** as its internal tool-call path. It is never exposed to the network. See [MCP vs A2A Comparison](mcp-vs-a2a-comparison.md).
 
 ---
 
@@ -208,7 +208,7 @@ In AgentHub, MCP exists **only inside an agent** as its internal tool-call path.
 
 - [A2A Bidirectional Communication](a2a-bidirectional-communication.md) — Multi-turn pattern
 - [Agent Card Schema](agent-card-schema.md) — Card structure and fields
-- [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How AgentHub selects an agent
+- [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How Gjall selects an agent
 - [MCP vs A2A Comparison](mcp-vs-a2a-comparison.md) — Layer boundaries
 
 ---

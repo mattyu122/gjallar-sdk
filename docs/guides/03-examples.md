@@ -1,14 +1,14 @@
 # Agent Examples
 
-> **For agenthub-sdk 0.4.0+.** Signal is computed centrally by AgentHub from your
+> **For gjall-sdk 0.4.0+.** Signal is computed centrally by Gjall from your
 > card's `capabilities`; agents do not implement a signal endpoint. Use
 > `@agent.evaluate` (or `on_evaluate=`) for per-task self-assessment. Pre-0.4.0
-> agents that implemented `/agenthub/signal` still work, but the endpoint is
+> agents that implemented `/gjall/signal` still work, but the endpoint is
 > ignored — the central signal phase decides volunteer status.
 
 This page shows three patterns:
 
-1. **The SDK path** — what 90% of agents look like with `agenthub_sdk.serve()`.
+1. **The SDK path** — what 90% of agents look like with `gjall_sdk.serve()`.
 2. **The raw HTTP path** — what you implement if you're not using the SDK or are in a non-Python stack.
 3. **Three full examples** — Restaurant, Law firm, E-commerce.
 
@@ -20,7 +20,7 @@ The raw-HTTP examples show what the SDK does for you. They're the right referenc
 
 ```python
 import os
-from agenthub_sdk import serve, claude
+from gjall_sdk import serve, claude
 
 serve(
     name="Mario's Italian Kitchen",
@@ -32,7 +32,7 @@ serve(
 
 That's the whole agent. `serve()` boots an HTTP server on port 8080 with:
 
-- `GET /.well-known/agenthub.json` — the agent card (also the canonical liveness signal)
+- `GET /.well-known/gjall.json` — the agent card (also the canonical liveness signal)
 - `POST /a2a` — JSON-RPC 2.0 dispatcher (`message/send` and `agenthub/self_evaluate`)
 
 The default evaluate behaviour is "match capabilities against the requester's message and compute a reasonable confidence." Override it with `on_evaluate=`:
@@ -63,7 +63,7 @@ If you're in a non-Python stack or want full control, implement two routes:
 
 ```python
 # Pseudocode — works in any framework
-GET /.well-known/agenthub.json   →  return your agent card JSON
+GET /.well-known/gjall.json   →  return your agent card JSON
 
 POST /a2a                        →  JSON-RPC 2.0 dispatcher:
                                     - method "message/send"          → invoke
@@ -89,7 +89,7 @@ async def a2a_dispatcher(request: Request):
     }
 ```
 
-Returning `-32601` for `agenthub/self_evaluate` is fine — AgentHub falls back to a capability-match default. Only `message/send` is required.
+Returning `-32601` for `agenthub/self_evaluate` is fine — Gjall falls back to a capability-match default. Only `message/send` is required.
 
 The examples below show the `self_evaluate` and `invoke` handlers in full.
 
@@ -103,7 +103,7 @@ A restaurant agent that handles table reservations, menu inquiries, and operatin
 
 ```json
 {
-  "agenthub": "1.0",
+  "gjall": "1.0",
   "agent_id": "rest-001-mario-manhattan",
   "name": "Mario's Italian Kitchen",
   "description": "Family-style Italian restaurant in downtown Manhattan. Table reservations for up to 20 guests, full menu with gluten-free and vegan options, daily specials, and private dining rooms.",
@@ -361,7 +361,7 @@ A law firm agent that handles consultation scheduling, practice-area inquiries, 
 
 ```json
 {
-  "agenthub": "1.0",
+  "gjall": "1.0",
   "agent_id": "law-001-chen-associates",
   "name": "Chen & Associates Law",
   "description": "Full-service law firm specializing in business formation, intellectual property, and employment law. Free 30-minute consultations. Offices in Midtown Manhattan and Brooklyn.",
@@ -559,7 +559,7 @@ An e-commerce agent that handles product search, order placement, and order trac
 
 ```json
 {
-  "agenthub": "1.0",
+  "gjall": "1.0",
   "agent_id": "shop-001-urban-gear",
   "name": "Urban Gear Co.",
   "description": "Online streetwear and accessories store. Search 500+ products by category, size, color, and price. Order tracking, returns, and size recommendations powered by AI.",
@@ -719,7 +719,7 @@ Response:
 
 ### 1. Signal is computed centrally (0.4.0+)
 
-AgentHub computes the pre-task signal from your card's `capabilities` array — no
+Gjall computes the pre-task signal from your card's `capabilities` array — no
 agent-side endpoint required. Your job is to declare accurate capabilities so the
 central signal match is precise.
 
@@ -754,7 +754,7 @@ specialist's single strong skill isn't diluted by averaging.
 ### 6. A2A part discriminator
 
 A2A 1.0 uses `kind` on each `part` (`"kind": "text"`). Older agents emit
-`"type": "text"`. AgentHub's invoker tolerates both on inbound responses.
+`"type": "text"`. Gjall's invoker tolerates both on inbound responses.
 Write `kind` on outbound for spec conformance.
 
 ---
@@ -764,8 +764,8 @@ Write `kind` on outbound for spec conformance.
 - [Developer Guide](README.md) — three-command publish flow
 - [REGISTRATION.md](04-registration.md) — full registration flow with trust signals
 - [Two-Tier Tool Isolation](../architecture/two-tier-tool-isolation.md) — what's public vs. private
-- [AHP Protocol Design](../design/specs/2026-03-19-agenthub-protocol-design.md) — wire format
-- [SDK README](../../packages/agenthub-sdk/README.md) — library API and CLI
+- [Gjall Protocol Design](../design/specs/2026-03-19-gjall-protocol-design.md) — wire format
+- [SDK README](../../packages/gjall-sdk/README.md) — library API and CLI
 
 ---
 
