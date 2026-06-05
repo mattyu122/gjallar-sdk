@@ -113,7 +113,7 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
 
     client = _client(agent)
     eval_prompt = (
-        "AGENTHUB SELF-EVALUATION REQUEST\n"
+        "GJALL SELF-EVALUATION REQUEST\n"
         "USER TASK: Book a flight\n"
         'RESPONSE FORMAT: {"confidence": <float>, ...}'
     )

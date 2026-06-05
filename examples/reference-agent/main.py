@@ -8,7 +8,6 @@ Run:
 The agent comes up on http://localhost:8080:
     GET  /.well-known/gjall.json    - your card (canonical liveness)
     POST /a2a   method="message/send"            - your handler
-    POST /a2a   method="agenthub/self_evaluate"  - confidence rating
 
 Verify:
     gjall verify http://localhost:8080

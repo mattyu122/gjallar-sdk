@@ -5,9 +5,7 @@ agent:
 
   1. Fetch agent card  (GET /.well-known/gjall.json)
                         — also serves as the canonical liveness probe
-  2. Self-evaluate     (POST /a2a method=agenthub/self_evaluate)
-                        — JSON-RPC -32601 is treated as PASS (optional method)
-  3. Invoke            (POST /a2a method=message/send)
+  2. Invoke            (POST /a2a method=message/send)
                         — required path
 
 Pre-task signal is computed centrally by Gjall from the card's declared
@@ -79,49 +77,7 @@ def test_agent(
         _log("Agent Card", "fail", str(e))
         return results
 
-    # ── 2. Self-evaluate (POST /a2a method=agenthub/self_evaluate) ──
-    # Optional protocol method. -32601 is a valid response (means
-    # "agent did not register an evaluate handler; Gjall uses default").
-    try:
-        eval_req = {
-            "jsonrpc": "2.0",
-            "id": str(uuid4()),
-            "method": "agenthub/self_evaluate",
-            "params": {
-                "task_id": str(uuid4()),
-                "message": message,
-                "signal_confidence": 0.8,
-            },
-        }
-        resp = httpx.post(f"{base}/a2a", json=eval_req, timeout=15)
-        assert resp.status_code == 200, f"HTTP {resp.status_code}"
-        rpc = resp.json()
-        assert rpc.get("jsonrpc") == "2.0", "response missing jsonrpc=2.0"
-        if "error" in rpc and rpc["error"].get("code") == -32601:
-            _log(
-                "Self-evaluate",
-                "pass",
-                "agent does not implement (optional method, default rating used)",
-            )
-        elif "result" in rpc:
-            evaluate = rpc["result"]
-            conf = evaluate.get("confidence", 0)
-            can_handle = evaluate.get("can_handle", False)
-            reasoning = evaluate.get("reasoning", "")
-            _log(
-                "Self-evaluate",
-                "pass",
-                (
-                    f"confidence={conf}, can_handle={can_handle}, "
-                    f"reason={reasoning[:60]}"
-                ),
-            )
-        else:
-            _log("Self-evaluate", "fail", f"unexpected response: {rpc!r}")
-    except Exception as e:
-        _log("Self-evaluate", "fail", str(e))
-
-    # ── 3. Invoke (POST /a2a method=message/send) ──
+    # ── 2. Invoke (POST /a2a method=message/send) ──
     try:
         a2a_req = {
             "jsonrpc": "2.0",
