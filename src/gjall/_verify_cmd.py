@@ -2,7 +2,7 @@
 unified-contract compliance.
 
 Mirrors the registration-time probes in
-``apps/api/app/services/network/registration.py`` so a verify-passing
+``gjall-api/app/services/network/registration.py`` so a verify-passing
 agent is also a registration-passing agent. Four checks (was five
 before 0.8.0 removed the standalone ``agenthub/self_evaluate`` probe —
 self-evaluation now rides on ``message/send``, so the message/send

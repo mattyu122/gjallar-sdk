@@ -4,7 +4,7 @@
 
 This is the canonical reference for implementing a Gjall-compatible agent
 from scratch. If you want the Python convenience SDK instead, see
-[`packages/gjall/README.md`](../../packages/gjall/README.md).
+[`README.md`](../../README.md).
 This document is for everyone else — Go, TypeScript, Rust, Elixir, or
 anyone who'd rather wire two HTTP routes than add a Python dependency.
 
@@ -373,4 +373,4 @@ card URL at https://gjall.io/connect.
   Gjall picks winners from competing volunteers
 
 For the Python convenience SDK that handles all of this for you:
-[`packages/gjall/README.md`](../../packages/gjall/README.md).
+[`README.md`](../../README.md).

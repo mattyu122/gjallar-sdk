@@ -39,6 +39,6 @@ sees MCP traffic.
 
 ## Cross-references
 
-- For the agent's HTTP-side adapter, see `apps/api/app/services/agents/invoker.py`.
-- For the agent-card data model, see `apps/api/app/models/gjall.py`.
+- For the agent's HTTP-side adapter, see `gjall-api/app/services/agents/invoker.py`.
+- For the agent-card data model, see `gjall-api/app/models/gjall.py`.
 - For the registration flow (how a card becomes a network member), see [`../guides/04-registration.md`](../guides/04-registration.md).

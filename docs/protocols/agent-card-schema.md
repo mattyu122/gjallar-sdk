@@ -3,7 +3,7 @@
 > [!abstract] Summary
 > An Agent Card is the self-describing document that lets Gjall (and any A2A-compatible network) discover and interact with an agent. It is published at `/.well-known/gjall.json`, embedded for semantic discovery, and cached in Supabase. The schema is A2A-compatible with Gjall-specific extensions on top.
 
-**Source of truth:** `apps/api/app/models/gjall.py::GjallAgentCard`
+**Source of truth:** `gjall-api/app/models/gjall.py::GjallAgentCard`
 
 ---
 

@@ -765,7 +765,7 @@ Write `kind` on outbound for spec conformance.
 - [REGISTRATION.md](04-registration.md) — full registration flow with trust signals
 - [Two-Tier Tool Isolation](../architecture/two-tier-tool-isolation.md) — what's public vs. private
 - [Gjall Protocol Design](../design/specs/2026-03-19-gjall-protocol-design.md) — wire format
-- [SDK README](../../packages/gjall-sdk/README.md) — library API and CLI
+- [SDK README](../../README.md) — library API and CLI
 
 ---
 

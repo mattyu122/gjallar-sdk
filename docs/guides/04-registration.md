@@ -359,7 +359,7 @@ curl -X PUT https://api.gjall.io/api/v1/registry/agents/<agent_id>/card \
 
 This re-generates the card embedding (and per-capability embeddings) so the updated description is reflected in semantic search results.
 
-Note: any silent mutation of your card will be detected by the drift cron (RFC 8785 canonical hash, runs every ~6h via GitHub Actions — `apps/api/scripts/audit_card_drift.py`). A `drift_status = suspicious` does not auto-revoke; it surfaces to admins for review.
+Note: any silent mutation of your card will be detected by the drift cron (RFC 8785 canonical hash, runs every ~6h via GitHub Actions — `gjall-api/scripts/audit_card_drift.py`). A `drift_status = suspicious` does not auto-revoke; it surfaces to admins for review.
 
 ---
 

@@ -588,12 +588,11 @@ def _print_network_error_hint(reason_suffix: str) -> None:
     # backend. Surface the canonical "how to run it locally" command.
     if "localhost" in tried and "GJALL_API_BASE" not in os.environ:
         print(
-            f"     {_DIM}is your local API running? from the gjallweb "
+            f"     {_DIM}is your local API running? from the gjall-api "
             f"repo:{_RESET}"
         )
         print(
-            f"     {_DIM}  cd apps/api && {_BOLD}uvicorn app.main:app "
-            f"--reload{_RESET}"
+            f"     {_DIM}  {_BOLD}uvicorn app.main:app --reload{_RESET}"
         )
 
 
@@ -839,7 +838,7 @@ def _try_hosted_analyzer(
                     "        # then start the Gjall API:"
                 ))
                 print(_warn(
-                    "        cd apps/api && uvicorn app.main:app --reload"
+                    "        uvicorn app.main:app --reload"
                 ))
         return None, exc.reason
     except Exception as exc:  # belt-and-suspenders

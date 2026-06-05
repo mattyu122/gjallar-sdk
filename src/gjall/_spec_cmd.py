@@ -6,7 +6,7 @@ file, paste it into a chat, or just read it inline.
 
 The spec content is bundled inside the SDK package at
 ``gjall/GJALL-spec.md`` (single source of truth: the canonical
-version lives at ``docs/protocols/GJALL-spec.md`` in the gjallweb
+version lives at ``docs/protocols/GJALL-spec.md`` in the gjall-sdk
 repo and is copied into the SDK package on every release).
 """
 from __future__ import annotations

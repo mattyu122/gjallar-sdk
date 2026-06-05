@@ -32,7 +32,7 @@ class Session:
     Only ``id`` and ``task_id`` are populated by the SDK dispatcher.
     Conversation history is bundled INTO the message text by Gjall
     (see the ``[CONVERSATION HISTORY]`` block injected in
-    ``apps/api/app/services/pipeline/orchestrator_direct.py``), so
+    ``gjall-api/app/services/pipeline/orchestrator_direct.py``), so
     operator handlers don't need to manage per-conversation state.
 
     ``id`` is the A2A ``contextId`` — stable across all turns of a

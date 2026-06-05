@@ -34,7 +34,7 @@ Anti-bragging + Composite Score
    ─ Tier weight (open/verified/audited) ──► WINNER
 ```
 
-Source: `apps/api/app/services/pipeline/broadcast.py`, `apps/api/app/services/agents/invoker.py`.
+Source: `gjall-api/app/services/pipeline/broadcast.py`, `gjall-api/app/services/agents/invoker.py`.
 
 ---
 

@@ -233,7 +233,7 @@ def readme(name: str, description: str, provider: str) -> str:
     Picks the right ``export FOO=...`` env line based on the provider, and
     renders the canonical ``/a2a`` description. The endpoint table here
     is what new operators see first — it should always match the canonical
-    contract documented in ``packages/gjall/README.md`` and
+    contract documented in ``README.md`` and
     ``docs/protocols/agent-card-schema.md``.
 
     Note: ``description`` may be the TODO placeholder when the operator

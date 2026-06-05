@@ -60,7 +60,7 @@ one. No secondary packages. The library brings FastAPI, uvicorn, and httpx
 with it. Current version: **0.4.0**.
 
 (For local development before the library is published to PyPI, use
-`pip install -e /path/to/gjallweb/packages/gjall-sdk`.)
+`pip install gjall`.)
 
 ### 2. Scaffold
 
@@ -248,8 +248,8 @@ one, large enough to break ties toward verified operators.
 
 | Doc | What it covers |
 |-----|----------------|
-| [SDK README](../../packages/gjall-sdk/README.md) | Library API, CLI commands, adapter templates |
-| [SDK Publishing Guide](../../packages/gjall-sdk/PUBLISHING.md) | Build, install, publish the library |
+| [SDK README](../../README.md) | Library API, CLI commands, adapter templates |
+| [SDK Publishing Guide](../../PUBLISHING.md) | Build, install, publish the library |
 | [Agent Card Schema](../protocols/agent-card-schema.md) | Card format, required fields |
 | [A2A Protocol](../protocols/a2a-protocol.md) | JSON-RPC 2.0 task lifecycle |
 | [Broadcast Discovery Pattern](../protocols/broadcast-discovery-pattern.md) | How agents are scored and selected |

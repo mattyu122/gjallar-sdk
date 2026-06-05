@@ -25,7 +25,7 @@ There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is co
 | `message/send` | **REQUIRED** | 120s (`ahp_invoke_timeout`) | A2A standard task execution |
 | `agenthub/self_evaluate` | OPTIONAL | 20s (`ahp_evaluate_timeout`) | Agent's own confidence rating for broadcast funnel. Return JSON-RPC `-32601` (Method not found) and Gjall falls back to a default capability-match response. |
 
-Source of truth for the wire format: `apps/api/app/services/agents/invoker.py::AgentA2AAdapter`.
+Source of truth for the wire format: `gjall-api/app/services/agents/invoker.py::AgentA2AAdapter`.
 
 ---
 
