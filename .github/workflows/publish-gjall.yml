@@ -12,13 +12,12 @@
 #   https://pypi.org/manage/account/publishing/ → Add a new pending publisher
 #     Project name:       gjall
 #     Owner:              <your github org or username>
-#     Repository:         <this repo name>
+#     Repository:         gjall-sdk
 #     Workflow filename:  publish-gjall.yml
 #     Environment name:   pypi
 #
 # To release:
-#   1. Bump version in packages/gjall/pyproject.toml AND
-#      packages/gjall/src/gjall/__init__.py
+#   1. Bump version in pyproject.toml AND src/gjall/__init__.py
 #   2. git commit + push
 #   3. git tag -a v0.1.1 -m "gjall 0.1.1"
 #   4. git push --tags
@@ -57,11 +56,9 @@ jobs:
         run: python -m pip install --upgrade build
 
       - name: Build wheel and sdist
-        working-directory: packages/gjall
         run: python -m build
 
       - name: Run tests against the built package
-        working-directory: packages/gjall
         run: |
           python -m pip install dist/*.whl pytest
           python -m pytest tests/ -q
@@ -70,7 +67,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gjall-dist
-          path: packages/gjall/dist/*
+          path: dist/*
 
   publish-testpypi:
     name: Publish to TestPyPI

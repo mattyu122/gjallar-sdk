@@ -171,7 +171,7 @@ serve(
 )
 ```
 
-The handler takes `(message, session)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `session.id` for you. If you need the raw user preferences, locale, or other Gjall metadata, declare them on `session` (see the [SDK Reference](../packages/gjall-sdk/README.md) for the full `Session` type).
+The handler takes `(message, session)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `session.id` for you. If you need the raw user preferences, locale, or other Gjall metadata, declare them on `session` (see the [SDK Reference](../../README.md) for the full `Session` type).
 
 ---
 
