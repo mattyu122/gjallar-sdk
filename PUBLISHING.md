@@ -1,8 +1,8 @@
-# Publishing `gjall`
+# Publishing `gjallar`
 
 Four paths, each addressing a different stage of the lifecycle. Pick the
 fastest one that answers your question and move on. All commands run from
-the **repo root** (this is the standalone `gjall` repo — the package lives
+the **repo root** (this is the standalone `gjallar` repo — the package lives
 at the root, not under `packages/`).
 
 | Path | When to use | Time |
@@ -31,9 +31,9 @@ next `import` without re-installing.
 Verify:
 
 ```bash
-.venv/bin/gjall --version            # → gjall 0.11.0
-.venv/bin/python -c "import gjall; print(gjall.__file__)"
-# → .../gjall-sdk/src/gjall/__init__.py
+.venv/bin/gjallar --version            # → gjallar 0.11.0
+.venv/bin/python -c "import gjallar; print(gjallar.__file__)"
+# → .../gjallar-sdk/src/gjallar/__init__.py
 ```
 
 ---
@@ -46,15 +46,15 @@ Python 3.11+ machine. No PyPI account needed.
 ```bash
 python3 -m pip install --upgrade build   # one-time
 python3 -m build
-# → dist/gjall-0.11.0-py3-none-any.whl
-# → dist/gjall-0.11.0.tar.gz
+# → dist/gjallar-0.11.0-py3-none-any.whl
+# → dist/gjallar-0.11.0.tar.gz
 ```
 
 Install the wheel anywhere:
 
 ```bash
-pip install dist/gjall-0.11.0-py3-none-any.whl
-gjall --version
+pip install dist/gjallar-0.11.0-py3-none-any.whl
+gjallar --version
 ```
 
 ---
@@ -88,7 +88,7 @@ Install from TestPyPI (deps come from real PyPI):
 pip install \
   --index-url https://test.pypi.org/simple/ \
   --extra-index-url https://pypi.org/simple/ \
-  gjall
+  gjallar
 ```
 
 ---
@@ -106,8 +106,8 @@ python3 -m twine upload -u __token__ -p '<your-pypi-token>' dist/*
 Once uploaded:
 
 ```bash
-pip install gjall
-gjall --version
+pip install gjallar
+gjallar --version
 ```
 
 ---
@@ -115,7 +115,7 @@ gjall --version
 ## 5. Automated release via GitHub Actions
 
 The repo ships a workflow at
-[`.github/workflows/publish-gjall.yml`](.github/workflows/publish-gjall.yml)
+[`.github/workflows/publish-gjallar.yml`](.github/workflows/publish-gjallar.yml)
 that builds and publishes on git tag `v*`. Uses **Trusted Publishing
 (OIDC)** — no long-lived PyPI tokens in GitHub secrets.
 
@@ -124,10 +124,10 @@ that builds and publishes on git tag `v*`. Uses **Trusted Publishing
 1. Go to https://pypi.org/manage/account/publishing/
 2. Click "Add a new pending publisher"
 3. Fill in:
-   - **PyPI Project Name**: `gjall`
+   - **PyPI Project Name**: `gjallar`
    - **Owner**: your GitHub org/username
-   - **Repository name**: `gjall-sdk`
-   - **Workflow name**: `publish-gjall.yml`
+   - **Repository name**: `gjallar-sdk`
+   - **Workflow name**: `publish-gjallar.yml`
    - **Environment name**: `pypi`
 4. Save. No secrets needed.
 
@@ -136,15 +136,15 @@ that builds and publishes on git tag `v*`. Uses **Trusted Publishing
 ```bash
 # 1. Bump version in both places:
 #      pyproject.toml          → version = "0.11.1"
-#      src/gjall/__init__.py    → __version__ = "0.11.1"
+#      src/gjallar/__init__.py    → __version__ = "0.11.1"
 
 # 2. Commit + push
-git add pyproject.toml src/gjall/__init__.py
-git commit -m "gjall 0.11.1 — <one-line summary>"
+git add pyproject.toml src/gjallar/__init__.py
+git commit -m "gjallar 0.11.1 — <one-line summary>"
 git push
 
 # 3. Tag and push the tag — this triggers the workflow
-git tag -a v0.11.1 -m "gjall 0.11.1"
+git tag -a v0.11.1 -m "gjallar 0.11.1"
 git push --tags
 ```
 
@@ -154,14 +154,14 @@ On success the package is live on PyPI within ~2 minutes.
 
 ## Version policy
 
-`gjall` follows [semver](https://semver.org/):
+`gjallar` follows [semver](https://semver.org/):
 
 - **Patch** (`0.11.0 → 0.11.1`) — bugfix, no API changes
 - **Minor** (`0.11.0 → 0.12.0`) — new features, backwards-compatible
 - **Major** (`0.x.y → 1.0.0`) — breaking API changes
 
-The Gjall protocol has its own version field in the agent card
-(`"gjall": "1.0"`). Library version and protocol version are separate.
+The Gjallar protocol has its own version field in the agent card
+(`"gjallar": "1.0"`). Library version and protocol version are separate.
 
 ---
 
@@ -177,8 +177,8 @@ python3 -m pytest tests/ -q
 And smoke-test the CLI:
 
 ```bash
-rm -rf /tmp/gjall-smoke && mkdir /tmp/gjall-smoke && cd /tmp/gjall-smoke
-gjall init --name "Smoke" --description "smoke test" \
+rm -rf /tmp/gjallar-smoke && mkdir /tmp/gjallar-smoke && cd /tmp/gjallar-smoke
+gjallar init --name "Smoke" --description "smoke test" \
   --capabilities "x" --provider custom --dir smoke
 ls smoke/   # → main.py, requirements.txt, Dockerfile, .env.example, .gitignore, README.md
 ```
@@ -189,7 +189,7 @@ ls smoke/   # → main.py, requirements.txt, Dockerfile, .env.example, .gitignor
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `pip` resolves `gjall` to an old checkout on sys.path | Duplicate `gjall` somewhere on `sys.path` | `uv pip uninstall gjall`, then reinstall `-e .` |
+| `pip` resolves `gjallar` to an old checkout on sys.path | Duplicate `gjallar` somewhere on `sys.path` | `uv pip uninstall gjallar`, then reinstall `-e .` |
 | `twine upload` rejects `400` "filename already used" | PyPI forbids re-uploading the same version | Bump the version |
 | TestPyPI install fails on `fastapi` | TestPyPI doesn't mirror all wheels | Add `--extra-index-url https://pypi.org/simple/` |
 | GitHub Actions OIDC fails "Trusted publisher not configured" | PyPI pending-publisher not set up | See section 5 |

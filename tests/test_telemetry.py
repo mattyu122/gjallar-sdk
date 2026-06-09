@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from gjall import telemetry
+from gjallar import telemetry
 
 
 @pytest.fixture
@@ -19,7 +19,7 @@ def fake_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
     # Clear env override if any
-    monkeypatch.delenv("GJALL_TELEMETRY", raising=False)
+    monkeypatch.delenv("GJALLAR_TELEMETRY", raising=False)
     return tmp_path
 
 
@@ -30,7 +30,7 @@ def test_load_config_returns_none_when_missing(fake_home):
 def test_save_config_creates_file_with_0600_mode(fake_home):
     cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=42))
     telemetry.save_config(cfg)
-    config_path = fake_home / ".config" / "gjall" / "config.json"
+    config_path = fake_home / ".config" / "gjallar" / "config.json"
     assert config_path.exists()
     # Mode check: just the user-owner permission bits
     assert oct(config_path.stat().st_mode & 0o777) == "0o600"
@@ -68,10 +68,10 @@ def test_first_run_prompt_default_is_yes(monkeypatch, fake_home):
 
 
 def test_env_override_disables_telemetry(fake_home, monkeypatch):
-    """GJALL_TELEMETRY=off env var overrides config file."""
+    """GJALLAR_TELEMETRY=off env var overrides config file."""
     cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=1))
     telemetry.save_config(cfg)
-    monkeypatch.setenv("GJALL_TELEMETRY", "off")
+    monkeypatch.setenv("GJALLAR_TELEMETRY", "off")
     assert telemetry.is_enabled() is False
 
 
@@ -118,7 +118,7 @@ def test_post_event_sends_correct_payload(fake_home, monkeypatch):
         "wrap_file_written",
         sdk_version="0.5.0",
         framework="google-adk",
-        payload={"out_path_basename": "gjall_deploy.py"},
+        payload={"out_path_basename": "gjallar_deploy.py"},
     )
     assert "telemetry" in captured["url"]
     body = captured["json"]
@@ -126,4 +126,4 @@ def test_post_event_sends_correct_payload(fake_home, monkeypatch):
     assert body["event_type"] == "wrap_file_written"
     assert body["sdk_version"] == "0.5.0"
     assert body["framework"] == "google-adk"
-    assert body["payload"] == {"out_path_basename": "gjall_deploy.py"}
+    assert body["payload"] == {"out_path_basename": "gjallar_deploy.py"}

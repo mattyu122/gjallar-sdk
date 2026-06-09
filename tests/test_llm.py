@@ -13,12 +13,12 @@ import json
 import httpx
 import pytest
 
-from gjall import llm as llm_module
-from gjall.llm import claude, echo, openai
+from gjallar import llm as llm_module
+from gjallar.llm import claude, echo, openai
 
 
 def _install_mock_async_client(monkeypatch, handler) -> None:
-    """Patch the httpx.AsyncClient reference inside gjall.llm only.
+    """Patch the httpx.AsyncClient reference inside gjallar.llm only.
 
     We capture the original class and re-use it inside the replacement so
     there's no recursion. Patching only the llm module's reference keeps

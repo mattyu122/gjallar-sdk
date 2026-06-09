@@ -1,14 +1,14 @@
-"""``gjall verify`` subcommand — probes a running agent for Gjall
+"""``gjallar verify`` subcommand — probes a running agent for Gjallar
 unified-contract compliance.
 
 Mirrors the registration-time probes in
-``gjall-api/app/services/network/registration.py`` so a verify-passing
+``gjallar-api/app/services/network/registration.py`` so a verify-passing
 agent is also a registration-passing agent. Four checks (was five
 before 0.8.0 removed the standalone ``agenthub/self_evaluate`` probe —
 self-evaluation now rides on ``message/send``, so the message/send
 check already exercises the eval path):
 
-1. Card fetch from ``/.well-known/gjall.json`` (latency-bucketed)
+1. Card fetch from ``/.well-known/gjallar.json`` (latency-bucketed)
 2. ``message/send`` via ``/a2a`` (JSON-RPC 2.0, A2A 1.0 shape)
 3. Unknown JSON-RPC method returns ``-32601``
 4. HTTPS required for remote agents + card-origin matches invoke-origin
@@ -43,7 +43,7 @@ def _looks_like_wrong_server(html_404_seen: list[bool]) -> bool:
     """Heuristic: did at least one probe receive an HTML 404 response?
 
     Used by the end-of-run hint to distinguish "no server on port" from
-    "wrong server on port". One HTML 404 is enough — a real Gjall agent
+    "wrong server on port". One HTML 404 is enough — a real Gjallar agent
     would never return that on any of our routes. Operators in this state
     need to find and kill the squatter, not start their agent harder.
     """
@@ -61,11 +61,11 @@ def _origin(url: str) -> str:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Probe a running agent against the unified Gjall contract."""
+    """Probe a running agent against the unified Gjallar contract."""
     import httpx
 
     base = args.url.rstrip("/")
-    print(f"\n  gjall verify · {base}")
+    print(f"\n  gjallar verify · {base}")
     print("  ───────────────────────────────────────────────")
 
     results: list[tuple[str, str, str]] = []
@@ -74,7 +74,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # hint can distinguish "no server" from "wrong server on port".
     # ConnectError on a probe → nothing on the port (false here).
     # 404 + content-type:text/html → some other web app on the port (true).
-    # 404 + JSON body → a JSON API that doesn't speak Gjall (false; that's
+    # 404 + JSON body → a JSON API that doesn't speak Gjallar (false; that's
     # a different problem the user will figure out from the message).
     html_404_seen: list[bool] = []
 
@@ -97,7 +97,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     card_body: dict | None = None
     try:
         t0 = time.monotonic()
-        r = httpx.get(f"{base}/.well-known/gjall.json", timeout=_CARD_FAIL_S + 1)
+        r = httpx.get(f"{base}/.well-known/gjallar.json", timeout=_CARD_FAIL_S + 1)
         elapsed = time.monotonic() - t0
         _note_html_404(r)
         if r.status_code != 200:
@@ -270,28 +270,28 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if wrong_server:
             print(f"  hint: a process IS listening at {base}, but it's NOT your agent.")
             print( "        every probe got HTTP 404 with an HTML body — that's a")
-            print( "        web server / proxy / stale dev server, not a Gjall agent.")
+            print( "        web server / proxy / stale dev server, not a Gjallar agent.")
             print()
             print( "        find the squatter and kill it (or use a different port):")
             print(f"          lsof -i :{display_port}                # what's on the port?")
             print( "          kill <pid>                   # stop the squatter")
             print( "          # then in your agent's directory:")
-            print( "          python gjall_deploy.py")
+            print( "          python gjallar_deploy.py")
             print()
             print( "        prefer to use a different port for your agent?")
-            print( "          PORT=8081 python gjall_deploy.py    # in agent terminal")
-            print( "          gjall verify http://localhost:8081  # in this terminal")
+            print( "          PORT=8081 python gjallar_deploy.py    # in agent terminal")
+            print( "          gjallar verify http://localhost:8081  # in this terminal")
         else:
-            print(f"  hint: nothing Gjall-shaped is responding at {base}.")
+            print(f"  hint: nothing Gjallar-shaped is responding at {base}.")
             print( "        your agent runs as a long-lived foreground process — if")
             print( "        you closed that terminal or Ctrl-C'd it, the agent died.")
             print()
             print( "        in your agent's project directory, open a SECOND terminal")
             print( "        and start it there (leave it running):")
-            print( "          python gjall_deploy.py     # or python main.py")
+            print( "          python gjallar_deploy.py     # or python main.py")
             print()
             print( "        single-terminal alternative (background the process):")
-            print( "          python gjall_deploy.py > /tmp/agent.log 2>&1 &")
-            print(f"          sleep 2 && gjall verify {base_q}")
+            print( "          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
+            print(f"          sleep 2 && gjallar verify {base_q}")
 
     return 0 if n_fail == 0 else 1

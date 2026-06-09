@@ -1,11 +1,11 @@
-"""Proposal preview / editor surface for ``gjall wrap --review``.
+"""Proposal preview / editor surface for ``gjallar wrap --review``.
 
 Extracted from ``cli.py`` so the file stays focused on the wrap/init/dev
 flow and this self-contained cluster (preview rendering, TOML round-trip,
 $EDITOR invocation, Y/n/e/? prompt loop) lives by itself.
 
 Public API (re-exported from ``cli`` for tests that import from
-``gjall.cli`` directly):
+``gjallar.cli`` directly):
 
 - ``_confidence_banner(confidence)`` — colored "high/medium/low" banner
 - ``_render_proposal_preview(proposal)`` — multi-line preview string
@@ -29,8 +29,8 @@ import tempfile
 import tomllib  # Python 3.11+ stdlib
 from pathlib import Path
 
-from gjall.analyzer import AnalysisProposal
-from gjall._term import (
+from gjallar.analyzer import AnalysisProposal
+from gjallar._term import (
     _BOLD,
     _CYAN,
     _DIM,
@@ -75,7 +75,7 @@ def _render_proposal_preview(p: AnalysisProposal) -> str:
         initial_indent="", subsequent_indent="                   ",
     )
     return (
-        f"\n  {_BOLD}Generated gjall_deploy.py:{_RESET}\n\n"
+        f"\n  {_BOLD}Generated gjallar_deploy.py:{_RESET}\n\n"
         f"    {_CYAN}name{_RESET}        = {p.name!r}\n"
         f"    {_CYAN}description{_RESET} = \"{desc_wrapped}\"\n"
         f"    {_CYAN}industry{_RESET}    = {p.industry!r}\n"

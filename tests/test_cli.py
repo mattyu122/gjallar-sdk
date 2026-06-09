@@ -1,4 +1,4 @@
-"""Tests for the `gjall` CLI — init scaffold, dev, verify, login/logout, wrap."""
+"""Tests for the `gjallar` CLI — init scaffold, dev, verify, login/logout, wrap."""
 
 from __future__ import annotations
 
@@ -16,10 +16,10 @@ from uuid import UUID
 import httpx
 import pytest
 
-from gjall import cli
-from gjall import telemetry as telemetry_mod
-from gjall.analyzer import AnalysisProposal
-from gjall.cli import (
+from gjallar import cli
+from gjallar import telemetry as telemetry_mod
+from gjallar.analyzer import AnalysisProposal
+from gjallar.cli import (
     _AGENT_IMPORT_FALLBACK_BLOCKS,
     _edit_proposal_in_editor,
     _ok,
@@ -38,26 +38,26 @@ from gjall.cli import (
 
 
 # ---------------------------------------------------------------------------
-# python -m gjall entry point
+# python -m gjallar entry point
 # ---------------------------------------------------------------------------
 #
-# Why this matters: ``pip install gjall`` writes the CLI shim
-# (``gjall``) into the active venv's ``bin/``. The moment the operator
+# Why this matters: ``pip install gjallar`` writes the CLI shim
+# (``gjallar``) into the active venv's ``bin/``. The moment the operator
 # deactivates the venv — or moves to a different shell — the shim
-# disappears from PATH and they hit ``zsh: command not found: gjall``.
-# ``python -m gjall`` is the PATH-independent escape hatch, works
+# disappears from PATH and they hit ``zsh: command not found: gjallar``.
+# ``python -m gjallar`` is the PATH-independent escape hatch, works
 # anywhere the package is importable. Anti-regression: do NOT remove
 # ``__main__.py`` without a replacement.
 
 
-def test_gjall_spec_prints_ahp_spec(capsys):
-    """``gjall spec`` must print the bundled Gjall spec markdown so
-    operators implementing Gjall in a non-Python language have an offline
+def test_gjallar_spec_prints_ahp_spec(capsys):
+    """``gjallar spec`` must print the bundled Gjallar spec markdown so
+    operators implementing Gjallar in a non-Python language have an offline
     reference. Anti-regression: do NOT remove the bundled
-    ``GJALL-spec.md`` resource from the wheel without a replacement
+    ``GJALLAR-spec.md`` resource from the wheel without a replacement
     discovery mechanism.
     """
-    from gjall._spec_cmd import cmd_spec
+    from gjallar._spec_cmd import cmd_spec
 
     rc = cmd_spec(argparse.Namespace())
     out = capsys.readouterr().out
@@ -66,8 +66,8 @@ def test_gjall_spec_prints_ahp_spec(capsys):
     # The spec is markdown — verify the canonical headings + key route
     # paths appear so we know the content (not just an empty file) made
     # it into the install.
-    assert "Gjall Protocol — Specification" in out
-    assert "/.well-known/gjall.json" in out
+    assert "Gjallar Protocol — Specification" in out
+    assert "/.well-known/gjallar.json" in out
     assert "POST /a2a" in out
     assert "message/send" in out
     assert "-32601" in out
@@ -77,7 +77,7 @@ def test_gjall_spec_prints_ahp_spec(capsys):
 
 
 def test_wrap_framework_http_removed_helpful_error(capsys):
-    """``gjall wrap --framework http`` was removed in 0.9.0. Anyone
+    """``gjallar wrap --framework http`` was removed in 0.9.0. Anyone
     still invoking it gets a migration-specific error message (NOT just
     the generic "unknown framework" boilerplate), so operators landing
     here from old docs / tutorials / muscle memory understand WHAT
@@ -89,7 +89,7 @@ def test_wrap_framework_http_removed_helpful_error(capsys):
     """
     from argparse import Namespace
 
-    from gjall.cli import _resolve_framework
+    from gjallar.cli import _resolve_framework
 
     rc = _resolve_framework(Namespace(framework="http"))
     out = capsys.readouterr().out
@@ -98,9 +98,9 @@ def test_wrap_framework_http_removed_helpful_error(capsys):
     assert rc == 1
     # The error must surface the three migration paths AND the guide.
     assert "removed in 0.9.0" in out
-    assert "Mount Gjall routes" in out
-    assert "Implement the Gjall spec" in out
-    assert "Gjall-migration-http-shim.md" in out
+    assert "Mount Gjallar routes" in out
+    assert "Implement the Gjallar spec" in out
+    assert "Gjallar-migration-http-shim.md" in out
     # ``http`` MUST be absent from the supported-frameworks list shown
     # in the third migration path.
     list_section = out.split("framework-native template")[1]
@@ -111,32 +111,32 @@ def test_supported_frameworks_does_not_include_http():
     """0.9.0 dropped ``http`` from ``SUPPORTED_FRAMEWORKS``. The CLI
     --framework argparse choices use this tuple, so leaking ``http``
     back in would silently reactivate the removed flag."""
-    from gjall.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+    from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
 
     assert "http" not in SUPPORTED_FRAMEWORKS
     assert "http" not in ADAPTER_TEMPLATES
 
 
-def test_python_dash_m_gjall_runs_cli():
-    """``python -m gjall --help`` must work — it's the fallback
-    path when the ``gjall`` console-script shim isn't on PATH.
+def test_python_dash_m_gjallar_runs_cli():
+    """``python -m gjallar --help`` must work — it's the fallback
+    path when the ``gjallar`` console-script shim isn't on PATH.
     """
     import subprocess
 
     result = subprocess.run(
-        [sys.executable, "-m", "gjall", "--help"],
+        [sys.executable, "-m", "gjallar", "--help"],
         capture_output=True,
         text=True,
         timeout=30,
     )
     assert result.returncode == 0, (
-        f"`python -m gjall --help` failed "
+        f"`python -m gjallar --help` failed "
         f"(stderr: {result.stderr.strip()})"
     )
-    # Same surface as the ``gjall`` shim — the help text should list
+    # Same surface as the ``gjallar`` shim — the help text should list
     # the subcommands an operator expects.
     out = result.stdout
-    assert "gjall" in out.lower()
+    assert "gjallar" in out.lower()
     for subcmd in ("init", "wrap", "verify", "dev"):
         assert subcmd in out, f"`{subcmd}` subcommand missing from --help"
 
@@ -166,7 +166,7 @@ def test_cmd_init_scaffolds_claude_template(tmp_path, monkeypatch):
     target = tmp_path / "bella-italia"
     assert target.is_dir()
     main_py = (target / "main.py").read_text()
-    assert "from gjall import serve, claude" in main_py
+    assert "from gjallar import serve, claude" in main_py
     assert 'name="Bella Italia"' in main_py
     assert "['reservations', 'menu']" in main_py
     for f in ("requirements.txt", "Dockerfile", ".env.example", ".gitignore", "README.md"):
@@ -193,7 +193,7 @@ def test_cmd_init_openai_template_imports_openai(tmp_path, monkeypatch):
     args = _args(name="X", description="Y", capabilities="", provider="openai", dir="x")
     assert cli.cmd_init(args) == 0
     main_py = (tmp_path / "x" / "main.py").read_text()
-    assert "from gjall import serve, openai" in main_py
+    assert "from gjallar import serve, openai" in main_py
     assert "OPENAI_API_KEY" in main_py
 
 
@@ -279,7 +279,7 @@ def test_cmd_init_refuses_to_clobber_nonempty_dir(tmp_path, monkeypatch, capsys)
 # the scaffold ships with TODO placeholders rather than prompting for invented
 # metadata. There's no code yet for the analyzer to read, so asking the user
 # to guess produces vague guesswork. Better: ship the TODO and let them fill
-# in by hand later or via `gjall wrap` once the handler exists.
+# in by hand later or via `gjallar wrap` once the handler exists.
 
 
 def test_cmd_init_uses_todo_placeholders_when_no_metadata_flags(tmp_path, monkeypatch):
@@ -369,7 +369,7 @@ def test_cmd_init_industry_flag_overrides_todo(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# verify against a mock server — unified Gjall /a2a contract
+# verify against a mock server — unified Gjallar /a2a contract
 # ---------------------------------------------------------------------------
 
 
@@ -382,7 +382,7 @@ class _Args:
 
 def _good_card_body() -> dict:
     return {
-        "gjall": "1.0",
+        "gjallar": "1.0",
         "agent_id": "test-agent",
         "name": "Test",
         "description": "Test agent",
@@ -426,7 +426,7 @@ def _make_handler(
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/.well-known/gjall.json":
+        if request.url.path == "/.well-known/gjallar.json":
             if card_delay_s:
                 time.sleep(card_delay_s)
             return httpx.Response(card_status, json=card_body)
@@ -502,7 +502,7 @@ def test_verify_does_not_probe_removed_self_evaluate_method(capsys):
 
 def test_verify_fails_when_card_missing_endpoints_invoke(capsys):
     bad_card = _good_card_body()
-    bad_card["endpoints"] = {"signal": "https://verify.example.com/gjall/signal"}
+    bad_card["endpoints"] = {"signal": "https://verify.example.com/gjallar/signal"}
     rc, out = _run_verify(
         "https://verify.example.com",
         _make_handler(card_body=bad_card),
@@ -555,7 +555,7 @@ def test_verify_fails_when_card_origin_does_not_match_invoke_origin(capsys):
 
 
 def test_verify_does_not_crash_on_html_404_responses(capsys):
-    """Regression: ``gjall verify`` against a host that 404s every route
+    """Regression: ``gjallar verify`` against a host that 404s every route
     (operator's agent isn't running, but some other process — Vite,
     nginx default, a stale dev server — is on the port) must NOT raise
     ``JSONDecodeError``. It must exit cleanly with rc=1 and print the
@@ -588,7 +588,7 @@ def test_verify_does_not_crash_on_html_404_responses(capsys):
     # The summary line must print (proves no exception escaped).
     assert "verify:" in out and "failed" in out
     # Updated in 0.8.0a4: an HTML 404 means a process IS on the port
-    # but it isn't a Gjall agent. The hint should call out the squatter
+    # but it isn't a Gjallar agent. The hint should call out the squatter
     # explicitly and tell the operator how to find/kill it — operators
     # keep wasting cycles trying to "start the agent harder" when the
     # actual fix is ``lsof -i :8080`` to identify the squatter.
@@ -606,7 +606,7 @@ def test_verify_hint_distinguishes_no_server_from_wrong_server(capsys):
     def connect_refused_handler(request: httpx.Request) -> httpx.Response:
         # MockTransport doesn't have a direct "raise ConnectError" hook
         # — but a 500 with empty body is a close-enough proxy for "no
-        # Gjall server here", and importantly, it's NOT an HTML 404 so
+        # Gjallar server here", and importantly, it's NOT an HTML 404 so
         # the wrong-server hint should NOT trigger.
         return httpx.Response(500, content=b"", headers={"content-type": "application/octet-stream"})
 
@@ -630,7 +630,7 @@ def test_verify_does_not_crash_on_message_send_html_200(capsys):
     """
     def html_200_handler(request: httpx.Request) -> httpx.Response:
         # Card fetch returns a valid card so probes 2+3 run.
-        if request.url.path == "/.well-known/gjall.json":
+        if request.url.path == "/.well-known/gjallar.json":
             return httpx.Response(200, json=_good_card_body())
         # Everything else: 200 OK with HTML body.
         return httpx.Response(
@@ -694,10 +694,10 @@ def _wrap_args(**kw) -> object:
 def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_wrap(_wrap_args(framework=framework)) == 0
-    out = tmp_path / "gjall_deploy.py"
+    out = tmp_path / "gjallar_deploy.py"
     assert out.exists(), f"{framework} did not write the adapter file"
     text = out.read_text()
-    assert "from gjall import serve" in text
+    assert "from gjallar import serve" in text
     assert "name='Existing Agent'" in text
     assert "['widgets']" in text
     assert "industry='general'" in text
@@ -713,7 +713,7 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
 
 def test_cmd_wrap_refuses_to_overwrite(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    target = tmp_path / "gjall_deploy.py"
+    target = tmp_path / "gjallar_deploy.py"
     target.write_text("# original content — do not overwrite\n")
     assert cli.cmd_wrap(_wrap_args()) == 1
     assert target.read_text() == "# original content — do not overwrite\n"
@@ -732,7 +732,7 @@ def test_cmd_wrap_tty_prompt_overwrite_yes(tmp_path, monkeypatch):
     higher-leverage flow.
     """
     monkeypatch.chdir(tmp_path)
-    target = tmp_path / "gjall_deploy.py"
+    target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
 
     # Pretend we're in a real terminal AND the user types "y".
@@ -750,7 +750,7 @@ def test_cmd_wrap_tty_prompt_overwrite_yes(tmp_path, monkeypatch):
     rc = cli.cmd_wrap(_wrap_args())
     assert rc == 0
     # File was overwritten with the rendered template.
-    assert "from gjall import serve" in target.read_text()
+    assert "from gjallar import serve" in target.read_text()
     # The prompt MUST show both options explicitly. ``[N]`` alone is
     # ambiguous — the operator can't tell what to type.
     assert any("[Y/N]" in p for p in seen_prompts), (
@@ -770,7 +770,7 @@ def test_cmd_wrap_tty_prompt_overwrite_no(tmp_path, monkeypatch, capsys):
     1 with a tip about ``--out <other-path>``.
     """
     monkeypatch.chdir(tmp_path)
-    target = tmp_path / "gjall_deploy.py"
+    target = tmp_path / "gjallar_deploy.py"
     target.write_text("# original content — keep me\n")
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
@@ -796,7 +796,7 @@ def test_confirm_renders_symmetric_Y_N_with_default_no(monkeypatch, capsys):
     ``[N]:`` rendering AND the intermediate ``[y/N]`` POSIX-style
     rendering (replaced 2026-05-26 with the symmetric variant).
     """
-    from gjall.cli import _confirm
+    from gjallar.cli import _confirm
 
     seen: list[str] = []
     def _capture(prompt: str) -> str:
@@ -813,7 +813,7 @@ def test_confirm_renders_symmetric_Y_N_with_default_no(monkeypatch, capsys):
 def test_confirm_renders_symmetric_Y_N_with_default_yes(monkeypatch):
     """``_confirm(default=True)`` renders ``[Y/N] (default: Y)`` —
     same symmetric brackets, default-letter flipped to ``Y``."""
-    from gjall.cli import _confirm
+    from gjallar.cli import _confirm
 
     seen: list[str] = []
     def _capture(prompt: str) -> str:
@@ -830,7 +830,7 @@ def test_confirm_renders_symmetric_Y_N_with_default_yes(monkeypatch):
 def test_confirm_accepts_yes_yes_y_case_insensitive(monkeypatch):
     """``_confirm`` parses y / yes / Y / YES (case-insensitive) as True;
     anything else is False. Empty input returns the default."""
-    from gjall.cli import _confirm
+    from gjallar.cli import _confirm
 
     for affirmative in ("y", "Y", "yes", "YES", "Yes"):
         monkeypatch.setattr("builtins.input", lambda _: affirmative)
@@ -851,7 +851,7 @@ def test_cmd_wrap_non_tty_keeps_hard_error(tmp_path, monkeypatch, capsys):
     answering ``Y`` would corrupt deployment scripts.
     """
     monkeypatch.chdir(tmp_path)
-    target = tmp_path / "gjall_deploy.py"
+    target = tmp_path / "gjallar_deploy.py"
     target.write_text("# protect-me\n")
 
     # Explicitly non-TTY (matches pytest's default + real CI).
@@ -876,18 +876,18 @@ def test_cmd_wrap_non_tty_keeps_hard_error(tmp_path, monkeypatch, capsys):
 
 def test_cmd_wrap_force_overwrites(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    target = tmp_path / "gjall_deploy.py"
+    target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
     assert cli.cmd_wrap(_wrap_args(force=True)) == 0
-    assert "from gjall import serve" in target.read_text()
+    assert "from gjallar import serve" in target.read_text()
 
 
 def test_cmd_wrap_respects_custom_out_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_wrap(_wrap_args(out="foo.py")) == 0
     assert (tmp_path / "foo.py").exists()
-    assert cli.cmd_wrap(_wrap_args(out="deploy/gjall.py")) == 0
-    assert (tmp_path / "deploy" / "gjall.py").exists()
+    assert cli.cmd_wrap(_wrap_args(out="deploy/gjallar.py")) == 0
+    assert (tmp_path / "deploy" / "gjallar.py").exists()
 
 
 def test_cmd_wrap_rejects_unknown_framework(tmp_path, monkeypatch, capsys):
@@ -896,7 +896,7 @@ def test_cmd_wrap_rejects_unknown_framework(tmp_path, monkeypatch, capsys):
     assert "unknown framework" in capsys.readouterr().out
 
 
-def test_cmd_wrap_appends_gjall_to_existing_requirements(tmp_path, monkeypatch):
+def test_cmd_wrap_appends_gjallar_to_existing_requirements(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     req = tmp_path / "requirements.txt"
     req.write_text("fastapi==0.110.0\nhttpx>=0.25\n")
@@ -904,16 +904,16 @@ def test_cmd_wrap_appends_gjall_to_existing_requirements(tmp_path, monkeypatch):
     text = req.read_text()
     assert "fastapi==0.110.0" in text
     assert "httpx>=0.25" in text
-    assert "gjall" in text
+    assert "gjallar" in text
     assert "google-adk" in text
 
 
 def test_cmd_wrap_does_not_duplicate_existing_pin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     req = tmp_path / "requirements.txt"
-    req.write_text("gjall==0.1.0\n")
+    req.write_text("gjallar==0.1.0\n")
     assert cli.cmd_wrap(_wrap_args(framework="custom")) == 0
-    lines = [ln for ln in req.read_text().splitlines() if "gjall" in ln]
+    lines = [ln for ln in req.read_text().splitlines() if "gjallar" in ln]
     assert len(lines) == 1, f"duplicated pin: {lines}"
 
 
@@ -1005,7 +1005,7 @@ def test_cmd_init_redirects_to_wrap_when_existing_project(tmp_path, monkeypatch,
     assert cli.cmd_init(args) == 1
     out = capsys.readouterr().out
     assert "existing Python project" in out
-    assert "gjall wrap" in out
+    assert "gjallar wrap" in out
     assert not (tmp_path / "main.py").exists()
     assert not (tmp_path / "my-agent").exists()
     assert (tmp_path / "existing.py").read_text() == "# my agent\n"
@@ -1034,7 +1034,7 @@ def test_cmd_init_force_new_overrides_detection(tmp_path, monkeypatch):
 
 def _telemetry_on_in_tmpdir(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
-    monkeypatch.delenv("GJALL_TELEMETRY", raising=False)
+    monkeypatch.delenv("GJALLAR_TELEMETRY", raising=False)
     cfg = telemetry_mod.Config(telemetry="on", installation_id=UUID(int=1))
     telemetry_mod.save_config(cfg)
 
@@ -1069,7 +1069,7 @@ def test_cmd_wrap_emits_wrap_started_event(tmp_path, monkeypatch):
 
     # ``--no-llm`` explicitly skips the auth guard + analyzer so we land
     # in the manual prompt path without needing a saved login token.
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     answers = iter(["TestAgent", "test desc", "test, agent"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1088,7 +1088,7 @@ def test_cmd_wrap_emits_wrap_file_written_event(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     posted = _capture_posts(monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     answers = iter(["TestAgent", "test desc", "test, agent"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1105,7 +1105,7 @@ def test_cmd_wrap_emits_wrap_aborted_on_ctrl_c(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     posted = _capture_posts(monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     def raise_kbint(*args, **kwargs):
         raise KeyboardInterrupt()
@@ -1126,9 +1126,9 @@ def test_cmd_wrap_emits_wrap_aborted_on_ctrl_c(tmp_path, monkeypatch):
 def test_cmd_wrap_skips_telemetry_when_disabled(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
-    monkeypatch.setenv("GJALL_TELEMETRY", "off")
+    monkeypatch.setenv("GJALLAR_TELEMETRY", "off")
     posted = _capture_posts(monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     answers = iter(["TestAgent", "test desc", "test, agent"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1142,7 +1142,7 @@ def test_cmd_wrap_emits_prompt_shown_and_answered_for_each_prompt(tmp_path, monk
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     posted = _capture_posts(monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     answers = iter(["TestAgent", "test desc", "test, agent"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1159,7 +1159,7 @@ def test_cmd_wrap_emits_prompt_shown_and_answered_for_each_prompt(tmp_path, monk
 
 
 def test_cmd_init_does_not_emit_telemetry(tmp_path, monkeypatch):
-    from gjall.cli import cmd_init
+    from gjallar.cli import cmd_init
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     posted = _capture_posts(monkeypatch)
@@ -1191,7 +1191,7 @@ def _make_wrap_namespace(**overrides) -> argparse.Namespace:
 
 def _fake_token() -> "object":
     """Build a fake AuthToken that's far from expiry."""
-    from gjall import auth
+    from gjallar import auth
     return auth.AuthToken(
         access_token="ah_access_fake",
         refresh_token="ahr_refresh_fake",
@@ -1236,18 +1236,18 @@ def _patch_hosted_analyzer_post(monkeypatch, body, status=200):
 
 
 def test_cmd_wrap_hosted_when_token_present(tmp_path, monkeypatch):
-    """Token in ~/.config/gjall/credentials.json → wrap calls hosted endpoint."""
+    """Token in ~/.config/gjallar/credentials.json → wrap calls hosted endpoint."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("# Test agent\nDoes things.")
-    (tmp_path / "main.py").write_text("import gjall\n")
+    (tmp_path / "main.py").write_text("import gjallar\n")
 
     rc = cmd_wrap(_make_wrap_namespace())
     assert rc == 0
-    written = (tmp_path / "gjall_deploy.py").read_text()
+    written = (tmp_path / "gjallar_deploy.py").read_text()
     assert "AutoWrote" in written
 
 
@@ -1255,7 +1255,7 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
     """No token + auto-generate intent → device_login fires inline,
     then the wrap continues with the freshly-issued token.
 
-    Regression for the report where ``gjall wrap`` silently degraded
+    Regression for the report where ``gjallar wrap`` silently degraded
     to manual prompts ("Name [My Agent]:", "What do you solve?",
     "Capabilities") whenever the user hadn't logged in. The user's
     expectation is: force the browser login, then proceed — never ask
@@ -1267,7 +1267,7 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
     # 1st call to load_token (in the auth guard) returns None; 2nd call
     # (inside _try_hosted_analyzer) returns the freshly issued token.
     token_iter = iter([None, _fake_token()])
-    monkeypatch.setattr("gjall.auth.load_token", lambda: next(token_iter))
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: next(token_iter))
 
     login_calls: list[dict] = []
 
@@ -1275,7 +1275,7 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
         login_calls.append(kw)
         return _fake_token()
 
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     _forbid_input(monkeypatch, reason="forced login should bypass manual prompts")
@@ -1286,11 +1286,11 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
 
     assert rc == 0
     assert len(login_calls) == 1, "device_login should have been called exactly once"
-    assert login_calls[0]["command_hint"] == "gjall wrap"
+    assert login_calls[0]["command_hint"] == "gjallar wrap"
     # Banner shown — confirms the auth guard's explanatory print fired.
     assert "AI auto-generate needs you to log in" in out
     # And the wrap actually wrote the file via the analyzer path.
-    written = (tmp_path / "gjall_deploy.py").read_text()
+    written = (tmp_path / "gjallar_deploy.py").read_text()
     assert "AutoWrote" in written
 
 
@@ -1300,14 +1300,14 @@ def test_cmd_wrap_no_token_login_failure_returns_1(tmp_path, monkeypatch, capsys
     wanted auto-generate; a manual flow would just produce noise."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
 
     def fake_device_login(**kw):
         raise auth_mod.AuthError("timeout", "user did not authorize")
 
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     _forbid_input(monkeypatch, reason="login failure should not trigger manual flow")
 
@@ -1317,7 +1317,7 @@ def test_cmd_wrap_no_token_login_failure_returns_1(tmp_path, monkeypatch, capsys
     assert rc == 1
     assert "login failed" in out
     # No file written — clean abort.
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_wrap_no_token_with_no_llm_skips_login(tmp_path, monkeypatch):
@@ -1325,18 +1325,18 @@ def test_cmd_wrap_no_token_with_no_llm_skips_login(tmp_path, monkeypatch):
     even when no token exists. Critical for CI/headless use."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     def fake_device_login(**kw):
         raise AssertionError("device_login fired despite --no-llm")
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     answers = iter(["ManualAgent", "manual desc", "cap1"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
     rc = cmd_wrap(_make_wrap_namespace(no_llm=True))
     assert rc == 0
-    assert "ManualAgent" in (tmp_path / "gjall_deploy.py").read_text()
+    assert "ManualAgent" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
 def test_cmd_wrap_no_token_with_explicit_name_skips_login(tmp_path, monkeypatch):
@@ -1344,43 +1344,43 @@ def test_cmd_wrap_no_token_with_explicit_name_skips_login(tmp_path, monkeypatch)
     they want — must NOT force a login they didn't ask for."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     def fake_device_login(**kw):
         raise AssertionError("device_login fired despite explicit --name")
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     answers = iter(["desc-from-prompt", "caps-from-prompt"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
     rc = cmd_wrap(_make_wrap_namespace(name="ExplicitName"))
     assert rc == 0
-    assert "ExplicitName" in (tmp_path / "gjall_deploy.py").read_text()
+    assert "ExplicitName" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
 def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
     tmp_path, monkeypatch, capsys,
 ):
     """When device_login fails with network-error AND the SDK is hitting
-    the production default URL AND no GJALL_API_BASE override is set,
+    the production default URL AND no GJALLAR_API_BASE override is set,
     surface the local-dev escape hatch in the error output.
 
     Regression: the bare ``ConnectError: [Errno 8] nodename nor servname
     provided`` message gave devs no actionable signal — they couldn't
     tell whether the SDK was hitting prod, staging, or local. This test
     locks in the contract that we print the tried URL and the
-    ``GJALL_API_BASE`` hint together.
+    ``GJALLAR_API_BASE`` hint together.
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
-    monkeypatch.delenv("GJALL_API_BASE", raising=False)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
 
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
 
     def fake_device_login(**kw):
-        raise auth_mod.AuthError("network-error", "could not reach Gjall")
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+        raise auth_mod.AuthError("network-error", "could not reach Gjallar")
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     rc = cmd_wrap(_make_wrap_namespace())
     out = capsys.readouterr().out
@@ -1396,19 +1396,19 @@ def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
 def test_cmd_wrap_network_error_suppresses_dev_hint_when_override_set(
     tmp_path, monkeypatch, capsys,
 ):
-    """If the user explicitly set GJALL_API_BASE (i.e. they ARE a
+    """If the user explicitly set GJALLAR_API_BASE (i.e. they ARE a
     dev), don't lecture them about setting it again — just say which URL
     failed so they can investigate their local stack."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
 
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
 
     def fake_device_login(**kw):
         raise auth_mod.AuthError("network-error", "connection refused")
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     rc = cmd_wrap(_make_wrap_namespace())
     out = capsys.readouterr().out
@@ -1416,25 +1416,25 @@ def test_cmd_wrap_network_error_suppresses_dev_hint_when_override_set(
     assert rc == 1
     assert "tried: http://localhost:8000" in out
     # No prod-URL hint — they're already on local dev:
-    assert "GJALL_API_BASE=http://localhost:8000" not in out.split("tried:")[1]
+    assert "GJALLAR_API_BASE=http://localhost:8000" not in out.split("tried:")[1]
 
 
 def test_cmd_wrap_file_exists_short_circuits_before_login(
     tmp_path, monkeypatch, capsys,
 ):
-    """If ``gjall_deploy.py`` already exists, fail fast — do NOT
+    """If ``gjallar_deploy.py`` already exists, fail fast — do NOT
     trigger device_login or run the analyzer. Saves the user from a
     multi-second login round-trip just to be told the file conflicts."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: None)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     def fake_device_login(**kw):
         raise AssertionError("device_login fired before file-exists check")
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     # Pre-create the conflicting file.
-    (tmp_path / "gjall_deploy.py").write_text("# pre-existing — keep me\n")
+    (tmp_path / "gjallar_deploy.py").write_text("# pre-existing — keep me\n")
 
     rc = cmd_wrap(_make_wrap_namespace())
     out = capsys.readouterr().out
@@ -1442,7 +1442,7 @@ def test_cmd_wrap_file_exists_short_circuits_before_login(
     assert rc == 1
     assert "already exists" in out
     # File contents untouched.
-    assert (tmp_path / "gjall_deploy.py").read_text() == "# pre-existing — keep me\n"
+    assert (tmp_path / "gjallar_deploy.py").read_text() == "# pre-existing — keep me\n"
 
 
 def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
@@ -1452,7 +1452,7 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
 
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
 
     stale_token = _fake_token()
     fresh_token = _fake_token()
@@ -1460,7 +1460,7 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     # First load_token returns stale (auth-guard path), subsequent calls
     # return the freshly minted token (saved to disk by device_login).
     token_iter = iter([stale_token, fresh_token, fresh_token])
-    monkeypatch.setattr("gjall.auth.load_token", lambda: next(token_iter))
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: next(token_iter))
 
     # Only the stale token triggers ``unauthorized``; the post-login fresh
     # token is far from expiry and refresh_if_needed should pass it through.
@@ -1468,11 +1468,11 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
         if token is stale_token:
             raise auth_mod.AuthError("unauthorized", "revoked")
         return token
-    monkeypatch.setattr("gjall.auth.refresh_if_needed", fake_refresh)
+    monkeypatch.setattr("gjallar.auth.refresh_if_needed", fake_refresh)
 
     deleted = []
     monkeypatch.setattr(
-        "gjall.auth.delete_token", lambda: deleted.append(True),
+        "gjallar.auth.delete_token", lambda: deleted.append(True),
     )
 
     login_calls: list[dict] = []
@@ -1480,7 +1480,7 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     def fake_device_login(**kw):
         login_calls.append(kw)
         return fresh_token
-    monkeypatch.setattr("gjall.auth.device_login", fake_device_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
@@ -1493,7 +1493,7 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     assert len(login_calls) == 1
     assert "no longer valid" in out
     # And the analyzer ran successfully with the fresh token.
-    assert "AutoWrote" in (tmp_path / "gjall_deploy.py").read_text()
+    assert "AutoWrote" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
 def test_cmd_wrap_analyzer_malformed_exits_without_manual(tmp_path, monkeypatch, capsys):
@@ -1507,7 +1507,7 @@ def test_cmd_wrap_analyzer_malformed_exits_without_manual(tmp_path, monkeypatch,
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     # 200 OK but missing required fields → schema-validation-failed.
     _patch_hosted_analyzer_post(monkeypatch, {"name": "incomplete"})
 
@@ -1519,16 +1519,16 @@ def test_cmd_wrap_analyzer_malformed_exits_without_manual(tmp_path, monkeypatch,
 
     assert rc == 1
     assert "auto-generate failed" in out
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_wrap_analyzer_401_exits_without_manual(tmp_path, monkeypatch, capsys):
     """A 401 from the hosted endpoint (token rejected mid-flight) →
-    exit 1 with the existing ``gjall login`` hint; no manual prompts.
+    exit 1 with the existing ``gjallar login`` hint; no manual prompts.
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, {"detail": "Unauthorized"}, status=401)
 
     _forbid_input(monkeypatch, reason="401 from analyzer should not trigger manual flow")
@@ -1539,7 +1539,7 @@ def test_cmd_wrap_analyzer_401_exits_without_manual(tmp_path, monkeypatch, capsy
 
     assert rc == 1
     # The analyzer helper still emits its own 401-specific hint.
-    assert "gjall login" in captured
+    assert "gjallar login" in captured
     # And the wrap-level "auto-generate failed" line.
     assert "auto-generate failed" in captured
 
@@ -1551,7 +1551,7 @@ def test_cmd_wrap_analyzer_429_exits_without_manual(tmp_path, monkeypatch, capsy
     auto-generate."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(
         monkeypatch, {"detail": "daily_quota_exceeded"}, status=429,
     )
@@ -1581,7 +1581,7 @@ def test_cmd_wrap_analyzer_unconfigured_500_exits_without_manual(
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(
         monkeypatch, {"detail": "analyzer_unconfigured"}, status=500,
     )
@@ -1594,25 +1594,25 @@ def test_cmd_wrap_analyzer_unconfigured_500_exits_without_manual(
 
     assert rc == 1
     assert "auto-generate failed" in out
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_analyzing_log_shows_actual_api_base_url(tmp_path, monkeypatch, capsys):
     """The "analyzing..." log must surface the ACTUAL API base URL —
     not a hardcoded literal — so operators can spot misconfiguration.
 
-    Anti-regression: the previous behavior hardcoded ``api.gjall.io``
-    in the log even when ``GJALL_API_BASE`` was overriding the URL
+    Anti-regression: the previous behavior hardcoded ``api.gjallar.io``
+    in the log even when ``GJALLAR_API_BASE`` was overriding the URL
     to point somewhere else (local dev stack, staging, or a stale
     pointer at a website). Operators couldn't tell their override was
     active. Real bug: a user hit a Next.js 404 page and the log
-    insisted "we hit api.gjall.io" while actually hitting
-    `gjall.io` (the marketing site).
+    insisted "we hit api.gjallar.io" while actually hitting
+    `gjallar.io` (the marketing site).
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
     # Return a valid proposal so we never get to error paths.
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
     (tmp_path / "README.md").write_text("x")
@@ -1623,18 +1623,18 @@ def test_analyzing_log_shows_actual_api_base_url(tmp_path, monkeypatch, capsys):
     # Override URL appears verbatim in the analyzing-line:
     assert "localhost:8000" in out, (
         "analyzing-line must show the actual API URL, not the hardcoded "
-        f"api.gjall.io literal. Got: {out!r}"
+        f"api.gjallar.io literal. Got: {out!r}"
     )
-    # Override status surfaced so the operator knows GJALL_API_BASE
+    # Override status surfaced so the operator knows GJALLAR_API_BASE
     # is active:
-    assert "GJALL_API_BASE" in out
+    assert "GJALLAR_API_BASE" in out
 
 
 def test_cmd_wrap_analyzer_html_404_gives_diagnostic_hint(
     tmp_path, monkeypatch, capsys,
 ):
     """When the analyzer 404s with an HTML body (real-world: operator's
-    GJALL_API_BASE points at a Next.js marketing site, OR the
+    GJALLAR_API_BASE points at a Next.js marketing site, OR the
     production deployment is missing at the configured URL), the CLI
     must surface a SPECIFIC hint telling them WHAT happened and HOW
     to fix it — not just print the generic "server-error" line.
@@ -1646,9 +1646,9 @@ def test_cmd_wrap_analyzer_html_404_gives_diagnostic_hint(
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
-    # GJALL_API_BASE override + HTML 404 response (real Next.js page).
-    monkeypatch.setenv("GJALL_API_BASE", "https://wrong-site.example")
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
+    # GJALLAR_API_BASE override + HTML 404 response (real Next.js page).
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://wrong-site.example")
     _patch_hosted_analyzer_post(
         monkeypatch,
         "<!DOCTYPE html><html><body>Unhandled Thrown Response!</body></html>",
@@ -1664,8 +1664,8 @@ def test_cmd_wrap_analyzer_html_404_gives_diagnostic_hint(
     assert "HTML, not JSON" in out
     # The URL we hit must be named explicitly so the operator can act on it.
     assert "wrong-site.example" in out
-    # The override-specific recovery hint must surface (unset GJALL_API_BASE).
-    assert "unset GJALL_API_BASE" in out
+    # The override-specific recovery hint must surface (unset GJALLAR_API_BASE).
+    assert "unset GJALLAR_API_BASE" in out
 
 
 def test_looks_like_html_response_recognizes_common_patterns():
@@ -1678,7 +1678,7 @@ def test_looks_like_html_response_recognizes_common_patterns():
       * The analyzer's wrapped form ``unexpected HTTP 404: <!DOCTYPE...``
     AND must NOT match JSON, plain text, or empty bodies.
     """
-    from gjall.cli import _looks_like_html_response
+    from gjallar.cli import _looks_like_html_response
 
     # HTML — should match
     assert _looks_like_html_response("<!DOCTYPE html><html><body>404</body></html>")
@@ -1709,13 +1709,13 @@ def test_cmd_wrap_analyzer_500_falls_back_to_manual_in_tty(tmp_path, monkeypatch
     is still valid, they just need to type the metadata.
 
     Anti-regression: do NOT remove the TTY-fallback branch from
-    ``_try_auto_generate``. Operators get stuck when api.gjall.io is
+    ``_try_auto_generate``. Operators get stuck when api.gjallar.io is
     misconfigured (e.g. routed to a Next.js error page) and the wrap
     CLI is their only escape.
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(
         monkeypatch, {"detail": "analyzer_unconfigured"}, status=500,
     )
@@ -1733,8 +1733,8 @@ def test_cmd_wrap_analyzer_500_falls_back_to_manual_in_tty(tmp_path, monkeypatch
     assert rc == 0, "wrap should succeed via manual fallback in TTY"
     # The file got written — the analyzer was down but the operator's
     # manually-typed metadata was enough to complete the wrap.
-    written = (tmp_path / "gjall_deploy.py").read_text()
-    assert "from gjall import serve" in written
+    written = (tmp_path / "gjallar_deploy.py").read_text()
+    assert "from gjallar import serve" in written
     assert "Voyager" in written
 
 
@@ -1752,7 +1752,7 @@ def test_cmd_wrap_analyzer_401_still_hard_exits_in_tty(tmp_path, monkeypatch, ca
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, {"detail": "Unauthorized"}, status=401)
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
@@ -1769,7 +1769,7 @@ def test_cmd_wrap_analyzer_401_still_hard_exits_in_tty(tmp_path, monkeypatch, ca
 
     assert rc == 1
     # The specific 401 hint must still surface (re-login instruction).
-    assert "gjall login" in out
+    assert "gjallar login" in out
     # AND the wrap-level "no file written" footer (since we hard-exit).
     assert "auto-generate failed" in out
 
@@ -1778,7 +1778,7 @@ def test_cmd_wrap_review_flag_triggers_prompt(tmp_path, monkeypatch):
     """--review brings back the interactive prompt loop."""
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("x")
@@ -1786,13 +1786,13 @@ def test_cmd_wrap_review_flag_triggers_prompt(tmp_path, monkeypatch):
 
     rc = cmd_wrap(_make_wrap_namespace(review=True))
     assert rc == 0
-    assert (tmp_path / "gjall_deploy.py").exists()
+    assert (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_wrap_review_flag_n_declines(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("x")
@@ -1800,19 +1800,19 @@ def test_cmd_wrap_review_flag_n_declines(tmp_path, monkeypatch):
 
     rc = cmd_wrap(_make_wrap_namespace(review=True))
     assert rc == 0
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_wrap_dry_run_does_not_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("x")
     rc = cmd_wrap(_make_wrap_namespace(dry_run=True))
     assert rc == 0
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_wrap_no_llm_flag_skips_hosted(tmp_path, monkeypatch):
@@ -1833,7 +1833,7 @@ def test_cmd_wrap_no_llm_flag_skips_hosted(tmp_path, monkeypatch):
         return R()
 
     monkeypatch.setattr("httpx.post", fake_post)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
 
     answers = iter(["X", "x", "a"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1860,7 +1860,7 @@ def test_cmd_wrap_explicit_name_flag_skips_hosted(tmp_path, monkeypatch):
         return R()
 
     monkeypatch.setattr("httpx.post", fake_post)
-    monkeypatch.setattr("gjall.auth.load_token", lambda: _fake_token())
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
 
     answers = iter(["d", "a, b"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
@@ -1868,7 +1868,7 @@ def test_cmd_wrap_explicit_name_flag_skips_hosted(tmp_path, monkeypatch):
     rc = cmd_wrap(_make_wrap_namespace(name="ExplicitName"))
     assert rc == 0
     assert all("/sdk/analyze" not in url for url in posted_urls)
-    written = (tmp_path / "gjall_deploy.py").read_text()
+    written = (tmp_path / "gjallar_deploy.py").read_text()
     assert "ExplicitName" in written
 
 
@@ -1877,7 +1877,7 @@ def test_cmd_wrap_refreshes_token_when_near_expiry(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
 
-    from gjall import auth
+    from gjallar import auth
     near_token = auth.AuthToken(
         access_token="ah_old",
         refresh_token="ahr_old",
@@ -1899,8 +1899,8 @@ def test_cmd_wrap_refreshes_token_when_near_expiry(tmp_path, monkeypatch):
         refresh_called[0] = True
         return new_token
 
-    monkeypatch.setattr("gjall.auth.load_token", lambda: near_token)
-    monkeypatch.setattr("gjall.auth.refresh_if_needed", fake_refresh)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: near_token)
+    monkeypatch.setattr("gjallar.auth.refresh_if_needed", fake_refresh)
     _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("x")
@@ -1917,7 +1917,7 @@ def test_cmd_wrap_refreshes_token_when_near_expiry(tmp_path, monkeypatch):
 def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
     """cmd_login calls auth.device_login and prints the email."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
@@ -1932,23 +1932,23 @@ def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
         called.update(kw)
         return fake_token
 
-    monkeypatch.setattr("gjall.auth.device_login", fake_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_login)
     rc = cmd_login(argparse.Namespace())
     assert rc == 0
     out = capsys.readouterr().out
     assert "user@example.com" in out
-    assert called["command_hint"] == "gjall login"
+    assert called["command_hint"] == "gjallar login"
 
 
 def test_cmd_login_reports_failure(tmp_path, monkeypatch, capsys):
     """cmd_login surfaces AuthError reason and returns 1."""
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 
     def fake_login(**kw):
         raise auth_mod.AuthError("timeout", "no authorization within window")
 
-    monkeypatch.setattr("gjall.auth.device_login", fake_login)
+    monkeypatch.setattr("gjallar.auth.device_login", fake_login)
     rc = cmd_login(argparse.Namespace())
     assert rc == 1
     out = capsys.readouterr().out
@@ -1957,7 +1957,7 @@ def test_cmd_login_reports_failure(tmp_path, monkeypatch, capsys):
 
 def test_cmd_logout_clears_local(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    from gjall import auth as auth_mod
+    from gjallar import auth as auth_mod
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
@@ -2029,7 +2029,7 @@ def test_should_use_hosted_analyzer_false_when_explicit_flag():
 
 
 def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
-    from gjall.cli import _atomic_write
+    from gjallar.cli import _atomic_write
     target = tmp_path / "test.py"
     target.write_text("ORIGINAL")
 
@@ -2044,7 +2044,7 @@ def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
 
 
 def test_confidence_banner_bands():
-    from gjall.cli import _confidence_banner
+    from gjallar.cli import _confidence_banner
     assert "high confidence" in _confidence_banner(0.95)
     assert "high confidence" in _confidence_banner(0.7)
     assert "medium confidence" in _confidence_banner(0.6)
@@ -2294,7 +2294,7 @@ def test_every_framework_has_a_fallback_block(framework):
 # Run-anywhere sys.path bootstrap regression test
 # ─────────────────────────────────────────────────────────────────
 #
-# Voyager's first wrap output crashed at ``python gjall_deploy.py``
+# Voyager's first wrap output crashed at ``python gjallar_deploy.py``
 # with ``ModuleNotFoundError: No module named 'voyager'`` — the
 # generated file used a sibling import but ``python -m`` / ``runpy``
 # launch modes don't auto-add the script's directory to sys.path. The
@@ -2306,9 +2306,9 @@ def test_every_framework_has_a_fallback_block(framework):
 #
 # Anti-regression #2: do NOT add ``_HERE.parent`` to sys.path. Doing so
 # shadows installed packages when the parent is a shared workspace
-# (e.g., ``deploy_agents/`` containing a legacy ``gjall.py``
+# (e.g., ``deploy_agents/`` containing a legacy ``gjallar.py``
 # stub). The shadow file silently wins over the real PyPI package and
-# breaks ``from gjall import serve``. We hit this exact bug —
+# breaks ``from gjallar import serve``. We hit this exact bug —
 # don't let it come back.
 
 
@@ -2336,9 +2336,9 @@ def test_render_agent_import_does_not_add_parent_to_sys_path():
     """Bootstrap must NOT inject the parent directory into sys.path.
 
     Voyager's deploy directory (``deploy_agents/``) shares a legacy
-    ``gjall.py`` stub across many agent subdirs. Adding the
-    parent to sys.path[0] shadowed the real PyPI ``gjall`` package
-    and broke ``from gjall import serve``. Anti-regression: do
+    ``gjallar.py`` stub across many agent subdirs. Adding the
+    parent to sys.path[0] shadowed the real PyPI ``gjallar`` package
+    and broke ``from gjallar import serve``. Anti-regression: do
     NOT bring back parent-injection without solving the shadow problem
     (e.g., appending parent at sys.path[-1] instead of inserting at 0,
     or rewriting package-prefixed imports to sibling style at render).

@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 
 import httpx
 
-# The inferred user-handler shape accepted by serve() / GjallAgent.invoke.
+# The inferred user-handler shape accepted by serve() / GjallarAgent.invoke.
 HandlerFn = Callable[[str], Awaitable[str]]
 
 
@@ -32,7 +32,7 @@ def claude(
     *,
     api_key: str,
     model: str = "claude-sonnet-4-5",
-    system: str = "You are a helpful agent on the Gjall network.",
+    system: str = "You are a helpful agent on the Gjallar network.",
     max_tokens: int = 1024,
     timeout: float = 25.0,
     anthropic_version: str = "2023-06-01",
@@ -75,7 +75,7 @@ def openai(
     *,
     api_key: str,
     model: str = "gpt-4o-mini",
-    system: str = "You are a helpful agent on the Gjall network.",
+    system: str = "You are a helpful agent on the Gjallar network.",
     max_tokens: int = 1024,
     timeout: float = 25.0,
     base_url: str = "https://api.openai.com/v1",
@@ -120,7 +120,7 @@ def openai(
 def echo() -> HandlerFn:
     """Zero-dependency echo handler for local testing without an LLM key.
 
-    Useful for ``gjall dev`` and for unit tests that don't want to mock
+    Useful for ``gjallar dev`` and for unit tests that don't want to mock
     a live provider. Returns the caller's message verbatim with a prefix.
     """
 

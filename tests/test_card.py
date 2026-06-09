@@ -1,26 +1,26 @@
-"""Tests for GjallAgent card emission - endpoints field shape."""
+"""Tests for GjallarAgent card emission - endpoints field shape."""
 
 from __future__ import annotations
 
 import pytest
 
-from gjall import GjallAgent
+from gjallar import GjallarAgent
 
 
 def test_emitted_card_has_only_invoke_endpoint():
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
     card = agent.get_card("https://example.com")
     assert card["endpoints"] == {"invoke": "https://example.com/a2a"}
 
 
 def test_emitted_card_endpoints_invoke_points_at_a2a():
-    agent = GjallAgent(name="Test")
+    agent = GjallarAgent(name="Test")
     card = agent.get_card("https://example.com/")
     assert card["endpoints"]["invoke"] == "https://example.com/a2a"
 
 
 def test_emitted_card_does_not_include_legacy_keys():
-    agent = GjallAgent(name="Test")
+    agent = GjallarAgent(name="Test")
     card = agent.get_card("https://example.com")
     for legacy in ("signal", "evaluate", "health", "report"):
         assert legacy not in card["endpoints"]
@@ -54,6 +54,6 @@ def test_emitted_card_does_not_include_legacy_keys():
 def test_emitted_card_invoke_url_for_various_base_urls(
     base_url: str, expected_invoke: str
 ) -> None:
-    agent = GjallAgent(name="Test")
+    agent = GjallarAgent(name="Test")
     card = agent.get_card(base_url)
     assert card["endpoints"]["invoke"] == expected_invoke

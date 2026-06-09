@@ -1,28 +1,28 @@
-"""Test client for verifying your Gjall agent locally.
+"""Test client for verifying your Gjallar agent locally.
 
-Simulates the unified Gjall protocol flow (v0.4.0+) against a running
+Simulates the unified Gjallar protocol flow (v0.4.0+) against a running
 agent:
 
-  1. Fetch agent card  (GET /.well-known/gjall.json)
+  1. Fetch agent card  (GET /.well-known/gjallar.json)
                         — also serves as the canonical liveness probe
   2. Invoke            (POST /a2a method=message/send)
                         — required path
 
-Pre-task signal is computed centrally by Gjall from the card's declared
+Pre-task signal is computed centrally by Gjallar from the card's declared
 capabilities; agents do not implement signal directly. Outcome reports are
-recorded silently by Gjall. Both phases are intentionally omitted from
+recorded silently by Gjallar. Both phases are intentionally omitted from
 this client.
 
 Usage:
-    from gjall.test_client import test_agent
+    from gjallar.test_client import test_agent
     results = test_agent("http://localhost:8080", message="Book a table for 4")
     # Prints pass/fail for each phase
 
 Or from command line:
-    python -m gjall.test_client http://localhost:8080 "Book a table for 4"
+    python -m gjallar.test_client http://localhost:8080 "Book a table for 4"
 
 For a production-grade probe matching the backend's registration checks,
-see ``gjall verify`` in ``gjall.cli``.
+see ``gjallar verify`` in ``gjallar.cli``.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def test_agent(
     *,
     verbose: bool = True,
 ) -> dict:
-    """Run the unified Gjall protocol flow against a local agent.
+    """Run the unified Gjallar protocol flow against a local agent.
 
     Returns a dict with pass/fail status for each phase.
     """
@@ -55,15 +55,15 @@ def test_agent(
             print(f"  [{icon}] {phase}: {detail}" if detail else f"  [{icon}] {phase}")
 
     if verbose:
-        print(f"\nTesting Gjall agent at {base}")
+        print(f"\nTesting Gjallar agent at {base}")
         print("=" * 60)
 
     # ── 1. Agent Card (canonical liveness signal) ──
     try:
-        resp = httpx.get(f"{base}/.well-known/gjall.json", timeout=5)
+        resp = httpx.get(f"{base}/.well-known/gjallar.json", timeout=5)
         assert resp.status_code == 200, f"HTTP {resp.status_code}"
         card = resp.json()
-        assert "gjall" in card, "Missing 'gjall' field"
+        assert "gjallar" in card, "Missing 'gjallar' field"
         assert "name" in card, "Missing 'name' field"
         assert "capabilities" in card, "Missing 'capabilities' field"
         endpoints = card.get("endpoints", {})
@@ -113,7 +113,7 @@ def test_agent(
         passed = sum(1 for p in results["phases"].values() if p["status"] == "pass")
         print(f"  Result: {passed}/{total} phases passed")
         if results["passed"]:
-            print("  Ready to register on Gjall!")
+            print("  Ready to register on Gjallar!")
         else:
             print("  Fix failing phases before registering.")
         print()
@@ -124,8 +124,8 @@ def test_agent(
 # CLI entry point
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python -m gjall.test_client <url> [message]")
-        print("Example: python -m gjall.test_client http://localhost:8080 'Book a table'")
+        print("Usage: python -m gjallar.test_client <url> [message]")
+        print("Example: python -m gjallar.test_client http://localhost:8080 'Book a table'")
         sys.exit(1)
 
     url = sys.argv[1]

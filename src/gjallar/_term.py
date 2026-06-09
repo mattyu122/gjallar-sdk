@@ -12,7 +12,7 @@ color constants degrade to empty strings so downstream tools (grep, log
 readers, CI) don't see escape garbage.
 
 Public API (re-exported from ``cli`` for tests that import from
-``gjall.cli`` directly):
+``gjallar.cli`` directly):
 
 - Constants: ``_USE_COLOR``, ``_RED``, ``_GREEN``, ``_YELLOW``,
   ``_BLUE``, ``_MAGENTA``, ``_CYAN``, ``_BOLD``, ``_DIM``, ``_RESET``

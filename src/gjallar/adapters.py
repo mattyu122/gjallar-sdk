@@ -36,10 +36,10 @@ from __future__ import annotations
 # kwargs (name, description, industry, capabilities, handler). The full
 # ``serve()`` signature accepts ~10 more (tags, location, languages,
 # pricing_model, version, provider, eval_llm, ...), but we deliberately
-# don't surface them in the generated ``gjall_deploy.py``.
+# don't surface them in the generated ``gjallar_deploy.py``.
 #
 # Reasoning: rich card metadata is collected at REGISTRATION time via
-# the Gjall console UI (App Store-style pre-review flow), not at
+# the Gjallar console UI (App Store-style pre-review flow), not at
 # deploy time in Python code. The console knows exactly which fields
 # the registry currently cares about, can validate inline, and lets
 # operators iterate on metadata without redeploying their agent. Code
@@ -51,9 +51,9 @@ from __future__ import annotations
 
 
 GOOGLE_ADK_TEMPLATE = '''\
-"""Gjall deployment adapter for a Google ADK agent.
+"""Gjallar deployment adapter for a Google ADK agent.
 
-Wraps the existing Google ADK agent so it speaks Gjall. Your agent file stays
+Wraps the existing Google ADK agent so it speaks Gjallar. Your agent file stays
 unchanged — this adapter imports it and forwards calls.
 """
 from __future__ import annotations
@@ -61,11 +61,11 @@ from __future__ import annotations
 import asyncio
 import os
 
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
-# Google ADK imports. These are part of google-adk, not gjall.
+# Google ADK imports. These are part of google-adk, not gjallar.
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai.types import Content, Part
@@ -83,13 +83,13 @@ _runner = Runner(
 
 async def handler(message: str, session) -> str:
     """Drive the ADK Runner; return the agent's final text response."""
-    # Ensure an ADK session exists for this conversation. Gjall supplies
+    # Ensure an ADK session exists for this conversation. Gjallar supplies
     # a session.id we can reuse so multi-turn state works.
     adk_session_id = session.id
     try:
         await _session_service.create_session(
             app_name="{name_slug}",
-            user_id="gjall",
+            user_id="gjallar",
             session_id=adk_session_id,
         )
     except Exception:
@@ -99,7 +99,7 @@ async def handler(message: str, session) -> str:
     content = Content(role="user", parts=[Part(text=message)])
     final_text = ""
     async for event in _runner.run_async(
-        user_id="gjall",
+        user_id="gjallar",
         session_id=adk_session_id,
         new_message=content,
     ):
@@ -119,7 +119,7 @@ serve(
 
 
 GOOGLE_ADK_HANDLER_TEMPLATE = '''\
-"""Gjall deployment adapter for a Google ADK project (handler passthrough).
+"""Gjallar deployment adapter for a Google ADK project (handler passthrough).
 
 This pattern applies when your project already wraps its ADK Runner
 internally and exposes a top-level ``handler(message: str) -> str``
@@ -137,7 +137,7 @@ When to use which Google ADK template:
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
@@ -153,15 +153,15 @@ serve(
 
 
 LANGGRAPH_TEMPLATE = '''\
-"""Gjall deployment adapter for a LangGraph agent.
+"""Gjallar deployment adapter for a LangGraph agent.
 
-Wraps an existing compiled LangGraph so it speaks Gjall. Your graph stays
+Wraps an existing compiled LangGraph so it speaks Gjallar. Your graph stays
 unchanged.
 """
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
@@ -195,14 +195,14 @@ serve(
 
 
 CREWAI_TEMPLATE = '''\
-"""Gjall deployment adapter for a CrewAI crew.
+"""Gjallar deployment adapter for a CrewAI crew.
 
-Wraps an existing Crew so it speaks Gjall. Your crew stays unchanged.
+Wraps an existing Crew so it speaks Gjallar. Your crew stays unchanged.
 """
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
@@ -225,17 +225,17 @@ serve(
 
 
 OPENAI_ASSISTANTS_TEMPLATE = '''\
-"""Gjall deployment adapter for an OpenAI Assistants API assistant.
+"""Gjallar deployment adapter for an OpenAI Assistants API assistant.
 
 Wraps an existing assistant (already created via the Assistants API) so it
-speaks Gjall. Uses the beta.threads runtime.
+speaks Gjallar. Uses the beta.threads runtime.
 """
 # agent: {name_slug}
 from __future__ import annotations
 
 import os
 
-from gjall import serve
+from gjallar import serve
 from openai import AsyncOpenAI
 
 {agent_import_block}
@@ -245,7 +245,7 @@ _client = AsyncOpenAI()
 
 async def handler(message: str, session) -> str:
     """Run the assistant on a thread; return the last assistant message."""
-    # Reuse threads across turns in the same Gjall session for memory.
+    # Reuse threads across turns in the same Gjallar session for memory.
     thread_id = session.memory.get("openai_thread_id") if hasattr(session, "memory") else None
     if not thread_id:
         thread = await _client.beta.threads.create()
@@ -280,9 +280,9 @@ serve(
 
 
 BEDROCK_TEMPLATE = '''\
-"""Gjall deployment adapter for an AWS Bedrock AgentCore agent.
+"""Gjallar deployment adapter for an AWS Bedrock AgentCore agent.
 
-Wraps an existing Bedrock agent (AGENT_ID, AGENT_ALIAS_ID) so it speaks Gjall.
+Wraps an existing Bedrock agent (AGENT_ID, AGENT_ALIAS_ID) so it speaks Gjallar.
 """
 # agent: {name_slug}
 from __future__ import annotations
@@ -290,7 +290,7 @@ from __future__ import annotations
 import os
 
 import boto3
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
@@ -339,14 +339,14 @@ serve(
 # doubled infra surface and added 50-100ms per invoke for no
 # architectural benefit. Operators with an existing endpoint now have
 # better options:
-#   * Mount Gjall into your existing FastAPI app (one service, zero hop)
-#   * Implement the 2-route Gjall spec in any language (no Python needed)
-# See ``docs/protocols/Gjall-migration-http-shim.md`` for migration
+#   * Mount Gjallar into your existing FastAPI app (one service, zero hop)
+#   * Implement the 2-route Gjallar spec in any language (no Python needed)
+# See ``docs/protocols/Gjallar-migration-http-shim.md`` for migration
 # recipes (Express, Go net/http, FastAPI router-mount).
 
 
 CUSTOM_TEMPLATE = '''\
-"""Gjall deployment adapter — custom.
+"""Gjallar deployment adapter — custom.
 
 Fill in the handler body. Anything works: call an LLM directly, drive a
 framework, hit an internal service, etc. Must return a string.
@@ -354,7 +354,7 @@ framework, hit an internal service, etc. Must return a string.
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjall import serve
+from gjallar import serve
 
 {agent_import_block}
 
@@ -380,22 +380,22 @@ serve(
 
 ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     # framework-key : (template, filename, extra_pip_deps_to_suggest)
-    "google-adk": (GOOGLE_ADK_TEMPLATE, "gjall_deploy.py", ("google-adk",)),
+    "google-adk": (GOOGLE_ADK_TEMPLATE, "gjallar_deploy.py", ("google-adk",)),
     "google-adk-handler": (
-        GOOGLE_ADK_HANDLER_TEMPLATE, "gjall_deploy.py", ("google-adk",),
+        GOOGLE_ADK_HANDLER_TEMPLATE, "gjallar_deploy.py", ("google-adk",),
     ),
-    "langgraph": (LANGGRAPH_TEMPLATE, "gjall_deploy.py", ("langgraph",)),
-    "crewai": (CREWAI_TEMPLATE, "gjall_deploy.py", ("crewai",)),
+    "langgraph": (LANGGRAPH_TEMPLATE, "gjallar_deploy.py", ("langgraph",)),
+    "crewai": (CREWAI_TEMPLATE, "gjallar_deploy.py", ("crewai",)),
     "openai-assistants": (
-        OPENAI_ASSISTANTS_TEMPLATE, "gjall_deploy.py", ("openai",),
+        OPENAI_ASSISTANTS_TEMPLATE, "gjallar_deploy.py", ("openai",),
     ),
-    "bedrock": (BEDROCK_TEMPLATE, "gjall_deploy.py", ("boto3",)),
+    "bedrock": (BEDROCK_TEMPLATE, "gjallar_deploy.py", ("boto3",)),
     # NOTE: ``"http"`` was removed in 0.9.0 — see the design note where
-    # HTTP_TEMPLATE used to live. Existing gjall_deploy.py files
+    # HTTP_TEMPLATE used to live. Existing gjallar_deploy.py files
     # generated by the old shim keep working forever (the runtime
     # doesn't care which framework generated them); only the wrap
     # CLI flag is gone.
-    "custom": (CUSTOM_TEMPLATE, "gjall_deploy.py", ()),
+    "custom": (CUSTOM_TEMPLATE, "gjallar_deploy.py", ()),
 }
 
 SUPPORTED_FRAMEWORKS: tuple[str, ...] = tuple(ADAPTER_TEMPLATES.keys())

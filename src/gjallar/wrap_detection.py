@@ -1,7 +1,7 @@
-"""Auto-detect the agent framework for ``gjall wrap``.
+"""Auto-detect the agent framework for ``gjallar wrap``.
 
 Reads the project's dependency manifests + Python imports to infer which
-adapter template fits. Lets ``gjall wrap`` skip the framework prompt in
+adapter template fits. Lets ``gjallar wrap`` skip the framework prompt in
 the common case — the user runs the command, the CLI announces what it
 detected, the user accepts or overrides with ``--framework``.
 
@@ -27,12 +27,12 @@ Design constraints
 * **Cheap** — must complete in under 1s on any reasonable project. We cap
   the .py scan at 200 files and skip vendored directories (.venv, .git,
   node_modules, __pycache__, etc.).
-* **Stdlib-only** — gjall promises zero runtime deps beyond fastapi
+* **Stdlib-only** — gjallar promises zero runtime deps beyond fastapi
   / uvicorn / pydantic / httpx. ``tomllib`` is stdlib on Python 3.11+ which
   matches the package's ``requires-python = ">=3.11"``.
 * **Forgiving** — malformed manifests, syntax errors in user code, missing
   files, unreadable paths — all are treated as "no signal here, move on".
-  Detection failing must never block ``gjall wrap``.
+  Detection failing must never block ``gjallar wrap``.
 """
 
 from __future__ import annotations
@@ -307,7 +307,7 @@ def _collect_deps(root: Path) -> set[str]:
 
     Walks subdirectories (capped depth, skip-dirs respected) so monorepo
     layouts like ``apps/voyager/requirements.txt`` are discovered even when
-    the user invokes ``gjall wrap`` from the monorepo root. Lockfiles
+    the user invokes ``gjallar wrap`` from the monorepo root. Lockfiles
     (uv.lock, poetry.lock) and split requirement files (requirements-dev.txt,
     requirements-prod.txt) are picked up the same way.
     """
@@ -421,7 +421,7 @@ def detect_frameworks(root: Path) -> list[str]:
     try:
         deps = _collect_deps(root)
     except Exception:
-        # Detection must never block `gjall wrap`. If anything throws
+        # Detection must never block `gjallar wrap`. If anything throws
         # (permission errors, encoding nightmares), fall through to ``custom``.
         logger.debug("dep collection failed under %s", root, exc_info=True)
         return []
@@ -478,11 +478,11 @@ def detect_frameworks(root: Path) -> list[str]:
 # Workspace / monorepo detection
 # ---------------------------------------------------------------------------
 #
-# Operators run ``gjall wrap`` in a monorepo workspace ("deploy_agents/"
+# Operators run ``gjallar wrap`` in a monorepo workspace ("deploy_agents/"
 # containing voyager/, hermes/, openclaw/, ...) and hit the multi-framework
 # error. The misleading bit: the error suggests ``--framework X`` to
 # disambiguate, but picking one framework doesn't help — the operator is
-# at the WORKSPACE level, not inside an agent project. ``gjall_deploy.py``
+# at the WORKSPACE level, not inside an agent project. ``gjallar_deploy.py``
 # would land in the workspace root and import from somewhere ambiguous.
 #
 # Workspace shape: ≥ 2 direct-child subdirectories that each look like an
@@ -495,7 +495,7 @@ def detect_frameworks(root: Path) -> list[str]:
 _AGENT_PROJECT_MARKERS: frozenset[str] = frozenset({
     "main.py",
     "agent.py",
-    "gjall_deploy.py",
+    "gjallar_deploy.py",
     "pyproject.toml",
     "setup.py",
     "requirements.txt",
@@ -515,7 +515,7 @@ def _looks_like_agent_project(path: Path) -> bool:
                 return True
     except OSError:
         # Permission errors, missing dirs, etc. — treat as "not a project"
-        # rather than throwing. Detection must never block ``gjall wrap``.
+        # rather than throwing. Detection must never block ``gjallar wrap``.
         return False
     return False
 

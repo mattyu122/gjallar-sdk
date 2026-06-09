@@ -1,9 +1,9 @@
 """Project context collection + hosted analyzer client.
 
-When the user runs ``gjall wrap`` after ``gjall login``, this module
+When the user runs ``gjallar wrap`` after ``gjallar login``, this module
 scans their project directory and assembles a budgeted ProjectContext
-that gets POSTed to Gjall's hosted analyzer endpoint
-(``${GJALL_API_BASE}/api/v1/sdk/analyze``).
+that gets POSTed to Gjallar's hosted analyzer endpoint
+(``${GJALLAR_API_BASE}/api/v1/sdk/analyze``).
 
 Privacy:
   - Files matching the path-based skip list are never read.
@@ -44,7 +44,7 @@ _SKIP_PATH_PATTERNS = (
     ".env",
     ".env.",                     # .env.local, .env.production, etc.
     ".secrets",
-    "gjall_deploy.py",        # don't feed prior LLM output back
+    "gjallar_deploy.py",        # don't feed prior LLM output back
 )
 
 _SKIP_PATH_SUFFIXES = (".pem", ".key")
@@ -89,7 +89,7 @@ _FRAMEWORK_IMPORT_HINTS = (
     "from crewai", "import crewai",
     "from openai.beta.threads", "from openai import",
     "import anthropic",
-    "from gjall", "import gjall",
+    "from gjallar", "import gjallar",
 )
 
 _TRUNCATION_MARKER = "\n\n... [TRUNCATED] ...\n\n"
@@ -267,8 +267,8 @@ def _path_skip_reason(rel: str, path: Path) -> str | None:
     name_lc = name.lower()
 
     # Exact-name skips
-    if name in ("gjall_deploy.py",):
-        return "exact-name: gjall_deploy.py"
+    if name in ("gjallar_deploy.py",):
+        return "exact-name: gjallar_deploy.py"
     if name_lc == ".env" or name_lc.startswith(".env."):
         return "env-file"
     if name_lc == ".secrets":
@@ -341,24 +341,24 @@ def _prioritize(
 # Hosted analyzer client
 # ---------------------------------------------------------------------------
 
-# Default API base — localhost-first while Gjall is pre-PMF and
-# the production deployment at ``api.gjall.io`` doesn't exist yet.
+# Default API base — localhost-first while Gjallar is pre-PMF and
+# the production deployment at ``api.gjallar.io`` doesn't exist yet.
 #
 # Resolution order (highest priority first; see ``_api_base()``):
-#   1. ``GJALL_API_BASE`` env var — explicit URL override, wins all.
-#   2. ``GJALL_ENV=production`` — well-known shortcut to the
+#   1. ``GJALLAR_API_BASE`` env var — explicit URL override, wins all.
+#   2. ``GJALLAR_ENV=production`` — well-known shortcut to the
 #      production URL ``PRODUCTION_API_BASE``. Useful once the
 #      production backend is deployed: operators flip ONE env var
 #      instead of remembering the URL.
-#   3. ``GJALL_ENV`` anything else (development, staging, blank) —
+#   3. ``GJALLAR_ENV`` anything else (development, staging, blank) —
 #      falls through to ``DEVELOPMENT_API_BASE`` below.
 #
 # When production deploys: update ``PRODUCTION_API_BASE`` to the real
-# URL. Operators who set ``GJALL_ENV=production`` then get the right
+# URL. Operators who set ``GJALLAR_ENV=production`` then get the right
 # URL automatically; operators who don't keep developing against
 # localhost (which is the goal — see CHANGELOG 0.9.1 + 0.9.2).
 DEVELOPMENT_API_BASE = "http://localhost:8000"
-PRODUCTION_API_BASE = "https://api.gjall.io"   # FUTURE — not yet deployed
+PRODUCTION_API_BASE = "https://api.gjallar.io"   # FUTURE — not yet deployed
 
 # Backward-compat alias for tests + downstream callers that imported
 # the old name before 0.9.2.
@@ -371,7 +371,7 @@ class AnalysisProposal(BaseModel):
     """Validated metadata proposal returned by the hosted analyzer.
 
     Schema mirrors what the backend's AnalyzeResponse returns. The fields
-    map 1:1 to what gets written into ``gjall_deploy.py``:
+    map 1:1 to what gets written into ``gjallar_deploy.py``:
       name, description, industry, capabilities
     plus diagnostic fields used by the CLI (confidence band, reasoning),
     plus the optional auto-detected import line that replaces YOUR_MODULE.
@@ -409,24 +409,24 @@ class AnalyzerError(Exception):
 
 
 def _api_base() -> str:
-    """Resolve the Gjall API base URL.
+    """Resolve the Gjallar API base URL.
 
     Resolution order (highest priority first):
-      1. ``GJALL_API_BASE`` — explicit URL override, wins everything.
+      1. ``GJALLAR_API_BASE`` — explicit URL override, wins everything.
          (Useful for staging URLs, dev VPN-routed prods, or any
          non-canonical target.)
-      2. ``GJALL_ENV=production`` — well-known shortcut to the
+      2. ``GJALLAR_ENV=production`` — well-known shortcut to the
          production URL (``PRODUCTION_API_BASE``). Symmetric with the
-         backend's ``GJALL_ENV`` env-file selection — operators
+         backend's ``GJALLAR_ENV`` env-file selection — operators
          flip one env var to point both at the same environment.
       3. Default — ``DEVELOPMENT_API_BASE`` (``http://localhost:8000``)
-         while Gjall is pre-PMF. Localhost-first means dev experience
+         while Gjallar is pre-PMF. Localhost-first means dev experience
          works out of the box without env-var contortions.
     """
-    explicit = os.environ.get("GJALL_API_BASE")
+    explicit = os.environ.get("GJALLAR_API_BASE")
     if explicit:
         return explicit.rstrip("/")
-    env_mode = os.environ.get("GJALL_ENV", "").lower()
+    env_mode = os.environ.get("GJALLAR_ENV", "").lower()
     if env_mode == "production":
         return PRODUCTION_API_BASE.rstrip("/")
     return DEVELOPMENT_API_BASE.rstrip("/")
@@ -439,13 +439,13 @@ def request_analysis(
     sdk_version: str,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> AnalysisProposal:
-    """Call Gjall's hosted analyzer endpoint with the user's access token.
+    """Call Gjallar's hosted analyzer endpoint with the user's access token.
 
     The endpoint (Phase 1 backend, app/routers/sdk_analyze.py):
       - Validates the Bearer token against sdk_auth_tokens
       - Enforces per-account daily quota (20/day default)
       - Runs server-side secret scan
-      - Calls Anthropic with Gjall's own ANTHROPIC_API_KEY
+      - Calls Anthropic with Gjallar's own ANTHROPIC_API_KEY
       - Returns AnalyzeResponse JSON
 
     Raises:
@@ -493,7 +493,7 @@ def request_analysis(
     if resp.status_code == 401:
         raise AnalyzerError(
             "unauthorized",
-            "token invalid or revoked — run `gjall login` again",
+            "token invalid or revoked — run `gjallar login` again",
         )
     if resp.status_code == 429:
         raise AnalyzerError(

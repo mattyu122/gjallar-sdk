@@ -1,4 +1,4 @@
-"""``gjall dev`` subcommand — runs the user's agent entry script.
+"""``gjallar dev`` subcommand — runs the user's agent entry script.
 
 Trivially small but moved out of ``cli.py`` for symmetry with the
 ``init`` and ``verify`` modules.
@@ -17,7 +17,7 @@ def cmd_dev(args: argparse.Namespace) -> int:
     if not entry.exists():
         print(
             f"  error: {entry} not found.\n"
-            "  run `gjall init` first, or pass --entry path/to/main.py."
+            "  run `gjallar init` first, or pass --entry path/to/main.py."
         )
         return 1
     return subprocess.call([sys.executable, str(entry)])

@@ -1,7 +1,7 @@
 """Tests for adapter templates (Phase 2 Day 1: industry + system placeholders).
 
 The adapter templates in ``adapters.py`` are rendered with ``str.format()``
-to produce ``gjall_deploy.py`` files for users wrapping an existing
+to produce ``gjallar_deploy.py`` files for users wrapping an existing
 agent. Phase 2 adds two more placeholders (``industry`` and ``system``)
 on top of the existing ``name``/``description``/``capabilities`` slots,
 and switches the rendering convention so the caller passes Python source
@@ -20,7 +20,7 @@ import ast
 
 import pytest
 
-from gjall.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
@@ -47,7 +47,7 @@ def test_template_omits_system_placeholder(framework):
     with ``TypeError: serve() got an unexpected keyword argument 'system'``.
 
     Before 0.7.0a2 every framework template emitted ``system={system},`` —
-    every wrap user hit the TypeError on first ``python gjall_deploy.py``.
+    every wrap user hit the TypeError on first ``python gjallar_deploy.py``.
     Pin the fix.
     """
     template, _, _ = ADAPTER_TEMPLATES[framework]
@@ -99,7 +99,7 @@ def test_template_serve_kwargs_match_runtime_signature(framework):
     """
     import inspect
 
-    from gjall import serve as live_serve
+    from gjallar import serve as live_serve
 
     template, _, _ = ADAPTER_TEMPLATES[framework]
     rendered = template.format(
@@ -142,7 +142,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
 
     Rich card metadata (tags, location, languages, pricing_model,
     provider, version, eval_llm) is collected at REGISTRATION time via
-    the Gjall console, not at deploy time in Python. Embedding hints
+    the Gjallar console, not at deploy time in Python. Embedding hints
     or TODOs for those fields in the template defeats the App Store-
     style "submit binary, fill listing later" UX and forces operators
     to make metadata decisions before they've even registered.

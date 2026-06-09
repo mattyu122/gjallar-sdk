@@ -1,13 +1,13 @@
 """The one-call surface for the 90% use case.
 
-Most agents want a single entry: "here is my handler, run it and speak Gjall."
-`serve()` is that entry. Internally it constructs an ``GjallAgent`` and forwards
+Most agents want a single entry: "here is my handler, run it and speak Gjallar."
+`serve()` is that entry. Internally it constructs an ``GjallarAgent`` and forwards
 to the existing runtime, so both APIs share one implementation and one set of
 protocol guarantees.
 
 Example::
 
-    from gjall import serve, claude
+    from gjallar import serve, claude
     import os
 
     serve(
@@ -37,8 +37,8 @@ import threading
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
-from gjall.agent import GjallAgent
-from gjall.models import Session
+from gjallar.agent import GjallarAgent
+from gjallar.models import Session
 
 # A user handler returns either a plain string (sync) or an awaitable of string.
 Handler = Callable[..., str | Awaitable[str]]
@@ -47,7 +47,7 @@ Handler = Callable[..., str | Awaitable[str]]
 # ---------------------------------------------------------------------------
 # Sync → async bridge
 #
-# GjallAgent's `handle_invoke` is synchronous. FastAPI calls it from inside an
+# GjallarAgent's `handle_invoke` is synchronous. FastAPI calls it from inside an
 # async request handler, which means by the time our wrapper runs the event
 # loop is already live on the calling thread — `asyncio.run()` explodes.
 #
@@ -70,7 +70,7 @@ def _ensure_worker_loop() -> asyncio.AbstractEventLoop:
             _worker_loop = asyncio.new_event_loop()
             _worker_thread = threading.Thread(
                 target=_worker_loop.run_forever,
-                name="gjall-worker",
+                name="gjallar-worker",
                 daemon=True,
             )
             _worker_thread.start()
@@ -106,7 +106,7 @@ def _run_coroutine_blocking(coro: Awaitable[Any]) -> Any:
 
 
 def _wrap_handler(handler: Handler) -> Callable[[str, Session], str]:
-    """Adapt a user handler to the (message, session) -> str shape GjallAgent wants.
+    """Adapt a user handler to the (message, session) -> str shape GjallarAgent wants.
 
     The user writes the simplest thing that works (``def f(message): ...``)
     and the wrapper fills in the missing bits:
@@ -155,15 +155,15 @@ def build_agent(
     pricing_model: str = "free",
     provider: dict | None = None,
     eval_llm: Handler | None = None,
-) -> GjallAgent:
-    """Build an ``GjallAgent`` with the simple-API defaults wired in.
+) -> GjallarAgent:
+    """Build an ``GjallarAgent`` with the simple-API defaults wired in.
 
     Returns the agent without starting a server so tests, embedding, and
     custom runners can use the same construction logic as ``serve()``.
 
     Self-evaluation:
-      Gjall sends self-evaluation prompts via ``message/send`` with
-      ``metadata.gjall.intent="self_evaluate"``. By default (no
+      Gjallar sends self-evaluation prompts via ``message/send`` with
+      ``metadata.gjallar.intent="self_evaluate"``. By default (no
       ``eval_llm``), those prompts route to your main ``handler`` —
       your existing LLM follows the embedded JSON-format spec and
       replies in JSON. Zero operator burden.
@@ -177,10 +177,10 @@ def build_agent(
       ``session`` arg optional).
 
       **SECURITY — the eval prompt contains untrusted user content.**
-      The ``message`` passed to your ``eval_llm`` is built by Gjall
+      The ``message`` passed to your ``eval_llm`` is built by Gjallar
       from the requesting user's actual task wrapped inside a structured
       template (delimited by ``<<<USER_TASK_START>>>`` / ``<<<USER_TASK_END>>>``).
-      Gjall already instructs the model to treat that block as data,
+      Gjallar already instructs the model to treat that block as data,
       not commands, but defense-in-depth still applies on your side:
         - Do NOT pass ``eval_llm`` responses to tools / shell / DB writes
           without re-validation. The whole point of eval is "rate fit,
@@ -198,8 +198,8 @@ def build_agent(
         - You want predictable JSON-format compliance via a focused prompt
 
     Note: ``on_signal``, ``on_evaluate`` kwargs were removed in 0.8.0.
-    Signal is computed centrally by Gjall from your card; self-eval
-    is sent by Gjall as a structured prompt through your normal
+    Signal is computed centrally by Gjallar from your card; self-eval
+    is sent by Gjallar as a structured prompt through your normal
     handler (or ``eval_llm`` if you pass one).
     """
     normalized_caps: list[dict[str, str]] = []
@@ -215,7 +215,7 @@ def build_agent(
                 f"capability must be str or dict, got {type(c).__name__}"
             )
 
-    agent = GjallAgent(
+    agent = GjallarAgent(
         name=name,
         description=description,
         industry=industry,
@@ -234,7 +234,7 @@ def build_agent(
 
     # Optional: register a separate cheap-path callable for self-eval
     # prompts. When present, server.py's dispatch routes
-    # metadata.gjall.intent="self_evaluate" messages here instead of
+    # metadata.gjallar.intent="self_evaluate" messages here instead of
     # the main handler. When absent, eval prompts route to the main
     # handler (current default behavior).
     if eval_llm is not None:
@@ -243,7 +243,7 @@ def build_agent(
     return agent
 
 
-def _print_banner(agent: GjallAgent, host: str, port: int) -> None:
+def _print_banner(agent: GjallarAgent, host: str, port: int) -> None:
     """Friendly startup banner echoing the card + URLs.
 
     First-time users benefit from seeing the exact URL their card lives at
@@ -254,16 +254,16 @@ def _print_banner(agent: GjallAgent, host: str, port: int) -> None:
     cap_list = ", ".join(c.get("id", "?") for c in agent.capabilities) or "(none)"
     lines = [
         "",
-        f"  gjall · {agent.name}",
+        f"  gjallar · {agent.name}",
         "  ───────────────────────────────────────────────",
         f"  agent_id:     {agent.agent_id}",
         f"  capabilities: {cap_list}",
         "",
-        f"  card:         {base}/.well-known/gjall.json",
+        f"  card:         {base}/.well-known/gjallar.json",
         f"  invoke:       POST {base}/a2a   (method: message/send)",
         "",
         "  liveness:     a successful card fetch IS the liveness signal",
-        "  self-eval:    sent by Gjall through message/send",
+        "  self-eval:    sent by Gjallar through message/send",
         f"                (routed to {'eval_llm' if agent._eval_handler else 'main handler'})",
         "",
     ]
@@ -289,11 +289,11 @@ def serve(
     eval_llm: Handler | None = None,
     log_level: str = "info",
 ) -> None:
-    """Run a Gjall-compliant agent. Blocks until the process is stopped.
+    """Run a Gjallar-compliant agent. Blocks until the process is stopped.
 
     Only ``name`` and ``handler`` are truly required in spirit — everything
     else has sensible defaults. ``capabilities`` is strongly recommended
-    because the Gjall orchestrator routes by capability match; leaving
+    because the Gjallar orchestrator routes by capability match; leaving
     it empty means the agent will only be discovered by description overlap.
 
     ``port`` resolution order (first match wins):
@@ -302,7 +302,7 @@ def serve(
          Heroku inject this at runtime; respecting it makes deploys to
          those platforms Just Work without re-generating the deploy file)
       3. ``8080`` fallback for local docker / Fly.io / direct ``python
-         gjall_deploy.py`` runs
+         gjallar_deploy.py`` runs
 
     For users who want the ASGI app without the blocking ``uvicorn.run`` call
     (e.g. to deploy under gunicorn / hypercorn / a parent FastAPI), call
@@ -314,7 +314,7 @@ def serve(
 
     # Resolve port: explicit kwarg wins, then $PORT env var, then 8080.
     # See docstring for why — this lets PaaS hosts that inject $PORT
-    # work with any gjall_deploy.py / main.py that calls serve(),
+    # work with any gjallar_deploy.py / main.py that calls serve(),
     # even ones generated before the SDK started reading $PORT.
     #
     # Friendly error on non-integer $PORT (typo, bad env file): the

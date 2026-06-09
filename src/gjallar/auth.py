@@ -1,7 +1,7 @@
 """SDK device-code authentication (RFC 8628).
 
-Stores token at ``$XDG_CONFIG_HOME/gjall/credentials.json`` (defaults
-to ``~/.config/gjall/credentials.json``). Mode 0600 — only the owner
+Stores token at ``$XDG_CONFIG_HOME/gjallar/credentials.json`` (defaults
+to ``~/.config/gjallar/credentials.json``). Mode 0600 — only the owner
 can read.
 
 Public API:
@@ -61,7 +61,7 @@ class AuthError(Exception):
 def _credentials_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "gjall"
+    return base / "gjallar"
 
 
 def _credentials_path() -> Path:
@@ -69,11 +69,11 @@ def _credentials_path() -> Path:
 
 
 def _api_base() -> str:
-    """Resolve the Gjall API base URL.
+    """Resolve the Gjallar API base URL.
 
-    Defaults to production, override via GJALL_API_BASE.
+    Defaults to production, override via GJALLAR_API_BASE.
     """
-    from gjall.analyzer import _api_base as _resolve
+    from gjallar.analyzer import _api_base as _resolve
     return _resolve()
 
 
@@ -208,7 +208,7 @@ def _token_from_response(payload: dict) -> AuthToken:
 def device_login(
     *,
     host_hint: str | None = None,
-    command_hint: str | None = "gjall login",
+    command_hint: str | None = "gjallar login",
     framework_hint: str | None = None,
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
     timeout_s: float = HTTP_TIMEOUT_S,
@@ -218,7 +218,7 @@ def device_login(
     1. POST /api/v1/sdk/auth/device — get user_code + device_code
     2. Print the verification URL + user_code, wait for user to authorize
     3. Poll /api/v1/sdk/auth/token every ~2s until authorized / expired
-    4. Save the token to ~/.config/gjall/credentials.json
+    4. Save the token to ~/.config/gjallar/credentials.json
     5. Return the token
 
     Raises ``AuthError`` on network failure, timeout, or user cancellation.
@@ -240,7 +240,7 @@ def device_login(
     except httpx.HTTPError as exc:
         raise AuthError(
             "network-error",
-            f"could not reach Gjall: {type(exc).__name__}: {exc}",
+            f"could not reach Gjallar: {type(exc).__name__}: {exc}",
         ) from exc
 
     if resp.status_code != 200:

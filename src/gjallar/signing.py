@@ -1,16 +1,16 @@
-"""Signature verification for inbound Gjall calls.
+"""Signature verification for inbound Gjallar calls.
 
-External agents receive ``/a2a`` requests from the Gjall network — both
+External agents receive ``/a2a`` requests from the Gjallar network — both
 ``message/send`` task invocations and ``agenthub/self_evaluate`` confidence
 probes share the one endpoint via JSON-RPC method dispatch. Without
-signature verification, agents have no way to tell a real Gjall broadcast
+signature verification, agents have no way to tell a real Gjallar broadcast
 from an attacker forging a request to harvest their LLM budget.
 
 This module provides a small helper built on top of the SDK's optional
 ``cryptography`` dependency.  It is deliberately simple:
 
-- Resolve Gjall's public key by fetching the DID document at
-  ``{base_url}/.well-known/did.json`` (Gjall publishes this unchanged).
+- Resolve Gjallar's public key by fetching the DID document at
+  ``{base_url}/.well-known/did.json`` (Gjallar publishes this unchanged).
 - Verify an Ed25519 signature over the canonicalized request body.
 - Wrap the verification in a Starlette/FastAPI dependency that rejects
   unsigned or invalid requests with 401.
@@ -18,17 +18,17 @@ This module provides a small helper built on top of the SDK's optional
 Usage from an SDK agent::
 
     from fastapi import Depends, FastAPI
-    from gjall.signing import require_gjall_signature
+    from gjallar.signing import require_gjallar_signature
 
     app = FastAPI()
 
-    @app.post("/a2a", dependencies=[Depends(require_gjall_signature)])
+    @app.post("/a2a", dependencies=[Depends(require_gjallar_signature)])
     async def handle_a2a(...): ...
 
 If signature headers are absent AND
-``settings.gjall_signing_required`` is False, the dependency logs a
+``settings.gjallar_signing_required`` is False, the dependency logs a
 warning and allows the call through — this makes rollout safe: agents
-on old Gjall deployments still work, but once Gjall starts signing
+on old Gjallar deployments still work, but once Gjallar starts signing
 every outbound call, agents flip the flag and close the gate.
 """
 
@@ -51,10 +51,10 @@ except ImportError:  # pragma: no cover — SDK may be used without crypto extra
 
 logger = logging.getLogger(__name__)
 
-# Standard HTTP headers the Gjall issuer includes on every signed request.
-HEADER_SIGNATURE = "X-Gjall-Signature"
-HEADER_KEY_ID = "X-Gjall-Key-Id"
-HEADER_BODY_SHA256 = "X-Gjall-Body-Sha256"
+# Standard HTTP headers the Gjallar issuer includes on every signed request.
+HEADER_SIGNATURE = "X-Gjallar-Signature"
+HEADER_KEY_ID = "X-Gjallar-Key-Id"
+HEADER_BODY_SHA256 = "X-Gjallar-Body-Sha256"
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,7 @@ def verify_signature(
     """Verify a detached Ed25519 signature over ``body``.
 
     Exactly one of ``public_key_pem`` or ``public_key_bytes`` must be provided.
-    ``public_key_bytes`` expects the raw 32-byte public key (Gjall's DID
+    ``public_key_bytes`` expects the raw 32-byte public key (Gjallar's DID
     resolution format).
 
     Returns :class:`SignatureVerificationResult` with ``ok=True`` iff the
@@ -138,7 +138,7 @@ def verify_signature(
 def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
     """Pull the first Ed25519VerificationKey2020-style raw key out of a DID doc.
 
-    Gjall publishes its DID at ``/.well-known/did.json`` with a
+    Gjallar publishes its DID at ``/.well-known/did.json`` with a
     ``verificationMethod`` array.  This helper reaches for the first entry
     whose ``type`` contains ``Ed25519`` and pulls the
     ``publicKeyMultibase`` / ``publicKeyBase64`` / ``publicKeyJwk`` form.

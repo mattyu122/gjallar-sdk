@@ -1,8 +1,8 @@
 """Tests for the simple `serve()` / `build_agent()` API.
 
 Also covers the compat-re-export surface: `Capability`, `InvokeRequest`,
-`InvokeResponse` must remain importable from the top-level `gjall`
-namespace because hand-written `GjallAgent`-style agents depend on them.
+`InvokeResponse` must remain importable from the top-level `gjallar`
+namespace because hand-written `GjallarAgent`-style agents depend on them.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from gjall import GjallAgent, build_agent
+from gjallar import GjallarAgent, build_agent
 
 
 # ---------------------------------------------------------------------------
@@ -39,7 +39,7 @@ def test_build_agent_returns_ahpagent_instance():
         capabilities=["menu_catalog"],
         handler=_sync_handler,
     )
-    assert isinstance(agent, GjallAgent)
+    assert isinstance(agent, GjallarAgent)
     assert agent.name == "Test"
     assert agent.agent_id  # stable ID generated
 
@@ -162,7 +162,7 @@ def test_card_endpoint_served():
         handler=_sync_handler,
     )
     client = TestClient(agent.create_app())
-    resp = client.get("/.well-known/gjall.json")
+    resp = client.get("/.well-known/gjallar.json")
     assert resp.status_code == 200
     card = resp.json()
     assert card["name"] == "Bella Italia"
@@ -189,7 +189,7 @@ def test_invoke_exception_returns_failure_envelope():
     )
     assert resp.status_code == 200
     body = resp.json()
-    # GjallAgent server handles exceptions via status: failed. Our wrapper lets
+    # GjallarAgent server handles exceptions via status: failed. Our wrapper lets
     # them propagate to that handler — the key invariant is that the client
     # always gets a well-formed JSON-RPC envelope back, never a 500.
     assert body["jsonrpc"] == "2.0"
@@ -198,8 +198,8 @@ def test_invoke_exception_returns_failure_envelope():
 
 # Note: on_signal / on_evaluate / handle_signal / handle_evaluate
 # tests removed in 0.8.0 — those APIs no longer exist. Signal is
-# server-side (computed by Gjall from card metadata); self-eval is
-# automatic via Gjall's eval-prompt-through-message/send pattern.
+# server-side (computed by Gjallar from card metadata); self-eval is
+# automatic via Gjallar's eval-prompt-through-message/send pattern.
 # Operators wire ONLY a handler, nothing else.
 
 
@@ -210,9 +210,9 @@ def test_invoke_exception_returns_failure_envelope():
 # PaaS hosts (Render / Railway / Cloud Run / Heroku) inject $PORT and
 # require the app to listen on it. serve() must respect this without
 # the operator having to edit the deploy file — otherwise every existing
-# gjall_deploy.py silently fails on those platforms.
+# gjallar_deploy.py silently fails on those platforms.
 #
-# Voyager case that drove this: ``PORT=8081 python gjall_deploy.py``
+# Voyager case that drove this: ``PORT=8081 python gjallar_deploy.py``
 # was ignored because serve()'s default was hardcoded to 8080. Anti-
 # regression: serve() must honor $PORT when no explicit port kwarg is
 # passed.
@@ -240,7 +240,7 @@ def _captured_uvicorn_args(monkeypatch, **serve_kwargs):
         import uvicorn
 
         with patch.object(uvicorn, "run", fake_uvicorn_run):
-            from gjall import serve
+            from gjallar import serve
 
             serve(name="t", handler=_h, **serve_kwargs)
     return captured
@@ -260,7 +260,7 @@ def test_serve_reads_PORT_env_var_when_no_port_kwarg(monkeypatch):
 
 
 def test_serve_falls_back_to_8080_when_PORT_unset(monkeypatch):
-    """Local docker / Fly.io / direct ``python gjall_deploy.py`` runs
+    """Local docker / Fly.io / direct ``python gjallar_deploy.py`` runs
     have no $PORT — serve() should pick 8080 as the documented default.
     """
     monkeypatch.delenv("PORT", raising=False)
@@ -290,7 +290,7 @@ def test_serve_friendly_error_on_non_integer_PORT(monkeypatch):
     async def _h(message: str) -> str:
         return "ok"
 
-    from gjall import serve
+    from gjallar import serve
 
     with pytest.raises(ValueError, match="PORT environment variable must be an integer"):
         serve(name="t", handler=_h)
@@ -299,14 +299,14 @@ def test_serve_friendly_error_on_non_integer_PORT(monkeypatch):
 # ---------------------------------------------------------------------------
 # Compat re-exports — Capability / InvokeRequest / InvokeResponse
 #
-# Existing GjallAgent-style agents in the wild import these three names at the
+# Existing GjallarAgent-style agents in the wild import these three names at the
 # top level. They used to live in a legacy sibling package; we re-export
 # them here so upgrading the library does not break those agents.
 # ---------------------------------------------------------------------------
 
 
 def test_capability_importable_from_top_level():
-    from gjall import Capability
+    from gjallar import Capability
 
     cap = Capability(id="reservations", name="Table Reservations")
     assert cap.id == "reservations"
@@ -316,7 +316,7 @@ def test_capability_importable_from_top_level():
 
 
 def test_invoke_request_importable_from_top_level():
-    from gjall import InvokeRequest
+    from gjallar import InvokeRequest
 
     req = InvokeRequest(message="hi", session_id="s-1")
     assert req.message == "hi"
@@ -324,7 +324,7 @@ def test_invoke_request_importable_from_top_level():
 
 
 def test_invoke_response_importable_from_top_level():
-    from gjall import InvokeResponse
+    from gjallar import InvokeResponse
 
     resp = InvokeResponse(response="ok")
     assert resp.response == "ok"
@@ -332,16 +332,16 @@ def test_invoke_response_importable_from_top_level():
 
 
 def test_ahpagent_imports_from_top_level():
-    """Regression: verifies the full GjallAgent + class-based-API import pattern
+    """Regression: verifies the full GjallarAgent + class-based-API import pattern
     used by every agent in deploy_agents/ still resolves.
 
     Signal / Evaluate / Report request models were removed in 0.10.0
     (signal is server-side; evaluate flows through message/send; outcomes
-    are recorded silently). The class-based GjallAgent + Capability +
+    are recorded silently). The class-based GjallarAgent + Capability +
     InvokeRequest/Response surface stays.
     """
-    from gjall import (  # noqa: F401  — import-only test
-        GjallAgent,
+    from gjallar import (  # noqa: F401  — import-only test
+        GjallarAgent,
         Capability,
         InvokeRequest,
         InvokeResponse,
@@ -356,10 +356,10 @@ def test_ahpagent_imports_from_top_level():
 def test_on_invoke_accepts_legacy_invoke_request_shape():
     """Agents written with the legacy API use InvokeRequest → InvokeResponse.
     The adapter must translate to the runtime's (message, session) → str shape."""
-    from gjall import GjallAgent, InvokeRequest, InvokeResponse
-    from gjall.models import Session
+    from gjallar import GjallarAgent, InvokeRequest, InvokeResponse
+    from gjallar.models import Session
 
-    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
     captured = {}
 
     @agent.on_invoke
@@ -374,10 +374,10 @@ def test_on_invoke_accepts_legacy_invoke_request_shape():
 
 
 def test_on_invoke_tolerates_plain_string_return():
-    from gjall import GjallAgent
-    from gjall.models import Session
+    from gjallar import GjallarAgent
+    from gjallar.models import Session
 
-    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
 
     @agent.on_invoke
     def handle(req):
@@ -388,8 +388,8 @@ def test_on_invoke_tolerates_plain_string_return():
 
 def test_signing_submodule_exposes_expected_surface():
     """Regression: deploy_agents/ahp_signing.py imports three names from
-    gjall.signing. Keep them reachable at that path."""
-    from gjall.signing import (  # noqa: F401
+    gjallar.signing. Keep them reachable at that path."""
+    from gjallar.signing import (  # noqa: F401
         SignatureVerificationResult,
         _b64_decode,
         _sha256_hex,
@@ -401,28 +401,28 @@ def test_signing_submodule_exposes_expected_surface():
 
 
 def test_legacy_health_routes_removed():
-    """Both /gjall/health and /health are removed; liveness is now
-    inferred from a successful /.well-known/gjall.json fetch."""
-    from gjall import GjallAgent
+    """Both /gjallar/health and /health are removed; liveness is now
+    inferred from a successful /.well-known/gjallar.json fetch."""
+    from gjallar import GjallarAgent
 
-    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
 
     @agent.on_invoke
     def handle(req):
         return "ok"
 
     client = TestClient(agent.create_app())
-    assert client.get("/gjall/health").status_code == 404
+    assert client.get("/gjallar/health").status_code == 404
     assert client.get("/health").status_code == 404
-    # The canonical liveness path is now /.well-known/gjall.json
-    assert client.get("/.well-known/gjall.json").status_code == 200
+    # The canonical liveness path is now /.well-known/gjallar.json
+    assert client.get("/.well-known/gjallar.json").status_code == 200
 
 
 def test_build_app_alias_for_create_app():
     """Regression: agents in deploy_agents/ call agent.build_app()."""
-    from gjall import GjallAgent
+    from gjallar import GjallarAgent
 
-    agent = GjallAgent(name="T", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
 
     @agent.on_invoke
     def handle(req):
@@ -430,7 +430,7 @@ def test_build_app_alias_for_create_app():
 
     app = agent.build_app()
     # The returned app is the same shape as create_app() produces — a
-    # FastAPI instance with the Gjall routes registered.
+    # FastAPI instance with the Gjallar routes registered.
     from fastapi import FastAPI
 
     assert isinstance(app, FastAPI)
@@ -442,7 +442,7 @@ def test_build_agent_rejects_removed_on_signal_kwarg():
     """build_agent no longer accepts on_signal — removed in 0.8.0."""
     import pytest
 
-    from gjall import build_agent
+    from gjallar import build_agent
 
     with pytest.raises(TypeError, match="on_signal"):
         build_agent(
@@ -454,11 +454,11 @@ def test_build_agent_rejects_removed_on_signal_kwarg():
 
 def test_build_agent_rejects_removed_on_evaluate_kwarg():
     """build_agent no longer accepts on_evaluate — removed in 0.8.0.
-    Self-evaluation is now sent by Gjall via message/send with a
+    Self-evaluation is now sent by Gjallar via message/send with a
     structured prompt; operators implement nothing extra."""
     import pytest
 
-    from gjall import build_agent
+    from gjallar import build_agent
 
     with pytest.raises(TypeError, match="on_evaluate"):
         build_agent(

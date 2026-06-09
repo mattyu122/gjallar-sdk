@@ -1,4 +1,4 @@
-"""``gjall init`` subcommand + its narrow helpers.
+"""``gjallar init`` subcommand + its narrow helpers.
 
 Extracted from ``cli.py`` so the file stays under the project's
 800-line cohesion budget. ``init`` is the most self-contained subcommand
@@ -21,8 +21,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from gjall import __version__
-from gjall._init_templates import (
+from gjallar import __version__
+from gjallar._init_templates import (
     DOCKERFILE,
     ENV_EXAMPLE,
     MAIN_PY_TEMPLATES,
@@ -31,15 +31,15 @@ from gjall._init_templates import (
     TODO_INDUSTRY,
     readme,
 )
-from gjall.adapters import SUPPORTED_FRAMEWORKS
+from gjallar.adapters import SUPPORTED_FRAMEWORKS
 
 
 def _looks_empty(path: Path) -> bool:
     """True if ``path`` has no "real" contents.
 
     Hidden dotfiles (.git, .gitignore, .venv, .env, .DS_Store) don't count.
-    Used by ``gjall init`` so ``mkdir foo && cd foo && git init &&
-    gjall init`` drops the scaffold into ``./foo`` instead of a nested
+    Used by ``gjallar init`` so ``mkdir foo && cd foo && git init &&
+    gjallar init`` drops the scaffold into ``./foo`` instead of a nested
     ``./foo/foo-agent/`` subfolder.
     """
     if not path.exists():
@@ -51,7 +51,7 @@ def _detect_existing_project(path: Path) -> str | None:
     """Return a short human-readable reason if ``path`` already looks like
     a Python project, else ``None``.
 
-    Used by ``gjall init`` to redirect the user to ``gjall wrap``
+    Used by ``gjallar init`` to redirect the user to ``gjallar wrap``
     when they'd accidentally create a nested scaffold inside an existing
     codebase. The detection is intentionally conservative — we only flag
     obvious signals, not anything that could be a stray file.
@@ -93,18 +93,18 @@ def cmd_init(args: argparse.Namespace) -> int:
     """Generate a fresh agent scaffold.
 
     Refuses to run inside an existing Python project (where the user almost
-    certainly wants ``gjall wrap`` instead). Override with ``--force-new``
+    certainly wants ``gjallar wrap`` instead). Override with ``--force-new``
     to proceed anyway — the scaffold will land in a subdirectory named
     after the agent's slug.
     """
     # Lazy imports break the circular dependency with cli.py — cli imports
     # cmd_init at module load, this function uses cli's helpers at call
     # time when both modules are fully initialized.
-    from gjall.cli import _prompt, _slug
+    from gjallar.cli import _prompt, _slug
 
     # Redirect to `wrap` if the user is in a directory that already looks
     # like a Python project. This prevents the common surprise where
-    # `gjall init` creates a nested subdirectory inside an existing
+    # `gjallar init` creates a nested subdirectory inside an existing
     # codebase when what the user actually wanted was to integrate.
     if not getattr(args, "force_new", False):
         detected = _detect_existing_project(Path("."))
@@ -112,12 +112,12 @@ def cmd_init(args: argparse.Namespace) -> int:
             print()
             print(f"  detected existing Python project ({detected})")
             print()
-            print("  `gjall init` scaffolds a NEW project. For existing code,")
-            print("  run `gjall wrap` instead — it generates a single adapter")
-            print("  file (gjall_deploy.py) that imports your agent and wires")
-            print("  the Gjall endpoints. Your existing files stay untouched.")
+            print("  `gjallar init` scaffolds a NEW project. For existing code,")
+            print("  run `gjallar wrap` instead — it generates a single adapter")
+            print("  file (gjallar_deploy.py) that imports your agent and wires")
+            print("  the Gjallar endpoints. Your existing files stay untouched.")
             print()
-            print("    gjall wrap --framework <your-framework>")
+            print("    gjallar wrap --framework <your-framework>")
             print()
             print("  Supported frameworks: " + ", ".join(SUPPORTED_FRAMEWORKS))
             print()
@@ -126,7 +126,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             print()
             return 1
 
-    print("\n  gjall init — scaffold a new agent\n")
+    print("\n  gjallar init — scaffold a new agent\n")
     name = args.name or _prompt("Name", "My Agent")
     provider = (args.provider or _prompt("LLM (claude/openai/custom)", "claude")).lower()
 
@@ -139,7 +139,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     # an empty directory — there's no code yet to ground real values, so
     # asking the user to invent them at scaffold time produces rushed
     # guesswork. Better: ship the TODOs and let the operator fill them in
-    # by hand later, OR run ``gjall wrap`` once the handler logic is
+    # by hand later, OR run ``gjallar wrap`` once the handler logic is
     # written (the analyzer can read real code).
     #
     # When the operator DOES pass a flag (scripted / CI use), honor it.
@@ -155,7 +155,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     # 1. If --dir was passed, honour it.
     # 2. Otherwise, if the current directory looks empty (only hidden files
     #    like .git / .gitignore present), scaffold into cwd directly. This
-    #    is the "mkdir foo && cd foo && gjall init" path — users expect
+    #    is the "mkdir foo && cd foo && gjallar init" path — users expect
     #    files in ./ not in ./foo-agent/.
     # 3. Otherwise, fall back to a subdirectory named after the agent's slug.
     slug = _slug(name)
@@ -184,7 +184,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     )
 
     (target / "main.py").write_text(main_py)
-    (target / "requirements.txt").write_text(f"gjall>={__version__}\n")
+    (target / "requirements.txt").write_text(f"gjallar>={__version__}\n")
     # Ship a Dockerfile (universal HTTPS-host artifact — works on Render,
     # Railway, Fly, Cloud Run, App Runner, Heroku, k8s, your own VPS).
     # Don't ship provider-specific configs (fly.toml, render.yaml,

@@ -1,15 +1,15 @@
-# Migrating from gjall 0.3.x to 0.4.0
+# Migrating from gjallar 0.3.x to 0.4.0
 
 ## TL;DR
 
-1. `pip install -U gjall`
+1. `pip install -U gjallar`
 2. Restart your agent.
 3. If you were using `@agent.signal` or `@agent.report` (or the
    `on_signal=` kwarg of `serve()`), you'll see a `DeprecationWarning`
    in your logs. The handler is no longer invoked — you can remove it
    now or wait until v0.5.0 forces removal.
 
-That's it. Gjall never called these endpoints anyway, so existing
+That's it. Gjallar never called these endpoints anyway, so existing
 agents continue to work without changes — they just shipped dead routes
 under v0.3.x. v0.4.0 cleans that up.
 
@@ -17,10 +17,10 @@ under v0.3.x. v0.4.0 cleans that up.
 
 | 0.3.x | 0.4.0 |
 |---|---|
-| `POST /gjall/signal` | Computed centrally by Gjall from your card's `capabilities`. No agent endpoint. |
-| `POST /gjall/evaluate` | `POST /a2a` with method `agenthub/self_evaluate`. |
-| `GET /gjall/health` | `GET /.well-known/gjall.json` (the canonical liveness signal). |
-| `POST /gjall/report` | Recorded silently by Gjall. No agent endpoint. |
+| `POST /gjallar/signal` | Computed centrally by Gjallar from your card's `capabilities`. No agent endpoint. |
+| `POST /gjallar/evaluate` | `POST /a2a` with method `agenthub/self_evaluate`. |
+| `GET /gjallar/health` | `GET /.well-known/gjallar.json` (the canonical liveness signal). |
+| `POST /gjallar/report` | Recorded silently by Gjallar. No agent endpoint. |
 | `POST /a2a` (method `message/send`) | Unchanged. |
 
 ## What changed in your code
@@ -44,12 +44,12 @@ def my_report(outcome):
     log_to_my_db(outcome)
 ```
 
-Delete it. Outcome reports are recorded by Gjall; agents do not
+Delete it. Outcome reports are recorded by Gjallar; agents do not
 receive a callback.
 
-If you were polling `/gjall/health` for your own monitoring, switch
-to `/.well-known/gjall.json` — it returns 200 + your card JSON when
-your agent is alive, which is what Gjall uses internally.
+If you were polling `/gjallar/health` for your own monitoring, switch
+to `/.well-known/gjallar.json` — it returns 200 + your card JSON when
+your agent is alive, which is what Gjallar uses internally.
 
 ## What didn't change
 
@@ -57,7 +57,7 @@ your agent is alive, which is what Gjall uses internally.
 - `@agent.evaluate` / `serve(on_evaluate=...)` — same handler signature;
   now bound to JSON-RPC method `agenthub/self_evaluate` instead of
   a separate REST endpoint.
-- Your agent card's URL: still `/.well-known/gjall.json`.
+- Your agent card's URL: still `/.well-known/gjallar.json`.
 - Registration: still `POST /api/v1/registry/apply`.
 
 ## A note on async handlers

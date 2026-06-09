@@ -1,7 +1,7 @@
 # Broadcast Discovery Pattern
 
 > [!abstract] Summary
-> Gjall picks an agent in three phases: **semantic narrowing** (pgvector, ~50ms), **central signal** (capability-keyword match computed in Gjall, <1ms, no HTTP), and **behavioral evaluation** (agents self-evaluate via JSON-RPC, 20s budget). A composite score with anti-bragging defenses picks the winner. Final score is multiplied by a trust-tier weight.
+> Gjallar picks an agent in three phases: **semantic narrowing** (pgvector, ~50ms), **central signal** (capability-keyword match computed in Gjallar, <1ms, no HTTP), and **behavioral evaluation** (agents self-evaluate via JSON-RPC, 20s budget). A composite score with anti-bragging defenses picks the winner. Final score is multiplied by a trust-tier weight.
 
 ---
 
@@ -18,7 +18,7 @@ Phase 1: Semantic Narrowing            ~50ms
    ▼
 Phase 2: Central Signal                 <1ms, no HTTP
    Capability/industry keyword match    ──► volunteers only
-   computed by Gjall from each
+   computed by Gjallar from each
    candidate's card
    │
    ▼
@@ -34,7 +34,7 @@ Anti-bragging + Composite Score
    ─ Tier weight (open/verified/audited) ──► WINNER
 ```
 
-Source: `gjall-api/app/services/pipeline/broadcast.py`, `gjall-api/app/services/agents/invoker.py`.
+Source: `gjallar-api/app/services/pipeline/broadcast.py`, `gjallar-api/app/services/agents/invoker.py`.
 
 ---
 
@@ -69,7 +69,7 @@ Setting the threshold low keeps real candidates in the pool; later phases handle
 
 ## Phase 2 — Central Signal
 
-Signal is **server-side, not an HTTP probe**. Gjall computes each candidate's volunteer decision from its own card:
+Signal is **server-side, not an HTTP probe**. Gjallar computes each candidate's volunteer decision from its own card:
 
 ```python
 # Pseudocode of AgentA2AAdapter.signal()
@@ -96,7 +96,7 @@ Properties:
 Non-volunteers are dropped before Phase 3.
 
 > [!important] Why central?
-> Signal was historically an HTTP probe to each agent. The cost (network fan-out, agent-side latency variance, no real diversity in output) wasn't worth it. The signal phase is a **network optimization**, not a per-agent concern, so it lives in Gjall.
+> Signal was historically an HTTP probe to each agent. The cost (network fan-out, agent-side latency variance, no real diversity in output) wasn't worth it. The signal phase is a **network optimization**, not a per-agent concern, so it lives in Gjallar.
 
 ---
 
@@ -129,7 +129,7 @@ Content-Type: application/json
 | Per-agent HTTP timeout | 15s | `settings.ahp_evaluate_call_timeout` |
 | Fan-out | asyncio gather (concurrent) | `BroadcastService` |
 
-Agents return `EvaluateResponse(confidence, reasoning, capabilities_matched, estimated_steps, can_handle)`. If an agent doesn't implement the method, it returns JSON-RPC `-32601` and Gjall plugs in a default capability-match response — the agent stays in the running without bragging.
+Agents return `EvaluateResponse(confidence, reasoning, capabilities_matched, estimated_steps, can_handle)`. If an agent doesn't implement the method, it returns JSON-RPC `-32601` and Gjallar plugs in a default capability-match response — the agent stays in the running without bragging.
 
 ### When Phase 3 is skipped
 

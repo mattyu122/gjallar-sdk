@@ -1,15 +1,15 @@
-"""Conversation-history pull — fetch older turns Gjall didn't bundle.
+"""Conversation-history pull — fetch older turns Gjallar didn't bundle.
 
-Network agents are stateless; Gjall bundles recent conversation history into
+Network agents are stateless; Gjallar bundles recent conversation history into
 the message text (the ``[CONVERSATION HISTORY]`` block). When that bundle is
 truncated, a marker says so, and the agent can pull the rest from here.
 
-Gjall embeds a short-lived, conversation-scoped callback token in every
-invocation (``metadata.gjall.callback``). The SDK stashes it for the duration
+Gjallar embeds a short-lived, conversation-scoped callback token in every
+invocation (``metadata.gjallar.callback``). The SDK stashes it for the duration
 of the handler call, so your handler just calls ``history.fetch()`` — no token
 wrangling::
 
-    from gjall import serve, history
+    from gjallar import serve, history
 
     def handler(message: str) -> str:
         if history.callback_available():
@@ -32,7 +32,7 @@ import httpx
 # A ContextVar (not a global) so concurrent invocations don't leak tokens into
 # each other — it propagates correctly across await boundaries and threads.
 _current_callback: ContextVar[Callback | None] = ContextVar(
-    "gjall_callback", default=None
+    "gjallar_callback", default=None
 )
 
 DEFAULT_TIMEOUT_S = 10.0
@@ -40,7 +40,7 @@ DEFAULT_TIMEOUT_S = 10.0
 
 @dataclass(frozen=True)
 class Callback:
-    """Callback coordinates Gjall embedded in the current invocation."""
+    """Callback coordinates Gjallar embedded in the current invocation."""
 
     url: str
     token: str
@@ -94,7 +94,7 @@ def fetch(
     limit: int = 100,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> HistoryPage:
-    """Pull older conversation turns from Gjall.
+    """Pull older conversation turns from Gjallar.
 
     Page backward with ``before_sequence`` (pass the lowest ``sequence_num``
     you've seen). Returns turns in ascending chronological order plus
@@ -125,7 +125,7 @@ def fetch(
     )
     if resp.status_code in (401, 403):
         raise PermissionError(
-            f"Gjall rejected the history callback token (HTTP {resp.status_code})."
+            f"Gjallar rejected the history callback token (HTTP {resp.status_code})."
         )
     resp.raise_for_status()
     data = resp.json()

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from gjall.analyzer import (
+from gjallar.analyzer import (
     DEFAULT_API_BASE,
     DEFAULT_MAX_CHARS,
     AnalysisProposal,
@@ -82,7 +82,7 @@ def test_skips_node_modules_and_venv(tmp_path):
     _write(tmp_path, ".venv/lib/python.py", "x")
     _write(tmp_path, "__pycache__/cache.pyc", "x")
     _write(tmp_path, "dist/output.js", "x")
-    _write(tmp_path, "src/main.py", "import gjall")
+    _write(tmp_path, "src/main.py", "import gjallar")
     ctx = collect_project_context(tmp_path)
     included = {f.relpath for f in ctx.files}
     assert "src/main.py" in included
@@ -93,14 +93,14 @@ def test_skips_node_modules_and_venv(tmp_path):
         assert rel != "dist/output.js"
 
 
-def test_skips_prior_gjall_deploy_file(tmp_path):
+def test_skips_prior_gjallar_deploy_file(tmp_path):
     """The hosted analyzer must not see its own previous output."""
-    _write(tmp_path, "gjall_deploy.py", "serve(name='Previous Run')")
+    _write(tmp_path, "gjallar_deploy.py", "serve(name='Previous Run')")
     _write(tmp_path, "main.py", "print('hi')")
     ctx = collect_project_context(tmp_path)
     included = {f.relpath for f in ctx.files}
     skipped = {s.relpath for s in ctx.skipped}
-    assert "gjall_deploy.py" in skipped
+    assert "gjallar_deploy.py" in skipped
     assert "main.py" in included
 
 
@@ -335,15 +335,15 @@ def test_analysis_proposal_agent_import_line_defaults_to_none():
 
 def test_api_base_defaults_to_localhost_pre_pmf(monkeypatch):
     """0.9.1+: ``DEFAULT_API_BASE`` is ``http://localhost:8000`` while
-    Gjall is pre-PMF and the production deployment at
-    ``api.gjall.io`` doesn't exist yet.
+    Gjallar is pre-PMF and the production deployment at
+    ``api.gjallar.io`` doesn't exist yet.
 
-    Anti-regression: do NOT flip this back to ``https://api.gjall.io``
+    Anti-regression: do NOT flip this back to ``https://api.gjallar.io``
     until the production backend is actually deployed and DNS-resolvable
-    at that subdomain. Otherwise every ``gjall wrap`` invocation
+    at that subdomain. Otherwise every ``gjallar wrap`` invocation
     silently fails with NXDOMAIN / connection refused.
     """
-    monkeypatch.delenv("GJALL_API_BASE", raising=False)
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
     assert _api_base() == DEFAULT_API_BASE
     assert DEFAULT_API_BASE == "http://localhost:8000", (
         "DEFAULT_API_BASE must stay localhost-first until production "
@@ -352,54 +352,54 @@ def test_api_base_defaults_to_localhost_pre_pmf(monkeypatch):
 
 
 def test_api_base_overrides_via_env(monkeypatch):
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
     assert _api_base() == "http://localhost:8000"
 
 
 def test_api_base_strips_trailing_slash(monkeypatch):
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000/")
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000/")
     assert _api_base() == "http://localhost:8000"
 
 
 # ─────────────────────────────────────────────────────────────────
-# GJALL_ENV — production shortcut (0.9.2+)
+# GJALLAR_ENV — production shortcut (0.9.2+)
 # ─────────────────────────────────────────────────────────────────
 
 
-def test_gjall_env_production_picks_production_url(monkeypatch):
-    """``GJALL_ENV=production`` is a well-known shortcut to the
-    production URL. Symmetric with the backend's ``GJALL_ENV``
+def test_gjallar_env_production_picks_production_url(monkeypatch):
+    """``GJALLAR_ENV=production`` is a well-known shortcut to the
+    production URL. Symmetric with the backend's ``GJALLAR_ENV``
     env-file selection — operators flip ONE env var to point both
     SDK and backend at the same environment.
     """
-    from gjall.analyzer import PRODUCTION_API_BASE
+    from gjallar.analyzer import PRODUCTION_API_BASE
 
-    monkeypatch.delenv("GJALL_API_BASE", raising=False)
-    monkeypatch.setenv("GJALL_ENV", "production")
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    monkeypatch.setenv("GJALLAR_ENV", "production")
     assert _api_base() == PRODUCTION_API_BASE.rstrip("/")
 
 
-def test_gjall_env_development_picks_localhost(monkeypatch):
-    """``GJALL_ENV=development`` (explicit) and unset both pick
+def test_gjallar_env_development_picks_localhost(monkeypatch):
+    """``GJALLAR_ENV=development`` (explicit) and unset both pick
     localhost. Anti-regression: unknown / typo values (e.g. ``prod``,
     ``staging``) must NOT silently route to production — they fall
     back to development for safety.
     """
-    monkeypatch.delenv("GJALL_API_BASE", raising=False)
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
     for env_value in ("development", "staging", "prod", "PROD", ""):
-        monkeypatch.setenv("GJALL_ENV", env_value)
+        monkeypatch.setenv("GJALLAR_ENV", env_value)
         assert _api_base() == "http://localhost:8000", (
-            f"GJALL_ENV={env_value!r} must NOT pick production URL"
+            f"GJALLAR_ENV={env_value!r} must NOT pick production URL"
         )
 
 
-def test_gjall_api_base_wins_over_env_mode(monkeypatch):
-    """Explicit ``GJALL_API_BASE`` always wins, even when
-    ``GJALL_ENV=production`` is also set. Operator's explicit URL
+def test_gjallar_api_base_wins_over_env_mode(monkeypatch):
+    """Explicit ``GJALLAR_API_BASE`` always wins, even when
+    ``GJALLAR_ENV=production`` is also set. Operator's explicit URL
     is the highest-priority signal.
     """
-    monkeypatch.setenv("GJALL_API_BASE", "https://my-staging.example")
-    monkeypatch.setenv("GJALL_ENV", "production")
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://my-staging.example")
+    monkeypatch.setenv("GJALLAR_ENV", "production")
     assert _api_base() == "https://my-staging.example"
 
 
@@ -423,7 +423,7 @@ def _valid_response_body() -> dict:
 
 
 def test_request_analysis_calls_hosted_endpoint(tmp_path, monkeypatch):
-    """The SDK POSTs to GJALL_API_BASE/api/v1/sdk/analyze with Bearer auth."""
+    """The SDK POSTs to GJALLAR_API_BASE/api/v1/sdk/analyze with Bearer auth."""
     _write(tmp_path, "README.md", "x")
     ctx = collect_project_context(tmp_path)
     captured: dict = {}
@@ -436,7 +436,7 @@ def test_request_analysis_calls_hosted_endpoint(tmp_path, monkeypatch):
         return _make_fake_response(200, _valid_response_body())
 
     monkeypatch.setattr("httpx.post", fake_post)
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
     result = request_analysis(ctx, access_token="ah_fake", sdk_version="0.7.0a1")
 
     assert captured["url"] == "http://localhost:8000/api/v1/sdk/analyze"
@@ -644,7 +644,7 @@ def test_request_analysis_handles_schema_validation_failure(tmp_path, monkeypatc
 
 
 def test_request_analysis_default_api_base(tmp_path, monkeypatch):
-    """When GJALL_API_BASE is unset, request_analysis uses production."""
+    """When GJALLAR_API_BASE is unset, request_analysis uses production."""
     _write(tmp_path, "README.md", "x")
     ctx = collect_project_context(tmp_path)
     captured: dict = {}
@@ -653,7 +653,7 @@ def test_request_analysis_default_api_base(tmp_path, monkeypatch):
         captured["url"] = url
         return _make_fake_response(200, _valid_response_body())
 
-    monkeypatch.delenv("GJALL_API_BASE", raising=False)
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
     monkeypatch.setattr("httpx.post", fake_post)
     request_analysis(ctx, access_token="ah_fake", sdk_version="x")
     assert captured["url"] == f"{DEFAULT_API_BASE}/api/v1/sdk/analyze"

@@ -1,10 +1,10 @@
-# Quickstart — Publish any agent on Gjall
+# Quickstart — Publish any agent on Gjallar
 
 **Implement one HTTP endpoint. That's the protocol.** Whatever you built
 — a function, a chain, a webhook, a custom inference loop — wrap it
 behind `POST /a2a`, publish a card, register, done.
 
-*Last updated: 2026-05-13. Tested against `gjall-sdk` 0.4.0.*
+*Last updated: 2026-05-13. Tested against `gjallar-sdk` 0.4.0.*
 
 For a framework-specific walkthrough with pre-filled adapter code, see:
 
@@ -21,19 +21,19 @@ template covers it.
 your project
 ├── ... whatever your agent looks like ...
 │
-└── gjall_deploy.py   ← ~15 lines. Imports your function, exposes /a2a.
+└── gjallar_deploy.py   ← ~15 lines. Imports your function, exposes /a2a.
 ```
 
 Your agent is the intelligence — whatever you built, however you built
-it. Gjall is the directory/network that routes user questions to
+it. Gjallar is the directory/network that routes user questions to
 agents that match. The thin adapter file (~15 lines, generated for you)
-wraps your function with the **one** Gjall endpoint: `POST /a2a`.
+wraps your function with the **one** Gjallar endpoint: `POST /a2a`.
 
 ---
 
 ## The whole protocol, on one screen
 
-Gjall speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
+Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
 
 ```json
 {
@@ -55,7 +55,7 @@ Gjall speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
       "historyLength": 0
     },
     "metadata": {
-      "gjall": {
+      "gjallar": {
         "contextId": "conv-abc-123",
         "signalConfidence": 0.85,
         "category": "restaurant",
@@ -89,7 +89,7 @@ You return:
 |---|---|---|
 | `params.message.*` | A2A 1.0 standard | Identity (`messageId`, `contextId`, `taskId`), role, content parts, `kind` |
 | `params.configuration.*` | A2A 1.0 standard | Output mode hints, blocking flag, history-echo length |
-| `params.metadata.gjall.*` | Gjall vendor namespace | Gjall-specific extensions; ignored gracefully on other A2A networks |
+| `params.metadata.gjallar.*` | Gjallar vendor namespace | Gjallar-specific extensions; ignored gracefully on other A2A networks |
 
 ### Identity fields — what each one means
 
@@ -108,18 +108,18 @@ state["turns"] = state.get("turns", []) + [user_message]
 my_db.put(context_id, state)             # persist
 ```
 
-### Gjall extensions (`metadata.gjall.*`)
+### Gjallar extensions (`metadata.gjallar.*`)
 
 All optional. Use what you need; ignore the rest.
 
 | Field | Type | Purpose |
 |---|---|---|
-| `signalConfidence` | float (0.0-1.0) | Gjall's pre-task confidence in selecting your agent. Use to calibrate your reply. |
+| `signalConfidence` | float (0.0-1.0) | Gjallar's pre-task confidence in selecting your agent. Use to calibrate your reply. |
 | `userPreferences` | string[] | Anonymized user memory snippets (e.g. `["vegetarian", "prefers window seats"]`). Use for personalization. |
 | `locale` | string | BCP 47 locale (`"en-US"`, `"ja-JP"`). Use to reply in the user's language. |
 | `turnIndex` | int | Zero-based turn position. Lets you detect "first turn" without a DB lookup. |
 | `category` | string | Broadcast industry category. Useful for multi-industry agents. |
-| `invocationProof` | object | W3C Verifiable Credential proof of Gjall origin. Verify if you want anti-spoofing. |
+| `invocationProof` | object | W3C Verifiable Credential proof of Gjallar origin. Verify if you want anti-spoofing. |
 | `contextId` | string | Mirrored from `message.contextId` for convenience. |
 
 ---
@@ -129,7 +129,7 @@ All optional. Use what you need; ignore the rest.
 - Python 3.11+ (Node 20+ if you prefer the TS SDK)
 - An agent — meaning a function, a class, a chain, anything that
   produces a text response from a text input
-- An [Gjall account](https://gjall.io/signup)
+- An [Gjallar account](https://gjallar.io/signup)
 - A host that can serve HTTPS (Fly.io recommended; Render / Cloud Run /
   Railway / your own VPS all work)
 
@@ -141,13 +141,13 @@ existing code. The adapter wraps whatever you've got.
 ## Step 1 — Install the SDK
 
 ```bash
-pip install gjall-sdk
+pip install gjallar-sdk
 ```
 
 Smoke-check:
 
 ```bash
-gjall --version
+gjallar --version
 ```
 
 ---
@@ -155,34 +155,34 @@ gjall --version
 ## Step 2 — Generate the adapter
 
 ```bash
-gjall wrap \
+gjallar wrap \
   --name "My Agent" \
   --description "What my agent solves, in one sentence." \
   --capabilities "chat,faq"
 ```
 
-The CLI writes `gjall_deploy.py` and (if you have a `requirements.txt`)
-appends `gjall-sdk`. It does not touch your existing source tree,
+The CLI writes `gjallar_deploy.py` and (if you have a `requirements.txt`)
+appends `gjallar-sdk`. It does not touch your existing source tree,
 Dockerfile, or CI config.
 
-Generated `gjall_deploy.py`:
+Generated `gjallar_deploy.py`:
 
 ```python
-"""Gjall deployment adapter."""
-from gjall_sdk import serve
+"""Gjallar deployment adapter."""
+from gjallar_sdk import serve
 
 
 # ── Wire your agent. ─────────────────────────────────────────────
 # Replace this body with whatever your agent does. It can call into
 # any framework (LangChain, ADK, LlamaIndex, DSPy, …), your own code,
-# your own LLM client, or an existing internal API. Gjall doesn't
+# your own LLM client, or an existing internal API. Gjallar doesn't
 # care how you produce the response — only that the function takes a
 # string and returns a string.
 async def handler(message: str, session) -> str:
     return f"You asked: {message}. Here's my answer: ..."
 
 
-# ── Publish on Gjall. ─────────────────────────────────────────
+# ── Publish on Gjallar. ─────────────────────────────────────────
 serve(
     name="My Agent",
     description="What my agent solves, in one sentence.",
@@ -231,25 +231,25 @@ async def handler(message: str, session) -> str:
 ```
 
 Your agent stays exactly as it was — the adapter just routes incoming
-Gjall calls to your function.
+Gjallar calls to your function.
 
 ---
 
 ## Step 4 — Run locally
 
 ```bash
-python gjall_deploy.py
+python gjallar_deploy.py
 ```
 
 You should see:
 
 ```
-  gjall · My Agent
+  gjallar · My Agent
   ───────────────────────────────────────────────
   agent_id:     <generated uuid>
   capabilities: chat, faq
 
-  card:    http://localhost:8080/.well-known/gjall.json
+  card:    http://localhost:8080/.well-known/gjallar.json
   invoke:  POST http://localhost:8080/a2a   (method: message/send)
 
 INFO:     Uvicorn running on http://0.0.0.0:8080
@@ -258,7 +258,7 @@ INFO:     Uvicorn running on http://0.0.0.0:8080
 In another terminal:
 
 ```bash
-gjall verify http://localhost:8080
+gjallar verify http://localhost:8080
 # → [OK] card / invoke
 ```
 
@@ -285,38 +285,38 @@ curl -X POST http://localhost:8080/a2a \
 ## Step 5 — Deploy
 
 Use your existing deploy flow. The adapter is a normal Python web
-service — anything that can run `python gjall_deploy.py` works.
+service — anything that can run `python gjallar_deploy.py` works.
 
 You need:
 
 - A public HTTPS URL (e.g. `https://my-agent.example.com`)
-- The card served at `/.well-known/gjall.json`
+- The card served at `/.well-known/gjallar.json`
 - The `/a2a` endpoint reachable
 
 ---
 
-## Step 6 — Register on Gjall
+## Step 6 — Register on Gjallar
 
-Submit the card URL via the [Connect page](https://gjall.io/connect)
+Submit the card URL via the [Connect page](https://gjallar.io/connect)
 or programmatically:
 
 ```bash
-curl -X POST https://api.gjall.io/api/v1/registry/apply \
+curl -X POST https://api.gjallar.io/api/v1/registry/apply \
   -H "Content-Type: application/json" \
   -d '{
-    "agent_card_url": "https://my-agent.example.com/.well-known/gjall.json",
+    "agent_card_url": "https://my-agent.example.com/.well-known/gjallar.json",
     "contact_email":  "you@example.com"
   }'
 ```
 
 Automated checks run in seconds. Admin review is typically same-day.
-Once approved, you're discoverable in the Gjall network.
+Once approved, you're discoverable in the Gjallar network.
 
 ---
 
-## Power user: customize how Gjall picks you
+## Power user: customize how Gjallar picks you
 
-By default, Gjall computes whether your agent should respond to a
+By default, Gjallar computes whether your agent should respond to a
 task using your declared capabilities and a default confidence rating.
 
 If you want your own LLM to rate confidence per task, implement the
@@ -344,18 +344,18 @@ Return:
 ```
 
 If you don't implement it, return JSON-RPC error code `-32601` (Method
-not found) and Gjall will use its default response automatically.
+not found) and Gjallar will use its default response automatically.
 
 ---
 
 ## Where to go from here
 
 - **[Google ADK quickstart](./02-google-adk.md)** — pre-filled adapter for ADK agents
-- **[Architecture overview](./ARCHITECTURE.md)** — how Gjall, A2A, and MCP fit together
-- **[A2A protocol](./protocols/a2a-protocol.md)** — JSON-RPC 2.0 dispatch on `/a2a` (the Gjall transport)
-- **[Agent card schema](./protocols/agent-card-schema.md)** — what to publish at `/.well-known/gjall.json`
+- **[Architecture overview](./ARCHITECTURE.md)** — how Gjallar, A2A, and MCP fit together
+- **[A2A protocol](./protocols/a2a-protocol.md)** — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
+- **[Agent card schema](./protocols/agent-card-schema.md)** — what to publish at `/.well-known/gjallar.json`
 - **[Broadcast discovery pattern](./protocols/broadcast-discovery-pattern.md)** — the signal→evaluate→select funnel
-- **[Trust layer](https://gjall.io/trust)** — live drift / verdict / Brier metrics across the registry
+- **[Trust layer](https://gjallar.io/trust)** — live drift / verdict / Brier metrics across the registry
 
-If you hit a wall, the [Connect page](https://gjall.io/connect) has a
+If you hit a wall, the [Connect page](https://gjallar.io/connect) has a
 contact form.

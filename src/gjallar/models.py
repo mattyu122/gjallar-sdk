@@ -6,7 +6,7 @@ What stays here is the small set of types operators actually touch:
 
   * ``Session`` — passed to a session-aware invoke handler.
   * ``Capability`` / ``InvokeRequest`` / ``InvokeResponse`` — the class-based
-    ``GjallAgent`` + ``@agent.on_invoke`` shape. The ``serve()`` entry point
+    ``GjallarAgent`` + ``@agent.on_invoke`` shape. The ``serve()`` entry point
     accepts plain strings instead, so most new code never touches these.
 
 See CHANGELOG 0.10.0 for the protocol envelope and health types removed
@@ -30,9 +30,9 @@ class Session:
     """Invocation session context passed to the @agent.invoke handler.
 
     Only ``id`` and ``task_id`` are populated by the SDK dispatcher.
-    Conversation history is bundled INTO the message text by Gjall
+    Conversation history is bundled INTO the message text by Gjallar
     (see the ``[CONVERSATION HISTORY]`` block injected in
-    ``gjall-api/app/services/pipeline/orchestrator_direct.py``), so
+    ``gjallar-api/app/services/pipeline/orchestrator_direct.py``), so
     operator handlers don't need to manage per-conversation state.
 
     ``id`` is the A2A ``contextId`` — stable across all turns of a
@@ -45,11 +45,11 @@ class Session:
 
 
 # =============================================================================
-# Class-based GjallAgent surface
+# Class-based GjallarAgent surface
 # =============================================================================
 #
 # ``Capability``, ``InvokeRequest``, and ``InvokeResponse`` exist for the
-# class-based ``GjallAgent`` + ``@agent.on_invoke`` pattern. ``serve()`` accepts
+# class-based ``GjallarAgent`` + ``@agent.on_invoke`` pattern. ``serve()`` accepts
 # plain strings and string-returning callables and is the recommended path
 # for new code, but both styles are supported.
 
@@ -57,7 +57,7 @@ class Session:
 class Capability(BaseModel):
     """A single capability an agent advertises on the network.
 
-    Used when constructing the ``capabilities=`` list on ``GjallAgent``. With
+    Used when constructing the ``capabilities=`` list on ``GjallarAgent``. With
     ``serve()`` you can alternatively pass plain strings, which are expanded
     into ``Capability(id=..., name=...)`` automatically.
     """
@@ -86,7 +86,7 @@ class InvokeResponse(BaseModel):
 
     Convenience wrapper. Returning a bare ``str`` from your handler is also
     supported — the library wraps either shape into the A2A envelope before
-    replying to Gjall.
+    replying to Gjallar.
     """
 
     response: str

@@ -3,7 +3,7 @@
 When the hosted analyzer can't identify a concrete import line for the
 user's existing agent (multi-agent project, ambiguous module layout,
 private import path the LLM couldn't see), we drop one of these blocks
-into the rendered ``gjall_deploy.py`` so the user has a clear
+into the rendered ``gjallar_deploy.py`` so the user has a clear
 "replace this" anchor with a working example.
 
 Extracted from ``cli.py`` so the wrap-rendering machinery's text fixtures
@@ -11,7 +11,7 @@ live next to the framework registry rather than inside the CLI flow.
 
 Keys match ``SUPPORTED_FRAMEWORKS`` in ``adapters.py``. Public functions
 are re-exported from ``cli`` so existing tests (which import via
-``gjall.cli._render_agent_import_block``) keep working.
+``gjallar.cli._render_agent_import_block``) keep working.
 """
 from __future__ import annotations
 
@@ -29,10 +29,10 @@ from __future__ import annotations
 # monorepos / shared workspaces (e.g., ``deploy_agents/`` with many
 # agent dirs side by side), the parent often contains loose ``.py``
 # files that would SHADOW installed packages from PyPI. Real-world
-# example that bit us: ``deploy_agents/gjall.py`` (a legacy
+# example that bit us: ``deploy_agents/gjallar.py`` (a legacy
 # in-house stub shared across agents) silently won over the real
-# ``gjall`` PyPI package the moment the bootstrap put the parent
-# on ``sys.path[0]`` — breaking ``from gjall import serve``.
+# ``gjallar`` PyPI package the moment the bootstrap put the parent
+# on ``sys.path[0]`` — breaking ``from gjallar import serve``.
 # The cost (shadowing) is worse than the benefit (package-prefixed
 # imports), so we don't take it.
 #
@@ -42,9 +42,9 @@ from __future__ import annotations
 _IMPORT_BOOTSTRAP = (
     "# Run-anywhere import bootstrap: make sibling imports (e.g.,\n"
     "# ``from agent import handler``) resolve whether this file is\n"
-    "# launched as ``python gjall_deploy.py``, ``python -m\n"
-    "# <pkg>.gjall_deploy``, via ``runpy.run_path``, or in Docker\n"
-    "# with ``CMD ['python', 'gjall_deploy.py']``.\n"
+    "# launched as ``python gjallar_deploy.py``, ``python -m\n"
+    "# <pkg>.gjallar_deploy``, via ``runpy.run_path``, or in Docker\n"
+    "# with ``CMD ['python', 'gjallar_deploy.py']``.\n"
     "#\n"
     "# We deliberately do NOT add the parent directory — in monorepos /\n"
     "# shared workspaces the parent can contain loose .py files that\n"

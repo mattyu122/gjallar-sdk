@@ -1,4 +1,4 @@
-"""Tests for ``gjall wrap`` framework auto-detection.
+"""Tests for ``gjallar wrap`` framework auto-detection.
 
 Covers three layers:
 
@@ -14,8 +14,8 @@ Covers three layers:
 
 from __future__ import annotations
 
-from gjall import cli
-from gjall.wrap_detection import (
+from gjallar import cli
+from gjallar.wrap_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
 )
@@ -407,7 +407,7 @@ def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2.0\n")
     assert cli.cmd_wrap(_args()) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text
     out = capsys.readouterr().out
     assert "detected: google-adk" in out
@@ -418,7 +418,7 @@ def test_cmd_wrap_auto_detects_crewai(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("from crewai import Crew\n")
     assert cli.cmd_wrap(_args()) == 0
-    assert "crewai" in (tmp_path / "gjall_deploy.py").read_text().lower()
+    assert "crewai" in (tmp_path / "gjallar_deploy.py").read_text().lower()
     assert "detected: crewai" in capsys.readouterr().out
 
 
@@ -428,7 +428,7 @@ def test_cmd_wrap_falls_back_to_custom_when_nothing_detected(
     monkeypatch.chdir(tmp_path)
     # No deps, no source — pure empty project.
     assert cli.cmd_wrap(_args()) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     # CUSTOM_TEMPLATE has this exact placeholder string.
     assert "TODO: replace with your agent invocation" in text
     out = capsys.readouterr().out
@@ -443,7 +443,7 @@ def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2\nlanggraph>=0.2\n")
     assert cli.cmd_wrap(_args()) == 1
     # No file should have been written when we refuse to pick.
-    assert not (tmp_path / "gjall_deploy.py").exists()
+    assert not (tmp_path / "gjallar_deploy.py").exists()
     out = capsys.readouterr().out
     assert "multiple frameworks detected" in out
     assert "google-adk" in out and "langgraph" in out
@@ -455,7 +455,7 @@ def test_cmd_wrap_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsy
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2.0\n")
     assert cli.cmd_wrap(_args(framework="custom")) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     # Custom template — should NOT contain ADK Runner code
     assert "google.adk.runners" not in text
     assert "TODO: replace with your agent invocation" in text
@@ -601,7 +601,7 @@ def test_detect_workspace_subprojects_on_real_monorepo_shape(tmp_path):
     the call site in ``_resolve_framework`` without a replacement
     "you're in a workspace" disambiguation path.
     """
-    from gjall.wrap_detection import detect_workspace_subprojects
+    from gjallar.wrap_detection import detect_workspace_subprojects
 
     # Build a fake workspace: two agent subdirs each with a different
     # framework's manifest at its top.
@@ -626,7 +626,7 @@ def test_detect_workspace_subprojects_returns_empty_for_single_project(tmp_path)
     workspace error must NOT fire in this case — the operator IS in the
     right place.
     """
-    from gjall.wrap_detection import detect_workspace_subprojects
+    from gjallar.wrap_detection import detect_workspace_subprojects
 
     # Single project: pyproject + main.py at the top level.
     (tmp_path / "pyproject.toml").write_text(
@@ -646,7 +646,7 @@ def test_detect_workspace_subprojects_skips_hidden_and_vendored_dirs(tmp_path):
     agent subprojects. A workspace with two real agent dirs PLUS a
     ``.venv`` must still report exactly 2 subprojects.
     """
-    from gjall.wrap_detection import detect_workspace_subprojects
+    from gjallar.wrap_detection import detect_workspace_subprojects
 
     (tmp_path / "voyager").mkdir()
     (tmp_path / "voyager" / "pyproject.toml").write_text(
@@ -670,7 +670,7 @@ def test_detect_workspace_subprojects_skips_non_agent_subdirs(tmp_path):
     """Subdirs without any agent marker file (``scripts/``, ``docs/``,
     ``tests/`` without code) must NOT be counted as subprojects.
     """
-    from gjall.wrap_detection import detect_workspace_subprojects
+    from gjallar.wrap_detection import detect_workspace_subprojects
 
     (tmp_path / "voyager").mkdir()
     (tmp_path / "voyager" / "pyproject.toml").write_text(
@@ -740,7 +740,7 @@ def test_cmd_wrap_auto_detects_google_adk_handler_for_voyager_shape(
         "    return 'ok'\n"
     )
     assert cli.cmd_wrap(_args()) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     # The Voyager-breaking line: should NOT be present.
     assert "Runner(" not in text, (
         "google-adk-handler template must not build a second Runner"
@@ -764,7 +764,7 @@ def test_cmd_wrap_auto_detects_google_adk_for_standard_shape(
         "root_agent = LlmAgent(name='x', model='gemini-2.0-flash')\n"
     )
     assert cli.cmd_wrap(_args()) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text  # Runner-wrap template
     assert "_runner = Runner(" in text
     out = capsys.readouterr().out
@@ -784,6 +784,6 @@ def test_cmd_wrap_explicit_google_adk_handler_flag_works(
     """Explicit --framework google-adk-handler works even with no source code."""
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_wrap(_args(framework="google-adk-handler")) == 0
-    text = (tmp_path / "gjall_deploy.py").read_text()
+    text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "Runner(" not in text
     assert "handler=my_agent" in text

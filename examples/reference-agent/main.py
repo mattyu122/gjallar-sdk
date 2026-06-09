@@ -1,21 +1,21 @@
-"""Reference Gjall agent - a minimal, runnable example.
+"""Reference Gjallar agent - a minimal, runnable example.
 
 Run:
-    pip install gjall
+    pip install gjallar
     export ANTHROPIC_API_KEY=sk-ant-...
     python main.py
 
 The agent comes up on http://localhost:8080:
-    GET  /.well-known/gjall.json    - your card (canonical liveness)
+    GET  /.well-known/gjallar.json    - your card (canonical liveness)
     POST /a2a   method="message/send"            - your handler
 
 Verify:
-    gjall verify http://localhost:8080
+    gjallar verify http://localhost:8080
 """
 
 import os
 
-from gjall import claude, serve
+from gjallar import claude, serve
 
 serve(
     name="Bella Italia",

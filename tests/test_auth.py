@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from gjall import auth
+from gjallar import auth
 
 
 @pytest.fixture(autouse=True)
@@ -127,7 +127,7 @@ def test_delete_token_noop_when_absent(tmp_path, monkeypatch):
 def test_device_login_happy_path(tmp_path, monkeypatch):
     """Server returns code on first request, token on second poll."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setenv("GJALL_API_BASE", "http://localhost:8000")
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
 
     calls = []
 
@@ -180,7 +180,7 @@ def test_device_login_opens_browser_with_code_prefilled(
             return _make_fake_response(200, {
                 "device_code": "dc_fake",
                 "user_code": "WXYZ-1234",
-                "verification_uri": "https://gjall.io/cli-auth",
+                "verification_uri": "https://gjallar.io/cli-auth",
                 "expires_in_s": 600,
             })
         if url.endswith("/auth/token"):
@@ -196,7 +196,7 @@ def test_device_login_opens_browser_with_code_prefilled(
     # The fixture captured every webbrowser.open() call.
     assert len(_no_real_browser) == 1, "browser should be opened exactly once"
     opened = _no_real_browser[0]
-    assert opened.startswith("https://gjall.io/cli-auth")
+    assert opened.startswith("https://gjallar.io/cli-auth")
     assert "code=WXYZ-1234" in opened
 
 
@@ -218,7 +218,7 @@ def test_device_login_survives_browser_open_failure(tmp_path, monkeypatch):
             return _make_fake_response(200, {
                 "device_code": "dc",
                 "user_code": "AAAA-BBBB",
-                "verification_uri": "https://gjall.io/cli-auth",
+                "verification_uri": "https://gjallar.io/cli-auth",
                 "expires_in_s": 600,
             })
         return _make_fake_response(200, {
@@ -236,11 +236,11 @@ def test_device_login_survives_browser_open_failure(tmp_path, monkeypatch):
 def test_with_code_query_appends_param():
     """Plain URI gets ``?code=``; URI with existing query string gets ``&code=``."""
     assert auth._with_code_query(
-        "https://gjall.io/cli-auth", "WXYZ-1234",
-    ) == "https://gjall.io/cli-auth?code=WXYZ-1234"
+        "https://gjallar.io/cli-auth", "WXYZ-1234",
+    ) == "https://gjallar.io/cli-auth?code=WXYZ-1234"
     assert auth._with_code_query(
-        "https://gjall.io/cli-auth?tenant=acme", "WXYZ-1234",
-    ) == "https://gjall.io/cli-auth?tenant=acme&code=WXYZ-1234"
+        "https://gjallar.io/cli-auth?tenant=acme", "WXYZ-1234",
+    ) == "https://gjallar.io/cli-auth?tenant=acme&code=WXYZ-1234"
 
 
 def test_device_login_polls_until_authorized(tmp_path, monkeypatch):

@@ -1,16 +1,16 @@
 """Opt-in CLI telemetry (Phase 0a).
 
-Stores config at ``$XDG_CONFIG_HOME/gjall/config.json`` (defaults to
-``~/.config/gjall/config.json``). Mode 0600 so other users on a shared
+Stores config at ``$XDG_CONFIG_HOME/gjallar/config.json`` (defaults to
+``~/.config/gjallar/config.json``). Mode 0600 so other users on a shared
 machine can't read the installation_id.
 
 Privacy contract enforced in code: only event_type, sdk_version, framework,
 and a payload dict (no paths, no file content) are sent. The installation_id
 is a random UUID generated once on first opt-in; it is NEVER tied to an
-Gjall account.
+Gjallar account.
 
-The user can disable telemetry anytime via env var ``GJALL_TELEMETRY=off``
-or by deleting/editing ``~/.config/gjall/config.json``.
+The user can disable telemetry anytime via env var ``GJALLAR_TELEMETRY=off``
+or by deleting/editing ``~/.config/gjallar/config.json``.
 """
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ import httpx
 
 # Telemetry endpoint resolution mirrors ``analyzer._api_base()`` so
 # both subsystems point at the same environment per-invocation:
-#   1. ``GJALL_TELEMETRY_ENDPOINT`` — explicit URL override
-#   2. ``GJALL_ENV=production`` — production shortcut
+#   1. ``GJALLAR_TELEMETRY_ENDPOINT`` — explicit URL override
+#   2. ``GJALLAR_ENV=production`` — production shortcut
 #   3. Default — localhost (pre-PMF; see CHANGELOG 0.9.1 + 0.9.2)
 #
-# Operators who set ``GJALL_ENV=production`` in their shell get
+# Operators who set ``GJALLAR_ENV=production`` in their shell get
 # BOTH the analyzer AND telemetry pointing at production with one
 # env-var flip. Without it, both stay on localhost.
 _DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
-_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjall.io/api/v1/sdk/telemetry"
+_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallar.io/api/v1/sdk/telemetry"
 
 # Backward-compat alias for callers that imported the old name.
 TELEMETRY_ENDPOINT_DEFAULT = _DEVELOPMENT_TELEMETRY_ENDPOINT
@@ -43,10 +43,10 @@ HTTP_TIMEOUT_S = 2.0
 def _resolve_telemetry_endpoint() -> str:
     """Resolve the telemetry endpoint using the same rules as
     ``analyzer._api_base()`` for symmetry. See module docstring."""
-    explicit = os.environ.get("GJALL_TELEMETRY_ENDPOINT")
+    explicit = os.environ.get("GJALLAR_TELEMETRY_ENDPOINT")
     if explicit:
         return explicit
-    env_mode = os.environ.get("GJALL_ENV", "").lower()
+    env_mode = os.environ.get("GJALLAR_ENV", "").lower()
     if env_mode == "production":
         return _PRODUCTION_TELEMETRY_ENDPOINT
     return _DEVELOPMENT_TELEMETRY_ENDPOINT
@@ -61,7 +61,7 @@ class Config:
 def _config_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / "gjall"
+    return base / "gjallar"
 
 
 def _config_path() -> Path:
@@ -101,9 +101,9 @@ def first_run_prompt() -> Config:
     Called from cmd_wrap when load_config() returns None.
     """
     print()
-    print("  Help improve gjall by sharing anonymous usage data? [Y/n]")
+    print("  Help improve gjallar by sharing anonymous usage data? [Y/n]")
     print("  (No code, no file paths, no project content.")
-    print("   Change anytime: GJALL_TELEMETRY=off, or edit")
+    print("   Change anytime: GJALLAR_TELEMETRY=off, or edit")
     print(f"   {_config_path()}.)")
     try:
         ans = input("  > ").strip().lower()
@@ -117,7 +117,7 @@ def first_run_prompt() -> Config:
 
 def is_enabled() -> bool:
     """Effective telemetry state. Env var overrides config."""
-    env = os.environ.get("GJALL_TELEMETRY", "").strip().lower()
+    env = os.environ.get("GJALLAR_TELEMETRY", "").strip().lower()
     if env == "off":
         return False
     if env == "on":
@@ -140,7 +140,7 @@ def post_event(
     surface to the user. Telemetry must NEVER block or slow the CLI.
 
     Endpoint resolution (when not passed explicitly):
-    ``GJALL_TELEMETRY_ENDPOINT`` > ``GJALL_ENV=production`` >
+    ``GJALLAR_TELEMETRY_ENDPOINT`` > ``GJALLAR_ENV=production`` >
     localhost default. See ``_resolve_telemetry_endpoint`` for details.
     """
     if not is_enabled():

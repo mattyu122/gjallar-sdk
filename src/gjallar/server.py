@@ -1,4 +1,4 @@
-"""FastAPI server that exposes all Gjall protocol endpoints for a GjallAgent."""
+"""FastAPI server that exposes all Gjallar protocol endpoints for a GjallarAgent."""
 
 from __future__ import annotations
 
@@ -10,23 +10,23 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from gjall.history import Callback, _reset_callback, _set_callback
-from gjall.models import Session
+from gjallar.history import Callback, _reset_callback, _set_callback
+from gjallar.models import Session
 
 if TYPE_CHECKING:
-    from gjall.agent import GjallAgent
+    from gjallar.agent import GjallarAgent
 
 logger = logging.getLogger(__name__)
 
 
-def _extract_callback(gjall_meta: dict) -> Callback | None:
-    """Build a Callback from ``metadata.gjall.callback``, or None.
+def _extract_callback(gjallar_meta: dict) -> Callback | None:
+    """Build a Callback from ``metadata.gjallar.callback``, or None.
 
-    Gjall sends ``{url, token, expires_at}``. Both url and token are
+    Gjallar sends ``{url, token, expires_at}``. Both url and token are
     required; a malformed or absent block yields None, in which case
     ``history.fetch()`` raises a clear RuntimeError if the handler tries it.
     """
-    cb = gjall_meta.get("callback")
+    cb = gjallar_meta.get("callback")
     if not isinstance(cb, dict):
         return None
     url, token = cb.get("url"), cb.get("token")
@@ -37,20 +37,20 @@ def _extract_callback(gjall_meta: dict) -> Callback | None:
     )
 
 
-def create_gjall_app(agent: GjallAgent) -> FastAPI:
-    """Create a FastAPI app serving the Gjall protocol endpoints."""
+def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
+    """Create a FastAPI app serving the Gjallar protocol endpoints."""
 
     app = FastAPI(
-        title=f"{agent.name} — Gjall Agent",
-        description=f"Gjall Protocol endpoints for {agent.name}",
+        title=f"{agent.name} — Gjallar Agent",
+        description=f"Gjallar Protocol endpoints for {agent.name}",
         version=agent.version,
     )
 
     # -----------------------------------------------------------------
-    # Gjall Agent Card
+    # Gjallar Agent Card
     # -----------------------------------------------------------------
 
-    @app.get("/.well-known/gjall.json")
+    @app.get("/.well-known/gjallar.json")
     async def get_agent_card(request: Request) -> dict:
         base_url = str(request.base_url).rstrip("/")
         return agent.get_card(base_url)
@@ -141,7 +141,7 @@ def create_gjall_app(agent: GjallAgent) -> FastAPI:
         except Exception as e:
             # Server-side gets the full traceback; the wire body gets the
             # exception class name only. The handler exception body could
-            # carry user data / internal paths / secrets, and Gjall or
+            # carry user data / internal paths / secrets, and Gjallar or
             # any other caller has no need for that detail.
             logger.exception("Agent invoke failed (direct shape)")
             return JSONResponse(
@@ -174,7 +174,7 @@ def create_gjall_app(agent: GjallAgent) -> FastAPI:
 
         # A2A 1.0 puts the stable conversation identity on the message
         # itself (``params.message.contextId``), not on the params envelope.
-        # Gjall's invoker.py sets it there; older / direct callers may
+        # Gjallar's invoker.py sets it there; older / direct callers may
         # use ``params.sessionId``; if neither is present we mint a UUID.
         # taskId is per-invocation and lives in the same place.
         session = Session(
@@ -191,8 +191,8 @@ def create_gjall_app(agent: GjallAgent) -> FastAPI:
         )
 
         # Intent-based dispatch (added 0.8.0a2):
-        #   Gjall flags self-evaluation prompts with
-        #   ``params.metadata.gjall.intent == "self_evaluate"``. When
+        #   Gjallar flags self-evaluation prompts with
+        #   ``params.metadata.gjallar.intent == "self_evaluate"``. When
         #   the operator passed ``eval_llm=`` to serve(), we route to
         #   their cheap eval handler — skipping any tool calls / runner
         #   setup / large context the main handler would build. When no
@@ -203,15 +203,15 @@ def create_gjall_app(agent: GjallAgent) -> FastAPI:
         # itself, so the agent's main handler (when used for evals)
         # doesn't see protocol-level noise — just the prompt the LLM
         # needs to follow.
-        gjall_meta = params.get("metadata", {}).get("gjall", {})
-        is_eval = gjall_meta.get("intent") == "self_evaluate"
+        gjallar_meta = params.get("metadata", {}).get("gjallar", {})
+        is_eval = gjallar_meta.get("intent") == "self_evaluate"
 
-        # Stash the history-callback token (if Gjall sent one) for the
+        # Stash the history-callback token (if Gjallar sent one) for the
         # duration of this handler call so the handler can use
-        # ``gjall.history.fetch()`` without token wrangling. Scoped via
+        # ``gjallar.history.fetch()`` without token wrangling. Scoped via
         # a ContextVar and always reset in ``finally`` so it never leaks into
         # the next request.
-        callback = _extract_callback(gjall_meta)
+        callback = _extract_callback(gjallar_meta)
         cb_reset = _set_callback(callback)
         try:
             if is_eval and agent._eval_handler is not None:
@@ -252,9 +252,9 @@ def create_gjall_app(agent: GjallAgent) -> FastAPI:
         })
 
     # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
-    # separate JSON-RPC method. Gjall now sends self-evaluation
+    # separate JSON-RPC method. Gjallar now sends self-evaluation
     # prompts via ``message/send`` (with intent flagged in
-    # ``metadata.gjall.intent``). By default the agent's main handler
+    # ``metadata.gjallar.intent``). By default the agent's main handler
     # processes the prompt and its LLM follows the embedded JSON-format
     # spec. As of 0.8.0a2, agents can optionally pass ``eval_llm=`` to
     # ``serve()`` for a cheaper code path that skips the main handler

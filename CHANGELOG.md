@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.12.0 (rebrand: gjall → gjallar) — 2026-06-09
+
+The package, protocol, CLI, and wire identifiers are renamed from **gjall** to
+**gjallar** — a clean break (no wire-level back-compat). No behavioral changes;
+this is a naming cutover. See `gjallar-api/COORDINATION.md` (Seam B).
+
+### Changed (BREAKING)
+- PyPI package `gjall` → **`gjallar`** (`pip install gjallar`); top-level import `gjallar`.
+- CLI command `gjall` → **`gjallar`** (`gjallar init`, `gjallar wrap`, `gjallar verify`, ...).
+- Agent card path `/.well-known/gjall.json` → **`/.well-known/gjallar.json`**; card schema key `gjall` → **`gjallar`**.
+- Wire metadata namespace `metadata.gjall.*` → **`metadata.gjallar.*`** (incl. `.intent`, `.callback`, `.contextId`).
+- Protocol id `gjall/1.0` → **`gjallar/1.0`**; spec file `GJALL-spec.md` → **`GJALLAR-spec.md`**.
+- Public classes `GjallAgent`/`GjallCard`/`GjallCapability`/`GjallEndpoints` → `Gjallar*`.
+
+### Migration
+Agents built on `gjall` must `pip install gjallar`, swap imports, and re-serve.
+The well-known path and metadata namespace changed, so old `gjall` and new
+`gjallar` agents are NOT wire-compatible.
+
 ## 0.11.0 (conversation-history pull — `gjall.history`) — 2026-05-29
 
 Opt-in escape hatch past the bundled transcript. Network agents stay

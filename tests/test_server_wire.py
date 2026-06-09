@@ -2,7 +2,7 @@
 
 As of 0.8.0, the dispatcher routes ONE method (``message/send``) plus
 A2A standard ``tasks/get`` / ``tasks/cancel`` helpers. The previously-
-optional ``agenthub/self_evaluate`` method was removed — Gjall now
+optional ``agenthub/self_evaluate`` method was removed — Gjallar now
 sends eval prompts through ``message/send`` with a structured prompt +
 JSON format spec embedded in the message text.
 """
@@ -12,12 +12,12 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from gjall import GjallAgent
+from gjallar import GjallarAgent
 
 
-def _build_test_agent() -> GjallAgent:
-    """Build a minimal GjallAgent with an invoke handler for wire tests."""
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+def _build_test_agent() -> GjallarAgent:
+    """Build a minimal GjallarAgent with an invoke handler for wire tests."""
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
 
     @agent.invoke
     def _invoke(message: str, session) -> str:
@@ -26,7 +26,7 @@ def _build_test_agent() -> GjallAgent:
     return agent
 
 
-def _client(agent: GjallAgent) -> TestClient:
+def _client(agent: GjallarAgent) -> TestClient:
     return TestClient(agent.create_app())
 
 
@@ -59,7 +59,7 @@ def test_a2a_dispatches_message_send_to_invoke_handler():
 
 def test_a2a_self_evaluate_method_returns_minus_32601_in_0_8_0():
     """As of 0.8.0, the SDK no longer dispatches ``agenthub/self_evaluate``
-    — Gjall stopped calling that method and sends eval prompts via
+    — Gjallar stopped calling that method and sends eval prompts via
     ``message/send`` instead. Any client still calling the old method
     gets a standard JSON-RPC -32601 (Method not found) reply.
     """
@@ -94,12 +94,12 @@ def test_a2a_unknown_method_returns_minus_32601():
 
 
 def test_a2a_handles_eval_prompt_through_invoke_handler():
-    """0.8.0 self-eval pattern: Gjall sends ``message/send`` with an
+    """0.8.0 self-eval pattern: Gjallar sends ``message/send`` with an
     eval prompt + format spec embedded in the message text. The agent's
     invoke handler processes it like any other message; the agent's LLM
     follows the embedded format spec. The SDK wire layer doesn't do
     anything special — same dispatch path as any other message."""
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
 
     received_messages: list[str] = []
 
@@ -113,7 +113,7 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
 
     client = _client(agent)
     eval_prompt = (
-        "GJALL SELF-EVALUATION REQUEST\n"
+        "GJALLAR SELF-EVALUATION REQUEST\n"
         "USER TASK: Book a flight\n"
         'RESPONSE FORMAT: {"confidence": <float>, ...}'
     )
@@ -131,7 +131,7 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
                     "kind": "message",
                 },
                 "metadata": {
-                    "gjall": {
+                    "gjallar": {
                         "intent": "self_evaluate",
                         "expected_response_format": "json",
                     },
@@ -145,16 +145,16 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
     assert "confidence" in text  # the JSON the handler "produced"
 
 
-# All legacy REST routes from the pre-unification Gjall shape are gone in
-# 0.4.0. Liveness moves to /.well-known/gjall.json fetch; signal is
+# All legacy REST routes from the pre-unification Gjallar shape are gone in
+# 0.4.0. Liveness moves to /.well-known/gjallar.json fetch; signal is
 # computed centrally; evaluate as a separate route is gone; reports are
 # recorded silently. The 404 regression below pins each removed route.
 _LEGACY_ROUTES_404 = [
-    pytest.param("post", "/gjall/signal",   {"task_id": "t"},                          id="signal"),
-    pytest.param("post", "/gjall/evaluate", {"task_id": "t", "message": "hi"},         id="evaluate"),
-    pytest.param("get",  "/gjall/health",   None,                                      id="gjall_health"),
+    pytest.param("post", "/gjallar/signal",   {"task_id": "t"},                          id="signal"),
+    pytest.param("post", "/gjallar/evaluate", {"task_id": "t", "message": "hi"},         id="evaluate"),
+    pytest.param("get",  "/gjallar/health",   None,                                      id="gjallar_health"),
     pytest.param("get",  "/health",            None,                                      id="bare_health"),
-    pytest.param("post", "/gjall/report",   {"task_id": "t", "outcome": "success"},    id="report"),
+    pytest.param("post", "/gjallar/report",   {"task_id": "t", "outcome": "success"},    id="report"),
 ]
 
 
@@ -172,7 +172,7 @@ def test_legacy_route_returns_404(method: str, path: str, body):
 def test_well_known_card_fetch_still_works():
     agent = _build_test_agent()
     client = _client(agent)
-    r = client.get("/.well-known/gjall.json")
+    r = client.get("/.well-known/gjallar.json")
     assert r.status_code == 200
     body = r.json()
     assert body["name"] == "Test"
@@ -183,7 +183,7 @@ def test_well_known_card_fetch_still_works():
 # Y.3: optional eval_llm cheap-path for self-evaluation prompts (0.8.0a2)
 # ---------------------------------------------------------------------------
 #
-# When an operator passes ``serve(eval_llm=fn)``, Gjall's eval-intent
+# When an operator passes ``serve(eval_llm=fn)``, Gjallar's eval-intent
 # messages route to that callable instead of the main handler. Use cases:
 # sophisticated agents that want to avoid full handler invocation on
 # routing-only eval probes (skips tool calls, runner setup, heavy context).
@@ -206,7 +206,7 @@ def _intent_eval_request(text: str) -> dict:
                 "kind": "message",
             },
             "metadata": {
-                "gjall": {
+                "gjallar": {
                     "intent": "self_evaluate",
                     "expected_response_format": "json",
                 },
@@ -218,7 +218,7 @@ def _intent_eval_request(text: str) -> dict:
 def test_eval_intent_routes_to_eval_llm_when_registered():
     """Operator passes serve(eval_llm=fn) → self_evaluate prompts go to fn
     instead of the main handler."""
-    from gjall import build_agent
+    from gjallar import build_agent
 
     main_calls: list[str] = []
     cheap_path_calls: list[str] = []
@@ -252,9 +252,9 @@ def test_eval_intent_routes_to_eval_llm_when_registered():
 
 def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_registered():
     """eval_llm must not interfere with regular task invocations.
-    Only messages flagged with metadata.gjall.intent=self_evaluate get
+    Only messages flagged with metadata.gjallar.intent=self_evaluate get
     the cheap-path treatment."""
-    from gjall import build_agent
+    from gjallar import build_agent
 
     main_calls: list[str] = []
     cheap_path_calls: list[str] = []
@@ -304,7 +304,7 @@ def test_eval_intent_falls_through_to_main_handler_when_no_eval_llm():
     prompts route to the main handler (which processes the prompt via
     its own LLM). Agents that don't opt into eval_llm see no behavior
     change from this feature's existence."""
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
     received: list[str] = []
 
     @agent.invoke
@@ -326,7 +326,7 @@ def test_eval_llm_exception_returns_sanitized_error():
     """When the eval handler raises, the wire response carries the exception
     class name only — never the raw message (which could carry user data /
     internal paths / secrets). Same sanitization as the main handler path."""
-    from gjall import build_agent
+    from gjallar import build_agent
 
     secret = "SECRET-LLM-API-KEY-DO-NOT-LEAK"
 
@@ -357,7 +357,7 @@ def test_eval_llm_exception_returns_sanitized_error():
 
 def test_eval_llm_supports_async():
     """eval_llm accepts async callables, same as main handler."""
-    from gjall import build_agent
+    from gjallar import build_agent
 
     async def async_evaluator(message: str) -> str:
         return '{"confidence": 0.42, "can_handle": true}'
@@ -378,7 +378,7 @@ def test_eval_llm_supports_async():
 def test_eval_llm_supports_2_arg_signature_with_session():
     """eval_llm with (message, session) signature should also work via
     the shared _wrap_handler adapter."""
-    from gjall import build_agent
+    from gjallar import build_agent
 
     captured: dict = {}
 
@@ -408,7 +408,7 @@ def test_eval_llm_supports_2_arg_signature_with_session():
                 },
                 "taskId": "task-abc",
                 "metadata": {
-                    "gjall": {"intent": "self_evaluate"},
+                    "gjallar": {"intent": "self_evaluate"},
                 },
             },
         },
@@ -422,7 +422,7 @@ def test_eval_llm_supports_2_arg_signature_with_session():
 # A2A contextId / taskId wiring — regression for the 0.10.0 fix where
 # server.py was reading session ID from params.sessionId instead of the
 # A2A-standard params.message.contextId. Every call was getting a fresh
-# uuid4 because real A2A clients (including Gjall's invoker.py) put
+# uuid4 because real A2A clients (including Gjallar's invoker.py) put
 # contextId on the message itself, not on the params envelope.
 # ---------------------------------------------------------------------------
 
@@ -430,10 +430,10 @@ def test_eval_llm_supports_2_arg_signature_with_session():
 def test_session_id_reads_message_context_id_when_present():
     """A2A 1.0: stable conversation identity lives on message.contextId.
 
-    Gjall's invoker sets it there; the SDK dispatcher must pick it up so
+    Gjallar's invoker sets it there; the SDK dispatcher must pick it up so
     handlers can use session.id as a stable per-conversation cache key.
     """
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x"}])
     captured: dict = {}
 
     @agent.invoke
@@ -468,7 +468,7 @@ def test_session_id_reads_message_context_id_when_present():
 
 def test_session_id_falls_back_to_params_session_id_when_no_context_id():
     """Legacy / direct callers that set params.sessionId still work."""
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x"}])
     captured: dict = {}
 
     @agent.invoke
@@ -504,7 +504,7 @@ def test_session_id_stable_across_turns_with_same_context_id():
     every call minted a fresh uuid because the dispatcher read the
     wrong field, so operators couldn't use session.id as a cache key.
     """
-    agent = GjallAgent(name="Test", capabilities=[{"id": "x"}])
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x"}])
     seen: list[str] = []
 
     @agent.invoke

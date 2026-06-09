@@ -2,7 +2,7 @@
 
 Covers the pure ``history.fetch`` contract (ContextVar gating, request shape,
 error mapping) and the server.py wiring that populates the ContextVar from
-``metadata.gjall.callback`` for the duration of a handler call.
+``metadata.gjallar.callback`` for the duration of a handler call.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from gjall import GjallAgent, build_agent, history
-from gjall.history import Callback, _reset_callback, _set_callback
+from gjallar import GjallarAgent, build_agent, history
+from gjallar.history import Callback, _reset_callback, _set_callback
 
 
 class _FakeResponse:
@@ -139,7 +139,7 @@ def test_fetch_maps_auth_errors_to_permission_error(monkeypatch, status):
 
 
 # ---------------------------------------------------------------------------
-# server.py wiring — ContextVar is set from metadata.gjall.callback
+# server.py wiring — ContextVar is set from metadata.gjallar.callback
 # ---------------------------------------------------------------------------
 
 
@@ -175,7 +175,7 @@ def test_server_sets_callback_contextvar_from_metadata():
     client = TestClient(agent.create_app())
 
     _post_message(client, metadata={
-        "gjall": {
+        "gjallar": {
             "callback": {
                 "url": "http://hub/api/v1/agent-callback/history",
                 "token": "tok-123",
@@ -203,7 +203,7 @@ def test_server_callback_visible_to_async_handler():
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
     _post_message(client, metadata={
-        "gjall": {"callback": {"url": "http://h/history", "token": "tok-async"}}
+        "gjallar": {"callback": {"url": "http://h/history", "token": "tok-async"}}
     })
     assert seen["available"] is True
     assert seen["token"] == "tok-async"
@@ -230,7 +230,7 @@ def test_server_resets_callback_after_handler():
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
     _post_message(client, metadata={
-        "gjall": {"callback": {"url": "http://h/history", "token": "t"}}
+        "gjallar": {"callback": {"url": "http://h/history", "token": "t"}}
     })
     # Outside the request, no callback should be active.
     assert history.callback_available() is False
@@ -246,5 +246,5 @@ def test_server_ignores_malformed_callback_block():
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
     # Missing token → treated as no callback.
-    _post_message(client, metadata={"gjall": {"callback": {"url": "http://h/history"}}})
+    _post_message(client, metadata={"gjallar": {"callback": {"url": "http://h/history"}}})
     assert seen["available"] is False

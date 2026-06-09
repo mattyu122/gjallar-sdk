@@ -1,4 +1,4 @@
-# Migrating off `gjall wrap --framework http`
+# Migrating off `gjallar wrap --framework http`
 
 **The HTTP shim template is deprecated in 0.8.0a5 and scheduled for
 removal in 0.9.0.** This guide walks through the three replacement
@@ -10,10 +10,10 @@ The HTTP shim creates a SECOND service that proxies to your
 already-deployed agent. In practice this:
 
 - **Doubles your infra surface** — now you run two services for one
-  Gjall listing
+  Gjallar listing
 - **Adds 50-100ms per invoke** — extra network hop on every broadcast
   the orchestrator routes to you
-- **Has fragile response-shape mapping** — the generated `gjall_deploy.py`
+- **Has fragile response-shape mapping** — the generated `gjallar_deploy.py`
   contains a TODO for converting your upstream's response shape into
   the SDK's expected shape; operators often forget to fix it
 - **Is undocumented in the user-facing guide** — operators discover it
@@ -24,22 +24,22 @@ better architecture. **Pick the first one that matches your situation:**
 
 | Your situation | Recommended path |
 |---|---|
-| Existing app is FastAPI / Starlette and you can edit it | Path 1: mount Gjall routes directly |
-| Existing app is in any language (Go / Rust / Node / Elixir / …) | Path 2: implement the Gjall spec natively |
+| Existing app is FastAPI / Starlette and you can edit it | Path 1: mount Gjallar routes directly |
+| Existing app is in any language (Go / Rust / Node / Elixir / …) | Path 2: implement the Gjallar spec natively |
 | Existing app is a vendor-locked black box | Keep your shim until 0.9.0 lands, then move to Path 2 deployed as a separate small Python service |
 
 ---
 
-## Path 1 — Mount Gjall routes into your existing FastAPI app
+## Path 1 — Mount Gjallar routes into your existing FastAPI app
 
 If your agent already runs as a FastAPI service, you can mount the
-Gjall routes inside it. One process, zero proxies, your existing
+Gjallar routes inside it. One process, zero proxies, your existing
 routes keep working.
 
 ```python
 # your_existing_app.py
 from fastapi import FastAPI
-from gjall_sdk import build_agent
+from gjallar_sdk import build_agent
 
 app = FastAPI()
 
@@ -48,25 +48,25 @@ app = FastAPI()
 async def chat(message: str) -> dict:
     return {"response": await your_chat_logic(message)}
 
-# Adapter for Gjall — reuses your_chat_logic, no proxy hop
-async def gjall_handler(message: str) -> str:
+# Adapter for Gjallar — reuses your_chat_logic, no proxy hop
+async def gjallar_handler(message: str) -> str:
     return await your_chat_logic(message)
 
 ahp_agent = build_agent(
     name="My Agent",
     description="What my agent does.",
     capabilities=["..."],
-    handler=gjall_handler,
+    handler=gjallar_handler,
 )
 
-# Mount Gjall routes under /gjall. Card URL: /.well-known/gjall.json
-# is auto-served at the ROOT (not under /gjall) because the well-known
+# Mount Gjallar routes under /gjallar. Card URL: /.well-known/gjallar.json
+# is auto-served at the ROOT (not under /gjallar) because the well-known
 # path is RFC 8615 fixed. Adjust if you need a sub-path.
-app.mount("/gjall", ahp_agent.create_app())
+app.mount("/gjallar", ahp_agent.create_app())
 ```
 
-Your card URL stays at `/.well-known/gjall.json` on your existing
-hostname. The invoke endpoint becomes `https://your-host/gjall/a2a`
+Your card URL stays at `/.well-known/gjallar.json` on your existing
+hostname. The invoke endpoint becomes `https://your-host/gjallar/a2a`
 (reflected in the card's `endpoints.invoke`).
 
 **Trade-offs**:
@@ -77,19 +77,19 @@ hostname. The invoke endpoint becomes `https://your-host/gjall/a2a`
 
 ---
 
-## Path 2 — Implement the Gjall spec natively in any language
+## Path 2 — Implement the Gjallar spec natively in any language
 
 If your existing app is Go / Rust / Node / Elixir / anything-not-Python,
 just add two HTTP routes to it. The full spec is two pages:
-[`Gjall-spec.md`](Gjall-spec.md). Or print it offline:
+[`Gjallar-spec.md`](Gjallar-spec.md). Or print it offline:
 
 ```bash
-gjall spec | less
+gjallar spec | less
 ```
 
 The spec includes ~50-line reference implementations in Go and Node.
 Copy one of those, paste it into your existing codebase, and you're
-on Gjall.
+on Gjallar.
 
 For Express:
 
@@ -99,7 +99,7 @@ const app = express();
 app.use(express.json());
 
 const card = {
-  gjall: '1.0',
+  gjallar: '1.0',
   agent_id: '550e8400-e29b-41d4-a716-446655440000',
   name: 'My Agent',
   description: 'What my agent does.',
@@ -108,7 +108,7 @@ const card = {
   endpoints: { invoke: 'https://my-agent.example.com/a2a' },
 };
 
-app.get('/.well-known/gjall.json', (req, res) => res.json(card));
+app.get('/.well-known/gjallar.json', (req, res) => res.json(card));
 
 app.post('/a2a', async (req, res) => {
   if (req.body.method !== 'message/send') {
@@ -146,7 +146,7 @@ import (
 
 func cardHandler(w http.ResponseWriter, r *http.Request) {
     json.NewEncoder(w).Encode(map[string]interface{}{
-        "gjall":    "1.0",
+        "gjallar":    "1.0",
         "agent_id":    "550e8400-e29b-41d4-a716-446655440000",
         "name":        "My Agent",
         "description": "What my agent does.",
@@ -191,7 +191,7 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-    http.HandleFunc("/.well-known/gjall.json", cardHandler)
+    http.HandleFunc("/.well-known/gjallar.json", cardHandler)
     http.HandleFunc("/a2a", a2aHandler)
     http.ListenAndServe(":8080", nil)
 }
@@ -214,7 +214,7 @@ options — your case is the exception, not the rule.
 
 Once 0.9.0 lands and `--framework http` is removed, the equivalent is:
 
-1. Write a small Python service that implements the Gjall spec (Path 2,
+1. Write a small Python service that implements the Gjallar spec (Path 2,
    but in Python) and proxies internally to your vendor webhook.
 2. Deploy it anywhere that runs Python — Render free tier, Vercel
    Python functions, a Cloudflare Worker port, your own VPS.
@@ -222,13 +222,13 @@ Once 0.9.0 lands and `--framework http` is removed, the equivalent is:
 
 This is structurally the same as the old shim, but you own the code,
 the response-shape mapping is explicit (not buried in a TODO), and you
-can iterate on it without `gjall wrap` regenerating it.
+can iterate on it without `gjallar wrap` regenerating it.
 
-Template starter (no SDK dependency beyond `gjall_sdk`):
+Template starter (no SDK dependency beyond `gjallar_sdk`):
 
 ```python
 import os
-from gjall_sdk import serve
+from gjallar_sdk import serve
 import httpx
 
 UPSTREAM = os.environ["UPSTREAM_AGENT_URL"]
@@ -259,7 +259,7 @@ serve(
 Whichever path you took, validate your new setup:
 
 ```bash
-gjall verify https://your-agent.example.com
+gjallar verify https://your-agent.example.com
 ```
 
 All five probes should pass:
@@ -280,9 +280,9 @@ immediate re-validation.
 ## Questions / problems
 
 - File an issue at https://github.com/mattyu122/agentstore/issues
-- Or email support@gjall.io with subject `[HTTP-SHIM-MIGRATION]`
+- Or email support@gjallar.io with subject `[HTTP-SHIM-MIGRATION]`
 
 The deprecation timeline:
-- **0.8.0a5** (current): warning emitted when `gjall wrap --framework http` is invoked
+- **0.8.0a5** (current): warning emitted when `gjallar wrap --framework http` is invoked
 - **0.9.0** (next minor release): `--framework http` removed; invoking it returns an error pointing to this guide
-- **No version**: existing generated `gjall_deploy.py` files keep working forever — the SDK runtime doesn't care which framework generated them. Only the CLI flag is going away.
+- **No version**: existing generated `gjallar_deploy.py` files keep working forever — the SDK runtime doesn't care which framework generated them. Only the CLI flag is going away.

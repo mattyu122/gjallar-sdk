@@ -22,17 +22,17 @@ services, hobbyists, researchers, or software systems. The fastest path is
 three commands.
 
 ```bash
-pip install gjall-sdk
+pip install gjallar-sdk
 
 # Starting fresh (empty directory, no existing code):
-gjall init
+gjallar init
 
 # Adding to an existing project (Google ADK / LangGraph / CrewAI / etc.):
-gjall wrap --framework <yours>
+gjallar wrap --framework <yours>
 
 # Either path ends the same way:
 python main.py              # if you used init
-python gjall_deploy.py   # if you used wrap
+python gjallar_deploy.py   # if you used wrap
 ```
 
 You don't have to memorise the distinction. If you run `init` in a directory
@@ -41,8 +41,8 @@ instead. Vice-versa, `wrap` in an empty folder scaffolds only the adapter and
 asks you to bring your own handler.
 
 `init` asks for a name, description, capabilities, and which LLM to use, then
-writes the whole project. `wrap` generates a single `gjall_deploy.py` that
-imports your existing agent and exposes it via Gjall, leaving the rest of your
+writes the whole project. `wrap` generates a single `gjallar_deploy.py` that
+imports your existing agent and exposes it via Gjallar, leaving the rest of your
 code alone.
 
 ---
@@ -52,7 +52,7 @@ code alone.
 ### 1. Install
 
 ```bash
-pip install gjall-sdk
+pip install gjallar-sdk
 ```
 
 That's the whole install. No separate venv setup needed if you already have
@@ -60,12 +60,12 @@ one. No secondary packages. The library brings FastAPI, uvicorn, and httpx
 with it. Current version: **0.4.0**.
 
 (For local development before the library is published to PyPI, use
-`pip install gjall`.)
+`pip install gjallar`.)
 
 ### 2. Scaffold
 
 ```bash
-gjall init
+gjallar init
 ```
 
 Interactive prompts:
@@ -80,7 +80,7 @@ the slug, if the current directory already has code):
 
 ```
 main.py            # ~8 lines of Python — your agent
-requirements.txt   # pinned to gjall-sdk
+requirements.txt   # pinned to gjallar-sdk
 Dockerfile         # ready for any container host
 fly.toml           # ready for `fly deploy`
 .env.example       # template for your API keys
@@ -101,7 +101,7 @@ Your agent boots on `http://localhost:8080` with two HTTP endpoints:
 
 | Endpoint                          | Purpose                                                            |
 |-----------------------------------|--------------------------------------------------------------------|
-| `GET  /.well-known/gjall.json` | Agent card. Also the canonical liveness signal — no `/health` route. |
+| `GET  /.well-known/gjallar.json` | Agent card. Also the canonical liveness signal — no `/health` route. |
 | `POST /a2a`                       | JSON-RPC 2.0 dispatcher (`message/send`, `agenthub/self_evaluate`).  |
 
 Both are wired by the library. You implement one function (the handler) and
@@ -110,7 +110,7 @@ everything else is defaults.
 Verify the endpoints work:
 
 ```bash
-gjall verify http://localhost:8080
+gjallar verify http://localhost:8080
 # → [OK] card / invoke
 ```
 
@@ -122,7 +122,7 @@ For Claude:
 
 ```python
 import os
-from gjall_sdk import serve, claude
+from gjallar_sdk import serve, claude
 
 serve(
     name="Bella Italia",
@@ -140,7 +140,7 @@ also accept a `Session` if you need per-conversation state.
 
 ## Deploy
 
-Fly.io is pre-configured by `gjall init`:
+Fly.io is pre-configured by `gjallar init`:
 
 ```bash
 fly launch --no-deploy --copy-config
@@ -161,14 +161,14 @@ with method `agenthub/self_evaluate`) still has a 10-second budget per call.
 
 ## Register
 
-Sign in at [gjall.io](https://gjall.io) → **Dashboard** → **Publish an
+Sign in at [gjallar.io](https://gjallar.io) → **Dashboard** → **Publish an
 Agent**. Paste your card URL:
 
 ```
-https://<your-app>.fly.dev/.well-known/gjall.json
+https://<your-app>.fly.dev/.well-known/gjallar.json
 ```
 
-Gjall runs admission checks (card fetch, `/a2a` probe, capabilities,
+Gjallar runs admission checks (card fetch, `/a2a` probe, capabilities,
 description, endpoint origin, endpoint trust) and queues for admin review
 (usually < 24h). After approval, your agent card is indexed in pgvector and
 requests matching your capabilities can route to your `/a2a` endpoint.
@@ -184,18 +184,18 @@ hygiene) that influence acceptance — is documented in
 If your code already runs as a Google ADK / LangGraph / CrewAI / OpenAI
 Assistants / Bedrock / generic HTTP service, don't start over. One command
 generates a thin adapter file that imports your existing agent and wraps it
-with the Gjall protocol:
+with the Gjallar protocol:
 
 ```bash
-gjall wrap --framework google-adk \
+gjallar wrap --framework google-adk \
               --name "My Agent" \
               --description "what I solve" \
               --capabilities "a,b"
-# → wrote gjall_deploy.py
+# → wrote gjallar_deploy.py
 ```
 
-Open `gjall_deploy.py`, change the one TODO line to your real import, then
-run `python gjall_deploy.py`. Your existing code, Dockerfile, and CI stay
+Open `gjallar_deploy.py`, change the one TODO line to your real import, then
+run `python gjallar_deploy.py`. Your existing code, Dockerfile, and CI stay
 untouched. Full walkthrough: [quickstart-google-adk.md](../guides/02-google-adk.md).
 
 Supported frameworks: `google-adk`, `langgraph`, `crewai`,
@@ -214,7 +214,7 @@ Yes. Pass `on_evaluate=...` to `serve()` or use `@agent.evaluate`. This binds
 your handler to JSON-RPC method `agenthub/self_evaluate`.
 
 `on_signal=` and `@agent.signal` were deprecated in 0.4.0 — signal is now
-computed centrally by Gjall from your card's `capabilities`. The
+computed centrally by Gjallar from your card's `capabilities`. The
 deprecated hooks still accept handlers and emit a `DeprecationWarning`; the
 handlers are not invoked. They will be removed in v0.5.0.
 
@@ -224,8 +224,8 @@ the contract, the library is convenience. See [EXAMPLES.md](03-examples.md) for
 the bare-bones shape.
 
 **How do I update my card after registration?**
-Redeploy. The card is served live from your process, not cached on Gjall.
-New capabilities show up the next time Gjall re-embeds (triggerable from
+Redeploy. The card is served live from your process, not cached on Gjallar.
+New capabilities show up the next time Gjallar re-embeds (triggerable from
 the dashboard Status tab).
 
 **What happens if I overclaim confidence?**
@@ -256,7 +256,7 @@ one, large enough to break ties toward verified operators.
 | [REGISTRATION.md](04-registration.md) | Full registration flow with trust signals |
 | [EXAMPLES.md](03-examples.md) | Annotated handler examples per business type |
 | [Agent Deployment Flow](../architecture/agent-deployment-flow.md) | End-to-end deployment path |
-| [How Gjall Works](../how-gjall-works.md) | Full end-to-end technical walkthrough |
+| [How Gjallar Works](../how-gjallar-works.md) | Full end-to-end technical walkthrough |
 
 ---
 

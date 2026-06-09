@@ -1,11 +1,11 @@
-"""`gjall` command-line interface.
+"""`gjallar` command-line interface.
 
 Four subcommands keep the zero-to-live path short:
 
-    gjall init    scaffold a NEW agent project in a directory
-    gjall wrap    generate an adapter file for an EXISTING agent
-    gjall dev     run ./main.py locally
-    gjall verify  probe a running agent for Gjall compliance
+    gjallar init    scaffold a NEW agent project in a directory
+    gjallar wrap    generate an adapter file for an EXISTING agent
+    gjallar dev     run ./main.py locally
+    gjallar verify  probe a running agent for Gjallar compliance
 
 Design principles:
 
@@ -18,7 +18,7 @@ Design principles:
   Dockerfile is host-agnostic; we intentionally do NOT ship host-specific
   configs (fly.toml, render.yaml, railway.json) — they bias the operator
   into one host. Operators run the host's own init against the container.
-- `wrap` generates a single adapter file (gjall_deploy.py) for existing
+- `wrap` generates a single adapter file (gjallar_deploy.py) for existing
   projects — it does NOT overwrite Dockerfile, requirements.txt, or README.
 """
 
@@ -31,22 +31,22 @@ import sys
 import time
 from pathlib import Path
 
-from gjall import __version__
-from gjall import analyzer as _analyzer
-from gjall import telemetry as _telemetry
-from gjall.analyzer import AnalysisProposal, AnalyzerError
+from gjallar import __version__
+from gjallar import analyzer as _analyzer
+from gjallar import telemetry as _telemetry
+from gjallar.analyzer import AnalysisProposal, AnalyzerError
 
 # Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
-# (the value carried in events is the SDK version, not "the version of gjall").
+# (the value carried in events is the SDK version, not "the version of gjallar").
 _SDK_VERSION = __version__
-from gjall._init_templates import (
+from gjallar._init_templates import (
     DOCKERFILE,
     ENV_EXAMPLE,
     MAIN_PY_TEMPLATES,
     readme,
 )
-from gjall.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
-from gjall.wrap_detection import (
+from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+from gjallar.wrap_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
     detect_workspace_subprojects,
@@ -55,11 +55,11 @@ from gjall.wrap_detection import (
 
 # ---------------------------------------------------------------------------
 # Terminal color helpers — re-exported from ``_term`` so tests that
-# import ``gjall.cli._ok``, ``cli._BOLD`` etc. keep working.
+# import ``gjallar.cli._ok``, ``cli._BOLD`` etc. keep working.
 # Lives in its own module so ``_proposal_editor`` and any future CLI
 # submodule can share the ANSI codes without depending on ``cli`` itself.
 # ---------------------------------------------------------------------------
-from gjall._term import (
+from gjallar._term import (
     _BLUE,
     _BOLD,
     _CYAN,
@@ -85,22 +85,22 @@ def _slug(name: str) -> str:
 
 # ``init`` subcommand + its directory-detection helpers live in their
 # own module. Re-export so tests + main() can keep importing from
-# ``gjall.cli`` unchanged.
-from gjall._init_cmd import (  # noqa: E402  (cluster import — see header)
+# ``gjallar.cli`` unchanged.
+from gjallar._init_cmd import (  # noqa: E402  (cluster import — see header)
     _detect_existing_project,
     _looks_empty,
     cmd_init,
 )
 # ``dev`` subcommand.
-from gjall._dev_cmd import cmd_dev  # noqa: E402
+from gjallar._dev_cmd import cmd_dev  # noqa: E402
 # ``verify`` subcommand + its url helpers.
-from gjall._verify_cmd import (  # noqa: E402
+from gjallar._verify_cmd import (  # noqa: E402
     _is_localhost,
     _origin,
     cmd_verify,
 )
-# ``spec`` subcommand — prints the Gjall protocol spec to stdout.
-from gjall._spec_cmd import cmd_spec  # noqa: E402
+# ``spec`` subcommand — prints the Gjallar protocol spec to stdout.
+from gjallar._spec_cmd import cmd_spec  # noqa: E402
 
 
 def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> str:
@@ -243,7 +243,7 @@ def _atomic_write(path: Path, content: str) -> None:
 
 # Per-framework adapter-template fallback blocks + import-line renderer
 # live in their own module. Re-export keeps test imports stable.
-from gjall._adapter_blocks import (  # noqa: E402
+from gjallar._adapter_blocks import (  # noqa: E402
     _AGENT_IMPORT_FALLBACK_BLOCKS,
     _render_agent_import_block,
 )
@@ -273,9 +273,9 @@ def _should_use_hosted_analyzer(args: argparse.Namespace) -> bool:
 
 # Proposal preview + editor flow lives in its own module so this file
 # can focus on the wrap/init/dev orchestration. Re-export keeps test
-# imports (e.g. ``from gjall.cli import _edit_proposal_in_editor``)
+# imports (e.g. ``from gjallar.cli import _edit_proposal_in_editor``)
 # working unchanged.
-from gjall._proposal_editor import (
+from gjallar._proposal_editor import (
     _confidence_banner,
     _edit_proposal_in_editor,
     _GUI_EDITOR_WAIT_FLAGS,
@@ -290,7 +290,7 @@ from gjall._proposal_editor import (
 def _print_workspace_error(
     subprojects: list[tuple[str, list[str]]],
 ) -> None:
-    """Print the actionable error when the operator runs ``gjall wrap``
+    """Print the actionable error when the operator runs ``gjallar wrap``
     in a monorepo workspace instead of inside a specific agent project.
 
     Lists each detected subproject + its framework so the operator can
@@ -309,22 +309,22 @@ def _print_workspace_error(
         else:
             print(f"    - {name}    (framework: custom / undetected)")
     print()
-    print("  gjall wrap needs to run INSIDE the specific agent's")
-    print("  directory (so the generated gjall_deploy.py lands next to")
+    print("  gjallar wrap needs to run INSIDE the specific agent's")
+    print("  directory (so the generated gjallar_deploy.py lands next to")
     print("  the code it wraps). Pick one and cd into it first:")
     print()
     example = subprojects[0][0]
     print(f"    cd {example}")
-    print( "    gjall wrap")
+    print( "    gjallar wrap")
     print()
 
 
 def _print_http_framework_removed_error() -> None:
     """Print the helpful error shown when someone invokes
-    ``gjall wrap --framework http`` post-0.9.0.
+    ``gjallar wrap --framework http`` post-0.9.0.
 
     The HTTP shim template was removed in 0.9.0 — see CHANGELOG and
-    ``docs/protocols/Gjall-migration-http-shim.md`` for rationale. This
+    ``docs/protocols/Gjallar-migration-http-shim.md`` for rationale. This
     helper centralizes the "what to do instead" message so the wrap
     CLI surfaces three concrete migration paths instead of just
     "unknown framework" boilerplate.
@@ -336,22 +336,22 @@ def _print_http_framework_removed_error() -> None:
     print("     already-deployed agent. Doubled infra surface, added 50-100ms")
     print("     per invoke for no architectural benefit. Migrate to one of:")
     print()
-    print("     1. Mount Gjall routes into your existing FastAPI app:")
-    print("          from gjall import build_agent")
-    print("          app.mount('/gjall', build_agent(...).create_app())")
+    print("     1. Mount Gjallar routes into your existing FastAPI app:")
+    print("          from gjallar import build_agent")
+    print("          app.mount('/gjallar', build_agent(...).create_app())")
     print()
-    print("     2. Implement the Gjall spec in your existing language (2 HTTP")
+    print("     2. Implement the Gjallar spec in your existing language (2 HTTP")
     print("        routes, no Python dependency required):")
-    print("          run `gjall spec` to print the spec, or see")
-    print("          docs/protocols/GJALL-spec.md")
+    print("          run `gjallar spec` to print the spec, or see")
+    print("          docs/protocols/GJALLAR-spec.md")
     print()
     print("     3. Use a framework-native template:")
     print(
-        f"          gjall wrap --framework "
+        f"          gjallar wrap --framework "
         f"<{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>"
     )
     print()
-    print("     Full migration guide: docs/protocols/Gjall-migration-http-shim.md")
+    print("     Full migration guide: docs/protocols/Gjallar-migration-http-shim.md")
     print()
 
 
@@ -422,7 +422,7 @@ def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] |
             else:
                 print(f"  detected: {framework}")
             print(
-                "  (override with: gjall wrap --framework "
+                "  (override with: gjallar wrap --framework "
                 f"{'|'.join(sorted(SUPPORTED_FRAMEWORKS))})"
             )
         elif len(detected) > 1:
@@ -430,7 +430,7 @@ def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] |
             # ADK and a CrewAI agent. The user must pick.
             print(
                 f"  multiple frameworks detected: {', '.join(detected)}.\n"
-                f"  re-run with: gjall wrap --framework "
+                f"  re-run with: gjallar wrap --framework "
                 f"<{'|'.join(detected)}>"
             )
             return 1
@@ -438,7 +438,7 @@ def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] |
             framework = "custom"
             print(
                 "  no framework auto-detected — using 'custom' (blank stub).\n"
-                "  override with: gjall wrap --framework "
+                "  override with: gjallar wrap --framework "
                 f"<{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>"
             )
     template, default_filename, extra_deps = ADAPTER_TEMPLATES[framework]
@@ -586,9 +586,9 @@ def _print_network_error_hint(reason_suffix: str) -> None:
     # http://localhost:8000. If we hit a connection-refused / network
     # error there, the operator probably hasn't booted their local
     # backend. Surface the canonical "how to run it locally" command.
-    if "localhost" in tried and "GJALL_API_BASE" not in os.environ:
+    if "localhost" in tried and "GJALLAR_API_BASE" not in os.environ:
         print(
-            f"     {_DIM}is your local API running? from the gjall-api "
+            f"     {_DIM}is your local API running? from the gjallar-api "
             f"repo:{_RESET}"
         )
         print(
@@ -598,7 +598,7 @@ def _print_network_error_hint(reason_suffix: str) -> None:
 
 def _print_login_failure_next_steps() -> None:
     """The two-line next-step footer shown after any device_login failure."""
-    print(f"     {_DIM}re-run `gjall wrap` once you've resolved the issue,{_RESET}")
+    print(f"     {_DIM}re-run `gjallar wrap` once you've resolved the issue,{_RESET}")
     print(f"     {_DIM}or pass `--no-llm` / `--name ...` to skip auto-generate.{_RESET}")
 
 
@@ -622,7 +622,7 @@ def _ensure_login_for_wrap() -> bool:
     diagnostic rather than this guard masking it behind a generic "couldn't
     log in" message.
     """
-    from gjall import auth as _auth
+    from gjallar import auth as _auth
 
     token = _auth.load_token()
     if token is not None:
@@ -643,12 +643,12 @@ def _ensure_login_for_wrap() -> bool:
                 return True
 
     # No valid token on disk. Run the device-code flow inline so the user
-    # doesn't have to bounce between `gjall login` and `gjall wrap`.
+    # doesn't have to bounce between `gjallar login` and `gjallar wrap`.
     print()
     print(_hint(f"{_BOLD}AI auto-generate needs you to log in.{_RESET}"))
     print(f"     {_DIM}One-time browser handshake — future wraps reuse the saved token.{_RESET}")
     try:
-        token = _auth.device_login(command_hint="gjall wrap")
+        token = _auth.device_login(command_hint="gjallar wrap")
     except _auth.AuthError as exc:
         suffix = f": {exc.detail}" if exc.detail else ""
         print(_err(f"login failed: {exc.reason}{suffix}"))
@@ -691,7 +691,7 @@ def _looks_like_html_response(body: str) -> bool:
 
     Used to distinguish "API returned an error" from "the request hit a
     web server, not the API." The latter means the operator's
-    ``GJALL_API_BASE`` is misconfigured OR the production deployment
+    ``GJALLAR_API_BASE`` is misconfigured OR the production deployment
     is missing at the URL the SDK hardcodes as default — both real
     failure modes that we can surface with a specific hint instead of
     a generic "server-error" line.
@@ -729,11 +729,11 @@ def _try_hosted_analyzer(
 
     Prints status banners. Never raises.
     """
-    from gjall import auth as _auth
+    from gjallar import auth as _auth
 
     token = _auth.load_token()
     if token is None:
-        return None, "no-token"  # caller surfaces the "gjall login" hint
+        return None, "no-token"  # caller surfaces the "gjallar login" hint
 
     # Refresh transparently if near expiry
     try:
@@ -741,7 +741,7 @@ def _try_hosted_analyzer(
     except _auth.AuthError as exc:
         if exc.reason == "unauthorized":
             print(_warn("your saved token is no longer valid (server says revoked or expired)."))
-            print(_warn(f"   run {_BOLD}gjall login{_RESET} to re-authenticate."))
+            print(_warn(f"   run {_BOLD}gjallar login{_RESET} to re-authenticate."))
             return None, "unauthorized"
         print(_warn(f"couldn't refresh auth token ({exc.reason}); filling in manually."))
         return None, "refresh-failed"
@@ -760,14 +760,14 @@ def _try_hosted_analyzer(
 
     print(f"    {_DIM}{len(context.files)} files, ~{context.estimated_tokens:,} tokens{_RESET}")
     # Show the actual API base URL (not a hardcoded literal) so the
-    # operator can spot misconfiguration. When GJALL_API_BASE is
+    # operator can spot misconfiguration. When GJALLAR_API_BASE is
     # set to a non-default URL (local dev stack, staging, or a stale
     # override pointing at a website), the log will surface it
-    # immediately instead of pretending we hit api.gjall.io.
+    # immediately instead of pretending we hit api.gjallar.io.
     api_base = _analyzer._api_base()
     override_note = ""
-    if "GJALL_API_BASE" in os.environ:
-        override_note = f" {_DIM}(via GJALL_API_BASE env var){_RESET}"
+    if "GJALLAR_API_BASE" in os.environ:
+        override_note = f" {_DIM}(via GJALLAR_API_BASE env var){_RESET}"
     print(_ok(
         f"analyzing ({api_base}, this can take up to 10s)...{override_note}"
     ))
@@ -780,7 +780,7 @@ def _try_hosted_analyzer(
         )
     except _analyzer.AnalyzerError as exc:
         if exc.reason == "unauthorized":
-            print(_warn(f"token rejected by server — run {_BOLD}gjall login{_RESET} again."))
+            print(_warn(f"token rejected by server — run {_BOLD}gjallar login{_RESET} again."))
             return None, exc.reason
         if exc.reason == "rate-limited":
             print(_warn("daily limit hit (20/day per account). Resets at UTC midnight."))
@@ -796,7 +796,7 @@ def _try_hosted_analyzer(
         print(_warn(msg))
         # Specific diagnostic: HTML response on a server-error means the
         # request reached a WEB SERVER (not the FastAPI app). Operators
-        # in this case usually have GJALL_API_BASE pointing at the
+        # in this case usually have GJALLAR_API_BASE pointing at the
         # marketing site by accident, OR the production API is missing
         # at the configured URL. Surface the URL + a one-line fix path
         # so they don't have to grep the SDK source.
@@ -805,20 +805,20 @@ def _try_hosted_analyzer(
             print()
             print(_warn(f"  HINT: the response was HTML, not JSON — {api_base}"))
             print(_warn( "        is serving a WEB PAGE (marketing site / proxy /"))
-            print(_warn( "        Next.js app), not the Gjall FastAPI backend."))
-            if "GJALL_API_BASE" in os.environ:
+            print(_warn( "        Next.js app), not the Gjallar FastAPI backend."))
+            if "GJALLAR_API_BASE" in os.environ:
                 # Operator set an override that's pointing at the wrong
                 # service. Localhost-first default means the recovery
                 # is usually "unset and start the local backend."
                 print(_warn(
-                    "        your GJALL_API_BASE env var is set — check it:"
+                    "        your GJALLAR_API_BASE env var is set — check it:"
                 ))
                 print(_warn(
-                    "        echo $GJALL_API_BASE   "
+                    "        echo $GJALLAR_API_BASE   "
                     "# probably pointing at a website, not the API"
                 ))
                 print(_warn(
-                    "        unset GJALL_API_BASE   "
+                    "        unset GJALLAR_API_BASE   "
                     "# to use the default (http://localhost:8000)"
                 ))
             else:
@@ -826,7 +826,7 @@ def _try_hosted_analyzer(
                 # Unusual — usually that means something else is squatting
                 # port 8000 (e.g., a different dev server / proxy).
                 print(_warn(
-                    "        nothing Gjall-shaped is on port 8000 — what's"
+                    "        nothing Gjallar-shaped is on port 8000 — what's"
                 ))
                 print(_warn(
                     "        listening there? confirm with:"
@@ -835,7 +835,7 @@ def _try_hosted_analyzer(
                     "        lsof -i :8000"
                 ))
                 print(_warn(
-                    "        # then start the Gjall API:"
+                    "        # then start the Gjallar API:"
                 ))
                 print(_warn(
                     "        uvicorn app.main:app --reload"
@@ -851,10 +851,10 @@ def _try_hosted_analyzer(
 
 def cmd_login(args: argparse.Namespace) -> int:
     """Run the device-code login flow and persist the issued token."""
-    from gjall import auth as _auth
+    from gjallar import auth as _auth
 
     try:
-        token = _auth.device_login(command_hint="gjall login")
+        token = _auth.device_login(command_hint="gjallar login")
     except _auth.AuthError as exc:
         suffix = f": {exc.detail}" if exc.detail else ""
         print(_err(f"login failed: {exc.reason}{suffix}"))
@@ -866,8 +866,8 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 
 def cmd_logout(args: argparse.Namespace) -> int:
-    """Revoke the local token + clear ~/.config/gjall/credentials.json."""
-    from gjall import auth as _auth
+    """Revoke the local token + clear ~/.config/gjallar/credentials.json."""
+    from gjallar import auth as _auth
 
     token = _auth.load_token()
     if token is None:
@@ -883,16 +883,16 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     """Generate an adapter file for an EXISTING agent.
 
     Unlike ``init`` this does not create a new project directory. It drops a
-    single ``gjall_deploy.py`` file into the current directory and
-    (optionally) adds ``gjall`` plus any framework-specific extras to
+    single ``gjallar_deploy.py`` file into the current directory and
+    (optionally) adds ``gjallar`` plus any framework-specific extras to
     ``requirements.txt``. Your existing code, Dockerfile, CI, and tests stay
     exactly as they were.
     """
-    print("\n  gjall wrap — adapter for an existing agent\n")
+    print("\n  gjallar wrap — adapter for an existing agent\n")
 
     # First-run telemetry opt-in. Silent for users who've already decided
-    # (either via a saved config or an explicit GJALL_TELEMETRY env var).
-    env_decided = os.environ.get("GJALL_TELEMETRY", "").strip().lower() in (
+    # (either via a saved config or an explicit GJALLAR_TELEMETRY env var).
+    env_decided = os.environ.get("GJALLAR_TELEMETRY", "").strip().lower() in (
         "on",
         "off",
     )
@@ -1014,7 +1014,7 @@ def _commit_wrap_output(
     All file operations are local; this never makes a network call.
     """
     # Create parent directories if the user asked for a nested path
-    # (e.g. --out deploy/gjall.py). Never creates the project root.
+    # (e.g. --out deploy/gjallar.py). Never creates the project root.
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(out_path, rendered)
 
@@ -1026,7 +1026,7 @@ def _commit_wrap_output(
     )
 
     # Maintain requirements.txt if one exists — don't clobber, just append.
-    _ensure_requirement("gjall")
+    _ensure_requirement("gjallar")
     for dep in extra_deps:
         _ensure_requirement(dep)
 
@@ -1039,7 +1039,7 @@ def _commit_wrap_output(
     print(f"  {_BOLD}next:{_RESET}")
     print(f"    1. Open {_BOLD}{out_path}{_RESET} and replace any remaining TODOs.")
     print(f"    2. {_DIM}python{_RESET} {out_path}")
-    print(f"    3. {_DIM}gjall verify{_RESET} http://localhost:8080")
+    print(f"    3. {_DIM}gjallar verify{_RESET} http://localhost:8080")
     print()
 
 
@@ -1071,17 +1071,17 @@ def _ensure_requirement(pkg: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="gjall", description="Gjall CLI — scaffold, run, verify."
+        prog="gjallar", description="Gjallar CLI — scaffold, run, verify."
     )
     parser.add_argument(
-        "--version", action="version", version=f"gjall {__version__}"
+        "--version", action="version", version=f"gjallar {__version__}"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     login_p = sub.add_parser(
-        "login", help="authenticate the CLI against the Gjall API "
+        "login", help="authenticate the CLI against the Gjallar API "
                       "(default: http://localhost:8000, override with "
-                      "$GJALL_API_BASE)",
+                      "$GJALLAR_API_BASE)",
     )
     login_p.set_defaults(func=cmd_login)
 
@@ -1138,7 +1138,7 @@ def main(argv: list[str] | None = None) -> int:
              "previewing what would be generated before committing.",
     )
     wrap_p.add_argument(
-        "--out", help="output file path (default: gjall_deploy.py)"
+        "--out", help="output file path (default: gjallar_deploy.py)"
     )
     wrap_p.add_argument(
         "--force", action="store_true", help="overwrite the output file if it exists"
@@ -1150,14 +1150,14 @@ def main(argv: list[str] | None = None) -> int:
     dev_p.set_defaults(func=cmd_dev)
 
     verify_p = sub.add_parser(
-        "verify", help="probe a running agent for Gjall compliance"
+        "verify", help="probe a running agent for Gjallar compliance"
     )
     verify_p.add_argument("url", help="base URL of the running agent (e.g. http://localhost:8080)")
     verify_p.set_defaults(func=cmd_verify)
 
     spec_p = sub.add_parser(
         "spec",
-        help="print the Gjall protocol spec (for implementing Gjall in any language)",
+        help="print the Gjallar protocol spec (for implementing Gjallar in any language)",
     )
     spec_p.set_defaults(func=cmd_spec)
 
