@@ -12,7 +12,7 @@ Every Gjallar agent ships exactly two HTTP surfaces:
 | URL | Purpose |
 |-----|---------|
 | `GET /.well-known/gjallar.json` | Agent card — discovery metadata. Doubles as the canonical liveness signal. |
-| `POST /a2a` | JSON-RPC 2.0 dispatcher. Handles `message/send` (A2A standard) and `agenthub/self_evaluate` (Gjallar-defined, optional). |
+| `POST /a2a` | JSON-RPC 2.0 dispatcher. Handles `message/send` (A2A standard) — the ONLY method as of 0.8.0. |
 
 There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is computed centrally by Gjallar from the card's declared capabilities (sub-millisecond, no HTTP). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).
 
@@ -22,8 +22,16 @@ There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Signal is co
 
 | Method | Required? | Budget | Purpose |
 |--------|-----------|--------|---------|
-| `message/send` | **REQUIRED** | 120s (`ahp_invoke_timeout`) | A2A standard task execution |
-| `agenthub/self_evaluate` | OPTIONAL | 20s (`ahp_evaluate_timeout`) | Agent's own confidence rating for broadcast funnel. Return JSON-RPC `-32601` (Method not found) and Gjallar falls back to a default capability-match response. |
+| `message/send` | **REQUIRED** | 120s real task / 20s self-eval (`gjallar_invoke_timeout` / `gjallar_evaluate_timeout`) | A2A standard task execution. Self-evaluation rides inside the SAME method (see below) — there is no separate evaluate method. |
+
+As of **0.8.0** the Gjallar-defined `agenthub/self_evaluate` JSON-RPC method was
+**removed**. Self-evaluation now travels inside `message/send`, flagged by
+`params.metadata.gjallar.intent="self_evaluate"`: Gjallar embeds a structured
+prompt + JSON-format spec in the message text, the agent's normal handler
+processes it, and Gjallar parses the JSON reply server-side. Operators implement
+nothing extra (optionally pass `serve(eval_llm=fn)` for a cheaper dedicated
+handler). Agents/clients that still send `agenthub/self_evaluate` get the
+standard `-32601` (Method not found).
 
 Source of truth for the wire format: `gjallar-api/app/services/agents/invoker.py::AgentA2AAdapter`.
 
@@ -57,7 +65,6 @@ Gjallar sends bodies that are strictly A2A 1.0 conformant:
         "contextId": "conv-7af3-...",
         "signalConfidence": 0.83,
         "category": "restaurant",
-        "userPreferences": ["prefers window seating"],
         "locale": "en-US",
         "turnIndex": 0,
         "invocationProof": { "...": "Ed25519-signed receipt" }
@@ -73,7 +80,7 @@ Gjallar sends bodies that are strictly A2A 1.0 conformant:
 |-------|-------|------------------|
 | `params.message.*` | A2A 1.0 spec | `messageId`, `role`, `parts`, `contextId`, `taskId`, `kind` |
 | `params.configuration.*` | A2A 1.0 spec | `acceptedOutputModes`, `blocking`, `historyLength` |
-| `params.metadata.gjallar.*` | Gjallar extension | `contextId` (mirrored), `signalConfidence`, `category`, `userPreferences`, `locale`, `turnIndex`, `invocationProof` |
+| `params.metadata.gjallar.*` | Gjallar extension | `contextId` (mirrored), `signalConfidence`, `category`, `locale`, `turnIndex`, `invocationProof` |
 
 The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusable on any A2A network: non-Gjallar callers simply omit the block, and our agents' A2A-standard fields still work.
 
@@ -112,43 +119,33 @@ Gjallar tolerates `part.type` from older agents but emits `part.kind` itself (A2
 
 ---
 
-## `agenthub/self_evaluate` — Wire Format
+## Self-evaluation — inside `message/send` (0.8.0+)
 
-Gjallar-defined method (not A2A spec), so params stay flat snake_case:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "method": "agenthub/self_evaluate",
-  "params": {
-    "task_id": "task-uuid-...",
-    "message": "I need a lawyer to review a contract",
-    "user_preferences": [],
-    "signal_confidence": 0.6,
-    "category": "law_firm",
-    "context_id": "conv-7af3-...",
-    "locale": "en-US"
-  }
-}
-```
-
-Expected agent response (`result` envelope):
+There is **no** `agenthub/self_evaluate` method (removed in 0.8.0). When Gjallar
+wants a candidate's self-assessment during the broadcast funnel, it sends a
+normal `message/send` carrying `params.metadata.gjallar.intent="self_evaluate"`.
+The message text contains a structured prompt that asks the agent to reply in a
+specific JSON shape, e.g.:
 
 ```json
 {
-  "jsonrpc": "2.0", "id": 1,
-  "result": {
-    "confidence": 0.92,
-    "reasoning": "Contract review is my primary specialty",
-    "capabilities_matched": ["contract_review", "consultation"],
-    "estimated_steps": 2,
-    "can_handle": true
-  }
+  "confidence": 0.92,
+  "reasoning": "Contract review is my primary specialty",
+  "capabilities_matched": ["contract_review", "consultation"],
+  "estimated_steps": 2
 }
 ```
 
-If the agent doesn't implement this method, return `-32601` and Gjallar plugs in a default capability-match response — the agent stays in the running without overstating fitness.
+The agent's **normal handler** processes this like any other message — its LLM
+follows the embedded instructions and emits the JSON in its reply text. Gjallar
+parses that reply server-side (`AgentA2AAdapter._parse_eval_response`); on a
+parse failure it falls back to a capability-intersection default, so the agent
+stays in the running without overstating fitness. Budget is 20s
+(`gjallar_evaluate_timeout`) vs 120s for real tasks.
+
+Operators implement nothing extra. For a cheaper dedicated path, pass
+`serve(eval_llm=fn)` — the SDK routes `intent="self_evaluate"` calls to `fn`
+instead of the main handler (see the quickstart).
 
 ---
 

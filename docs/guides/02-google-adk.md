@@ -71,8 +71,8 @@ Gjallar sends a strict A2A 1.0 envelope:
 - **`params.message.contextId`** — stable across all turns; use as ADK session_id
 - **`params.message.taskId`** — per-turn, useful for audit/receipt correlation
 - **`params.message.parts[].text`** — the user's message
-- **`params.metadata.gjallar.*`** — Gjallar extensions (`userPreferences`,
-  `locale`, `signalConfidence`, `turnIndex`, `category`, `invocationProof`)
+- **`params.metadata.gjallar.*`** — Gjallar extensions (`locale`,
+  `signalConfidence`, `turnIndex`, `category`, `invocationProof`)
 
 ---
 

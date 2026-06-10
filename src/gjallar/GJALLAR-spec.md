@@ -94,7 +94,6 @@ The single method Gjallar calls when invoking your agent.
     "metadata": {
       "gjallar": {
         "intent": "task",
-        "userPreferences": ["vegetarian"],
         "locale": "en-US"
       }
     }

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.13.0 (docs: drop userPreferences wire field) — 2026-06-09
+
+Documentation-only release coordinating with gjallar-api's TODO-SEC-1, which
+removed the `metadata.gjallar.userPreferences` field from the A2A wire (raw
+user memories are no longer shipped to external agents as structured data).
+
+### Changed
+- Removed `userPreferences` from all wire-format examples and the
+  `metadata.gjallar.*` field reference tables (quickstart, a2a-protocol,
+  GJALLAR-spec, google-adk guide). The field was **never parsed by the SDK** —
+  `server.py` only reads `intent` and `callback` from `metadata.gjallar` — so
+  this is a docs cutover, not a code change. Agents need no migration.
+
+### Backward compatibility
+- Wire-compatible with 0.12.0: the server simply stops *sending* an optional
+  field the SDK never read. `gjallar-api`'s `scripts/check_sdk_schema.py`
+  passes against both 0.12.0 and 0.13.0.
+
 ## 0.12.0 (rebrand: gjall → gjallar) — 2026-06-09
 
 The package, protocol, CLI, and wire identifiers are renamed from **gjall** to

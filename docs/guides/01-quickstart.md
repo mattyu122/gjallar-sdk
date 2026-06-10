@@ -59,7 +59,6 @@ Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
         "contextId": "conv-abc-123",
         "signalConfidence": 0.85,
         "category": "restaurant",
-        "userPreferences": ["vegetarian"],
         "locale": "en-US",
         "turnIndex": 0,
         "invocationProof": { "type": "Ed25519Signature2020", "...": "..." }
@@ -115,7 +114,6 @@ All optional. Use what you need; ignore the rest.
 | Field | Type | Purpose |
 |---|---|---|
 | `signalConfidence` | float (0.0-1.0) | Gjallar's pre-task confidence in selecting your agent. Use to calibrate your reply. |
-| `userPreferences` | string[] | Anonymized user memory snippets (e.g. `["vegetarian", "prefers window seats"]`). Use for personalization. |
 | `locale` | string | BCP 47 locale (`"en-US"`, `"ja-JP"`). Use to reply in the user's language. |
 | `turnIndex` | int | Zero-based turn position. Lets you detect "first turn" without a DB lookup. |
 | `category` | string | Broadcast industry category. Useful for multi-industry agents. |
