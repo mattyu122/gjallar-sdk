@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.13.1 (proof-of-life invocation logging) — 2026-06-19
+
+Observability-only release. No public API or wire-format change — fully
+wire-compatible with 0.13.0; `gjallar-api`'s `scripts/check_sdk_schema.py`
+passes unchanged and needs no pin bump.
+
+### Added
+- `server.py` now logs at INFO when the agent is invoked, making it visible in
+  the operator's console that the **Gjallar network** (not a random A2A/curl
+  caller) is driving the agent: shows `intent` (self-evaluate vs task), whether
+  the call carried a signed `invocationProof`, the context/task ids, the inbound
+  message, and the reply with elapsed-ms.
+- `serve()` attaches a `StreamHandler` to the `gjallar` logger (scoped, with
+  `propagate=False`) so those INFO lines actually reach the console — uvicorn
+  configures only its own loggers, so without this the lines were dropped.
+
 ## 0.13.0 (docs: drop userPreferences wire field) — 2026-06-09
 
 Documentation-only release coordinating with gjallar-api's TODO-SEC-1, which

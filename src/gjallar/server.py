@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -206,6 +207,30 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         gjallar_meta = params.get("metadata", {}).get("gjallar", {})
         is_eval = gjallar_meta.get("intent") == "self_evaluate"
 
+        # --- Proof-of-life logging --------------------------------------------
+        # Make it visible in the agent's console that the GJALLAR NETWORK is
+        # really invoking this agent. A request carrying ``metadata.gjallar``
+        # came from the Gjallar orchestrator (not a random A2A/curl client); an
+        # ``invocationProof`` means the call was cryptographically signed by the
+        # network. ``intent`` shows whether this is the broadcast self-eval pass
+        # or a real task. Logged at INFO so operators see it without DEBUG.
+        _intent = "self_evaluate" if is_eval else "task"
+        if gjallar_meta:
+            logger.info(
+                "<== GJALLAR NETWORK invoked this agent | intent=%s | context=%s task=%s "
+                "| invocationProof=%s | msg=%r",
+                _intent, session.id[:8], session.task_id[:8],
+                "present(signed)" if gjallar_meta.get("invocationProof") else "absent",
+                text[:140],
+            )
+        else:
+            logger.info(
+                "<== A2A invoke (no gjallar metadata; direct/non-network caller) "
+                "| task=%s | msg=%r",
+                session.task_id[:8], text[:140],
+            )
+        _t0 = time.perf_counter()
+
         # Stash the history-callback token (if Gjallar sent one) for the
         # duration of this handler call so the handler can use
         # ``gjallar.history.fetch()`` without token wrangling. Scoped via
@@ -237,6 +262,13 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         finally:
             _reset_callback(cb_reset)
 
+        logger.info(
+            "==> replied to %s | task=%s intent=%s elapsed=%dms len=%d | reply=%r",
+            "GJALLAR NETWORK" if gjallar_meta else "caller",
+            session.task_id[:8], _intent,
+            int((time.perf_counter() - _t0) * 1000),
+            len(response_text), response_text[:140],
+        )
         return JSONResponse({
             "jsonrpc": "2.0",
             "id": rpc_id,

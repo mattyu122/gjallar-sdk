@@ -308,6 +308,7 @@ def serve(
     (e.g. to deploy under gunicorn / hypercorn / a parent FastAPI), call
     ``build_agent(...).create_app()`` directly.
     """
+    import logging
     import os
 
     import uvicorn
@@ -352,5 +353,21 @@ def serve(
         eval_llm=eval_llm,
     )
     app = agent.create_app()
+
+    # Make the SDK's own INFO logs reach the console. uvicorn configures only
+    # its own loggers, so without this the ``gjallar.*`` logger falls back to
+    # WARNING and the server.py proof-of-life lines (showing the Gjallar network
+    # invoking this agent) are silently dropped. Scoped to the ``gjallar``
+    # logger so we never clobber an operator's root logging setup.
+    _gjlogger = logging.getLogger("gjallar")
+    if not any(isinstance(h, logging.StreamHandler) for h in _gjlogger.handlers):
+        _h = logging.StreamHandler()
+        _h.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s [gjallar] %(message)s", "%H:%M:%S")
+        )
+        _gjlogger.addHandler(_h)
+    _gjlogger.setLevel(getattr(logging, str(log_level).upper(), logging.INFO))
+    _gjlogger.propagate = False
+
     _print_banner(agent, host, port)
     uvicorn.run(app, host=host, port=port, log_level=log_level)
