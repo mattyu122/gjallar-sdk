@@ -466,3 +466,47 @@ def test_build_agent_rejects_removed_on_evaluate_kwarg():
             handler=lambda m: "ok",
             on_evaluate=lambda req: {"confidence": 0.7, "can_handle": True},
         )
+
+
+# --- iteration 1: public surface ---------------------------------------------
+
+
+def test_public_exports_present():
+    import gjallar
+
+    for name in ("Capability", "CapabilitySpec", "Probe", "Assertion", "Rubric", "HarnessConfig"):
+        assert hasattr(gjallar, name), name
+
+
+def test_build_agent_accepts_security_kwargs():
+    from gjallar import build_agent
+
+    agent = build_agent(
+        name="B", handler=lambda m: "ok",
+        signature_mode="open", rate_limit="10/min", max_message_bytes=1000,
+    )
+    assert agent._harness_config.signature_mode == "open"
+    assert agent._harness_config.rate_limit == "10/min"
+    assert agent._harness_config.max_message_bytes == 1000
+
+
+def test_rate_limit_none_disables_via_kwarg():
+    from gjallar import build_agent
+
+    agent = build_agent(name="B", handler=lambda m: "ok", rate_limit=None)
+    assert agent._harness_config.rate_limit is None
+
+
+def test_define_agent_wires_actions_public_url_and_brain():
+    from gjallar import Action, Probe, define_agent
+
+    agent = define_agent(
+        name="Bella",
+        public_url="https://bella.example.com",
+        actions=[Action(id="menu", behavior="b",
+                        probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        brain=lambda m: "ok",
+    )
+    assert agent._harness_config.public_url == "https://bella.example.com"
+    assert "menu" in agent._capability_specs
+    assert agent.get_card("https://bella.example.com")["capabilities"][0]["id"] == "menu"

@@ -1,5 +1,197 @@
 # Changelog
 
+## 0.18.0 (Cross-session memory — automatic recall, Seam B) — Unreleased
+
+L3 conversation memory for agents that talk to a customer many times. The recent
+window already rides inline in the message and `history.fetch()` pulls older turns
+of the *current* conversation (L1/L2). Cross-session memory adds the L3 layer:
+semantic retrieval over the customer's *past* conversations, returning a rolling
+summary + top-k relevant snippets — never a raw transcript dump.
+
+**Automatic by default — no `history.recall()` boilerplate.** When the network
+grants recall (the customer consented), the harness retrieves the relevant memory
+and **prepends it to the message before your handler runs**, exactly like the
+network already bundles the current conversation's history inline. The agent
+author writes a plain handler and the customer's past "just shows up". Opt out
+with `HarnessConfig(auto_recall=False)`; call `history.recall()` yourself only for
+a structured result or a custom query.
+**SDK side only** — the recall endpoint, the per-customer summary/embedding
+pipeline, and the customer-identity/consent model are the gjallar-api half
+(Seam B, cross-repo, not yet shipped).
+
+### Added
+- **Automatic recall injection** — `HarnessConfig.auto_recall` (default `True`).
+  The pipeline calls `history.recall_context()` after the input guard, on real
+  task turns only (eval probes are skipped), best-effort (a recall failure is
+  logged and never breaks the turn), prepending a `[REMEMBERED CONTEXT]` block to
+  the message. New helpers: `history.recall_context(query, *, k=5)` (never raises)
+  and `history.format_recall(recollection)`.
+- **`gjallar.history.recall(query, *, k=5)`** → `Recollection(summary, snippets)`.
+  Identity is **token-bound**: recall takes a query, never a customer/context id,
+  so an agent can only ever read the bound customer's memory (no cross-tenant
+  reach). Mirrors `fetch()`'s ContextVar gating and 401/403 → `PermissionError`
+  mapping. New names on `gjallar.history`: `recall`, `recall_available`,
+  `Recollection`.
+- **`history.recall_available()`** — true only when the network granted L3 (the
+  callback carries a `recall_url`). Lets a handler guard without catching.
+- **Consent gate via `Callback.recall_url`** — a new optional field on the
+  invocation callback (`metadata.gjallar.callback.recall_url`). Present only when
+  the customer consented to cross-session memory; absent ⇒ `recall()` refuses and
+  never touches the network. `fetch()` and the existing callback shape are
+  unchanged (additive field with an empty default).
+
+## 0.16.1 (signature verification works out of the box) — 2026-06-23
+
+Install simplification. `cryptography` (the Ed25519 library behind
+`signature_mode="strict"`) is now a **core dependency**, so `pip install gjallar`
+already includes signature verification — no extra to remember.
+
+### Changed
+- `cryptography>=42.0.0` moved from the optional `[crypto]` extra into core
+  `dependencies`. Security is no longer something you can forget to install.
+- The `[crypto]` extra is kept (now a no-op) and a `[signature]` alias added, so
+  `pip install 'gjallar[crypto]'` / `'gjallar[signature]'` still resolve and never
+  break for anyone using them.
+- The strict-without-crypto error now says "reinstall gjallar" rather than
+  "pip install 'gjallar[crypto]'" (the only way crypto is missing now is a manual
+  removal).
+
+## 0.16.0 (wrap on-ramp — harness-aware wrap + 2 new code-SDK targets) — 2026-06-22
+
+Makes `gjallar wrap` produce **verified, harnessed** agents (the supply funnel:
+convert existing agents into trusted Gjallar agents in one command). SDK-local —
+wrap itself needs no backend change; the bundled packaging `scopes` still
+carries the 0.15.0 Seam B gate, but a wrapped agent with probe-only Actions emits
+a clean card.
+
+### Changed
+- Every wrap template (`google-adk`, `google-adk-handler`, `langgraph`, `crewai`,
+  `openai-assistants`, `bedrock`, `custom`) now emits
+  `define_agent(brain=..., public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+  actions=...)` plus `agent.run(port=$PORT)` instead of a bare `serve()`. The
+  generated file ships secure-by-default, reads `GJALLAR_PUBLIC_URL` for strict
+  signature verification, and includes a commented `Action` + `Probe` scaffold so
+  the operator can make a capability provable.
+- The `wrap` next-steps banner now points to the harnessed path:
+  `python gjallar_deploy.py` → `gjallar verify --probes` → `gjallar publish`.
+
+### Added
+- **Two new wrap targets:** `openai-agents` (OpenAI Agents SDK, `Runner.run(...)
+  .final_output`) and `claude-agent-sdk` (Claude Agent SDK, `query(prompt=...)`
+  collecting `AssistantMessage`/`TextBlock` text), with detection markers
+  (`from agents import` / `from claude_agent_sdk import` or the matching deps).
+- `define_agent` gains an explicit `industry` param (forwarded to the card).
+
+### Deferred (separate track)
+- No-code platforms (n8n, Dify, Zapier) are not adapter-file targets and the
+  HTTP-bridge approach was removed in 0.9.0; they need a native protocol node and
+  are a separate roadmap item.
+
+## 0.15.0 (agent-as-app packaging, metadata-first) — 2026-06-22
+
+> **⚠️ Seam B gate — not publishable alone.** This release advertises `scopes`
+> on the agent card, so `gjallar-api`'s `GjallarCapability` must add that additive
+> field and `scripts/check_sdk_schema.py` must pass BEFORE the SDK is published
+> and re-pinned. The SDK changes are inert to the backend until then. See the
+> packaging plan + `COORDINATION.md`.
+
+First slice of "agent as app": declare verified, scoped actions and publish your
+agent as a network listing. Runtime-agnostic — the agent brain stays yours.
+Pricing is intentionally **not** modeled yet — agents prove usage first; a
+settlement layer (AP2/x402) is a separate later increment.
+
+### Added
+- **`Action`** = the rich `CapabilitySpec` (behavior + probe) plus `scopes`.
+  `scopes` are advertised on the card (so the network can surface the permissions
+  an action needs); `behavior`/`probe` stay registry-only. Exported: `Action`.
+- **`define_agent(name, public_url, actions, brain=...)`** — a runtime-agnostic
+  authoring entry. `brain` is any handler; `public_url` flows into the harness so
+  `signature_mode='auto'` resolves to strict for a real deployment.
+- **`gjallar publish <url> --email ...`** — probe-gated registration. Runs the
+  capability probes first and refuses to register if any is FAILING (the harness
+  gates the listing), then POSTs the card URL to the public
+  `/api/v1/registry/apply`, which fetches + verifies the card server-side.
+- Agents without scopes emit a byte-identical card (backward compatible); the
+  wire `Capability` model is unchanged.
+
+### Deferred (per the spec's non-goals)
+- Typed action input/output, payment settlement, framework wrap-adapters
+  (`wrap_langgraph`/`wrap_adk`/…), and intent-based smart routing.
+
+## 0.14.0 (harness iteration 1 — verifiable capabilities + security core) — 2026-06-22
+
+Turns the SDK from a thin protocol adapter into the first slice of an
+agent-building **harness**: safe/secure/reliable by default, with escape
+hatches. **No wire/card change** — `get_card()` output is byte-identical, so
+`gjallar-api`'s `scripts/check_sdk_schema.py` passes unchanged and needs no pin
+bump (a golden card-snapshot test enforces this).
+
+### Added — verifiable capabilities
+- New `CapabilitySpec` carries builder-local `behavior` + `probe`. A `Probe`
+  (`example_input` + an `Assertion`: `contains`/`regex`/`predicate`/`json_schema`,
+  or an optional `Rubric` LLM-judge) makes a capability *provable*.
+  **These are never serialized into the card** — they are the builder's harness.
+  The public `Capability` stays the wire model (`id`/`name`/`description`/`tags`)
+  so it remains a subset of the server's `GjallarCapability` (Seam-B contract #1,
+  a structural `model_fields` diff). `serve()` accepts strings, dicts,
+  `Capability`, and `CapabilitySpec` interchangeably. A new SDK test asserts
+  `Capability.model_fields == {id, name, description, tags}` so this can't drift.
+- `gjallar verify --probes` runs each probe end-to-end against the live agent,
+  drives a `not_started → active → passing` state machine (the harness, not the
+  declarer, owns the `passing` transition), prints a What/Why/Fix table, writes a
+  durable `.gjallar/probe_report.json`, and exits non-zero unless all pass.
+- `agent.verify_capabilities()` for programmatic/CI use.
+- New public exports: `Capability`, `Probe`, `Assertion`, `Rubric`, `HarnessConfig`.
+
+### Added — security core (secure defaults, all overridable)
+- The auto-server now composes a guard pipeline around the handler:
+  `Size → Rate → Signature → Input → handler → Output`. Every layer is
+  overridable/disable-able via `HarnessConfig` or `serve()` convenience kwargs
+  (`signature_mode`, `rate_limit`, `max_message_bytes`).
+- **invocationProof verification** (`signing.verify_invocation_proof`): verifies
+  the Ed25519 proof over JCS(claims) against Gjallar's **canonical** key resolved
+  from `did:web:gjallar.io` → `/.well-known/did.json` (never the embedded key —
+  that is a forgery hole), then binds the proof to the call via
+  `messageHash`/`taskId`/`agentDid` and rejects replayed nonces. Pinned by a
+  golden vector generated from `gjallar-api`'s own signer.
+- `signature_mode`: `auto` | `open` | `warn` | `strict`. **`auto` decides from
+  the agent's own config, never the caller's socket IP** (which is `127.0.0.1`
+  for all traffic behind a same-host reverse proxy and would fail open):
+  `public_url` set → strict; unset → warn (local dev, with a one-time
+  "signatures NOT enforced" warning). Strict requires `public_url`; the
+  `cryptography` library that verifies the signature ships as a core dependency
+  (see 0.16.1), so plain `pip install gjallar` already has it.
+- In-process size limit (413) and sliding-window rate limit (429), keyed on the
+  **client IP** (never the unsigned, attacker-rotatable `contextId`), with an
+  LRU-bounded key space. A hard `max_body_bytes` (1 MB) caps the raw HTTP body
+  *before* JSON parsing (streamed, so a chunked flood is bounded too).
+- Replay defense uses a **TTL- and size-bounded** nonce cache (wires
+  `nonce_cache_ttl_s`), so it can't grow without limit.
+- Guard rejections carry a structured **What/Why/Fix** + a correlating
+  `request_id` (the seed of harness-owned observability).
+
+### Security hardening (post-build adversarial review)
+A 7-lens red-team confirmed the cryptographic core is sound (forgery rejection
+holds, stronger than the server's own helper) and surfaced policy/resource
+fixes, all folded in before release: the IP-based `auto` downgrade is replaced
+with config-based resolution; the rate limiter no longer keys on a rotatable
+field and is memory-bounded; the nonce cache is TTL/size-bounded; the request
+body is capped pre-parse; DID resolution gained a failure negative-cache +
+`raise_for_status` + response-size cap; structural-completeness checks reject
+malformed proofs; and verbatim user message/reply content moved from INFO to
+DEBUG logging (no PII to log sinks by default).
+
+### Notes
+- Default runtime behavior changes once you set `public_url`: unsigned calls are
+  rejected (`401`). Stage with `signature_mode="warn"`, or opt out with `"open"`.
+  Local dev (no `public_url`) is unaffected.
+- Handler exceptions keep the existing sanitized error envelope (class name only,
+  no payload leak) — failures are signaled, not masqueraded as success.
+- Known limits (conscious, iteration 1): probes assert on the reply string only,
+  not side effects (lecture-10; Pillar-3 extension); and replay is bounded by the
+  nonce TTL within a single process — a signed freshness field + shared nonce
+  store (durable cross-replica replay defense) is a later coordinated change.
+
 ## 0.13.1 (proof-of-life invocation logging) — 2026-06-19
 
 Observability-only release. No public API or wire-format change — fully

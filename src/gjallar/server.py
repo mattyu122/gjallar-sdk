@@ -11,6 +11,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import Session
 
@@ -23,9 +24,12 @@ logger = logging.getLogger(__name__)
 def _extract_callback(gjallar_meta: dict) -> Callback | None:
     """Build a Callback from ``metadata.gjallar.callback``, or None.
 
-    Gjallar sends ``{url, token, expires_at}``. Both url and token are
-    required; a malformed or absent block yields None, in which case
-    ``history.fetch()`` raises a clear RuntimeError if the handler tries it.
+    Gjallar sends ``{url, token, expires_at}`` plus an optional ``recall_url``.
+    Both url and token are required; a malformed or absent block yields None, in
+    which case ``history.fetch()`` raises a clear RuntimeError if the handler
+    tries it. ``recall_url`` is present only when the network grants L3
+    cross-session memory (customer consented); absent ⇒ ``history.recall()`` is
+    locked for this invocation.
     """
     cb = gjallar_meta.get("callback")
     if not isinstance(cb, dict):
@@ -34,7 +38,13 @@ def _extract_callback(gjallar_meta: dict) -> Callback | None:
     if not url or not token:
         return None
     return Callback(
-        url=str(url), token=str(token), expires_at=str(cb.get("expires_at", ""))
+        url=str(url),
+        token=str(token),
+        # ``or ""`` collapses a JSON null to "" — ``str(None)`` would be the
+        # truthy string "None", which for recall_url would walk past the
+        # consent gate. The empty default keeps recall locked when not granted.
+        expires_at=str(cb.get("expires_at") or ""),
+        recall_url=str(cb.get("recall_url") or ""),
     )
 
 
@@ -83,7 +93,33 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
 
     @app.post("/a2a")
     async def handle_a2a(request: Request) -> JSONResponse:
-        body = await request.json()
+        # Hard body cap BEFORE parsing — a huge or chunked body must not be
+        # buffered/parsed into memory before any guard runs (transport DoS). We
+        # stream and stop reading the instant we exceed the cap. The in-handler
+        # SizeLimitGuard is a secondary check on the extracted message field.
+        max_body = (
+            agent._harness_config.max_body_bytes
+            if agent._harness_config is not None
+            else 1_048_576
+        )
+        raw = b""
+        async for chunk in request.stream():
+            raw += chunk
+            if max_body is not None and len(raw) > max_body:
+                return JSONResponse(
+                    {
+                        "error": f"request body exceeds the {max_body}-byte limit",
+                        "reason": "body_too_large",
+                        "request_id": str(uuid4()),
+                    },
+                    status_code=413,
+                )
+        try:
+            body = json.loads(raw) if raw else {}
+        except (ValueError, TypeError):
+            return JSONResponse({"error": "invalid JSON body", "reason": "bad_json"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body must be an object", "reason": "bad_json"}, status_code=400)
 
         # Direct-invoke form: ``{"message": "..."}`` → ``{"response": "..."}``.
         # Clients that don't want to wrangle a JSON-RPC envelope (scripts,
@@ -96,14 +132,14 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             and "method" not in body
             and "jsonrpc" not in body
         ):
-            return await _handle_direct_message(body)
+            return await _handle_direct_message(request, body)
 
         method = body.get("method", "")
         rpc_id = body.get("id", str(uuid4()))
         params = body.get("params", {})
 
         if method == "message/send":
-            return await _handle_message_send(rpc_id, params)
+            return await _handle_message_send(request, rpc_id, params)
 
         if method == "tasks/get":
             return JSONResponse({
@@ -125,7 +161,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         })
 
-    async def _handle_direct_message(body: dict) -> JSONResponse:
+    async def _handle_direct_message(request: Request, body: dict) -> JSONResponse:
         """Flat ``{"message": ...}`` → flat ``{"response": ...}`` invoke.
 
         No JSON-RPC envelope either direction. Useful for curl, smoke
@@ -136,15 +172,36 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             id=str(body.get("session_id") or body.get("sessionId") or uuid4()),
             task_id=str(body.get("task_id") or body.get("taskId") or uuid4()),
         )
+        request_id = str(uuid4())
+        client_ip = request.client.host if request.client else "unknown"
 
         try:
-            response_text = agent.handle_invoke(message, session)
+            response_text = agent._pipeline().run(
+                message=message,
+                session=session,
+                client_ip=client_ip,
+                gjallar_meta={},
+                request_id=request_id,
+                is_eval=False,
+            )
+        except _HarnessReject as hr:
+            # Guard rejection (size/rate/signature) — actionable what/why/fix.
+            return JSONResponse(
+                {
+                    "error": hr.what,
+                    "reason": hr.reason,
+                    "why": hr.why,
+                    "fix": hr.fix,
+                    "request_id": hr.request_id,
+                },
+                status_code=hr.http_status,
+            )
         except Exception as e:
             # Server-side gets the full traceback; the wire body gets the
             # exception class name only. The handler exception body could
             # carry user data / internal paths / secrets, and Gjallar or
             # any other caller has no need for that detail.
-            logger.exception("Agent invoke failed (direct shape)")
+            logger.exception("Agent invoke failed (direct shape) req=%s", request_id)
             return JSONResponse(
                 {"error": f"Internal handler error ({type(e).__name__})"},
                 status_code=500,
@@ -155,7 +212,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             "taskId": session.task_id,
         })
 
-    async def _handle_message_send(rpc_id: Any, params: dict) -> JSONResponse:
+    async def _handle_message_send(request: Request, rpc_id: Any, params: dict) -> JSONResponse:
         """Handle A2A message/send — the main agent invocation."""
         message_data = params.get("message", {})
         parts = message_data.get("parts", [])
@@ -215,20 +272,24 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # network. ``intent`` shows whether this is the broadcast self-eval pass
         # or a real task. Logged at INFO so operators see it without DEBUG.
         _intent = "self_evaluate" if is_eval else "task"
+        # INFO logs metadata only (no message content) so the operator's log
+        # sink never receives user PII by default; the verbatim preview is at
+        # DEBUG for opt-in troubleshooting.
         if gjallar_meta:
             logger.info(
                 "<== GJALLAR NETWORK invoked this agent | intent=%s | context=%s task=%s "
-                "| invocationProof=%s | msg=%r",
+                "| invocationProof=%s | msglen=%d",
                 _intent, session.id[:8], session.task_id[:8],
                 "present(signed)" if gjallar_meta.get("invocationProof") else "absent",
-                text[:140],
+                len(text),
             )
         else:
             logger.info(
                 "<== A2A invoke (no gjallar metadata; direct/non-network caller) "
-                "| task=%s | msg=%r",
-                session.task_id[:8], text[:140],
+                "| task=%s | msglen=%d",
+                session.task_id[:8], len(text),
             )
+        logger.debug("    inbound msg preview: %r", text[:140])
         _t0 = time.perf_counter()
 
         # Stash the history-callback token (if Gjallar sent one) for the
@@ -236,20 +297,55 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # ``gjallar.history.fetch()`` without token wrangling. Scoped via
         # a ContextVar and always reset in ``finally`` so it never leaks into
         # the next request.
+        request_id = str(uuid4())
+        client_ip = request.client.host if request.client else "unknown"
         callback = _extract_callback(gjallar_meta)
         cb_reset = _set_callback(callback)
         try:
-            if is_eval and agent._eval_handler is not None:
-                response_text = agent.handle_eval_invoke(text, session)
-            else:
-                response_text = agent.handle_invoke(text, session)
+            # The composed harness pipeline runs the guards (size/rate/signature)
+            # and routes eval vs task internally before invoking the handler.
+            response_text = agent._pipeline().run(
+                message=text,
+                session=session,
+                client_ip=client_ip,
+                gjallar_meta=gjallar_meta,
+                request_id=request_id,
+                is_eval=is_eval,
+            )
+        except _HarnessReject as hr:
+            # Guard rejection — actionable what/why/fix, mapped to a JSON-RPC
+            # error with the correlating request_id. Caught BEFORE the generic
+            # Exception so it isn't mislabeled as an internal handler error.
+            logger.warning(
+                "guard rejected message/send | req=%s reason=%s intent=%s",
+                request_id, hr.reason, _intent,
+            )
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": hr.rpc_code,
+                        "message": hr.what,
+                        "data": {
+                            "reason": hr.reason,
+                            "what": hr.what,
+                            "why": hr.why,
+                            "fix": hr.fix,
+                            "request_id": hr.request_id,
+                        },
+                    },
+                },
+                status_code=hr.http_status,
+            )
         except Exception as e:
             # See note above: full traceback to logs, exception class only
             # on the wire so we don't leak handler-side detail.
             logger.exception(
-                "Agent %s failed (message/send, intent=%s)",
+                "Agent %s failed (message/send, intent=%s) req=%s",
                 "eval handler" if is_eval and agent._eval_handler else "invoke handler",
                 "self_evaluate" if is_eval else "task",
+                request_id,
             )
             return JSONResponse({
                 "jsonrpc": "2.0",
@@ -263,12 +359,13 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             _reset_callback(cb_reset)
 
         logger.info(
-            "==> replied to %s | task=%s intent=%s elapsed=%dms len=%d | reply=%r",
+            "==> replied to %s | task=%s intent=%s elapsed=%dms len=%d",
             "GJALLAR NETWORK" if gjallar_meta else "caller",
             session.task_id[:8], _intent,
             int((time.perf_counter() - _t0) * 1000),
-            len(response_text), response_text[:140],
+            len(response_text),
         )
+        logger.debug("    reply preview: %r", response_text[:140])
         return JSONResponse({
             "jsonrpc": "2.0",
             "id": rpc_id,

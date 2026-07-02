@@ -43,6 +43,11 @@ from gjallar.models import Session
 # A user handler returns either a plain string (sync) or an awaitable of string.
 Handler = Callable[..., str | Awaitable[str]]
 
+# Sentinel distinguishing "caller did not pass this kwarg" from "caller passed
+# None" (None is a meaningful value — it DISABLES a guard). Used by the harness
+# convenience kwargs on build_agent()/serve().
+_UNSET: Any = object()
+
 
 # ---------------------------------------------------------------------------
 # Sync → async bridge
@@ -144,7 +149,7 @@ def build_agent(
     *,
     name: str,
     description: str = "",
-    capabilities: list[str | dict[str, str]] | None = None,
+    capabilities: list | None = None,
     handler: Handler,
     industry: str | None = None,
     tags: list[str] | None = None,
@@ -155,6 +160,10 @@ def build_agent(
     pricing_model: str = "free",
     provider: dict | None = None,
     eval_llm: Handler | None = None,
+    harness: Any = None,
+    signature_mode: str | None = None,
+    rate_limit: Any = _UNSET,
+    max_message_bytes: Any = _UNSET,
 ) -> GjallarAgent:
     """Build an ``GjallarAgent`` with the simple-API defaults wired in.
 
@@ -202,18 +211,12 @@ def build_agent(
     is sent by Gjallar as a structured prompt through your normal
     handler (or ``eval_llm`` if you pass one).
     """
-    normalized_caps: list[dict[str, str]] = []
-    for c in (capabilities or []):
-        if isinstance(c, str):
-            normalized_caps.append({"id": c, "name": c.replace("_", " ").title()})
-        elif isinstance(c, dict):
-            if "id" not in c:
-                raise ValueError(f"capability dict missing 'id': {c!r}")
-            normalized_caps.append(c)
-        else:
-            raise TypeError(
-                f"capability must be str or dict, got {type(c).__name__}"
-            )
+    # Split declared capabilities into the card-shape list (unchanged wire) and
+    # the builder-local verification registry (behavior + probe). The registry
+    # is never serialized into the card — see capabilities.normalize_capabilities.
+    from gjallar.capabilities import normalize_capabilities
+
+    normalized_caps, capability_specs = normalize_capabilities(capabilities)
 
     agent = GjallarAgent(
         name=name,
@@ -229,6 +232,31 @@ def build_agent(
         provider=provider,
     )
 
+    # Stash the verification registry on the agent so verify --probes and
+    # agent.verify_capabilities() can reach it.
+    agent._capability_specs = capability_specs
+
+    # Resolve the harness policy: explicit ``harness=`` config wins; convenience
+    # kwargs override individual fields. Secure defaults apply when nothing is
+    # passed. ``rate_limit``/``max_message_bytes`` use a sentinel so that an
+    # explicit ``None`` (which DISABLES the guard) is distinguishable from "not
+    # provided".
+    from gjallar.harness import HarnessConfig
+
+    cfg = harness or HarnessConfig()
+    overrides: dict[str, Any] = {}
+    if signature_mode is not None:
+        overrides["signature_mode"] = signature_mode
+    if rate_limit is not _UNSET:
+        overrides["rate_limit"] = rate_limit
+    if max_message_bytes is not _UNSET:
+        overrides["max_message_bytes"] = max_message_bytes
+    if overrides:
+        from dataclasses import replace
+
+        cfg = replace(cfg, **overrides)
+    agent._harness_config = cfg
+
     # Register the user's handler under the existing invoke contract.
     agent.invoke(_wrap_handler(handler))
 
@@ -241,6 +269,43 @@ def build_agent(
         agent.register_eval_handler(_wrap_handler(eval_llm))
 
     return agent
+
+
+def define_agent(
+    *,
+    name: str,
+    brain: Handler,
+    actions: list | None = None,
+    public_url: str | None = None,
+    description: str = "",
+    industry: str | None = None,
+    **kwargs: Any,
+) -> GjallarAgent:
+    """Runtime-agnostic authoring entry: declare ``actions``, plug in any
+    ``brain`` (a handler, or a wrapped framework agent), set your ``public_url``.
+
+    Thin alias over :func:`build_agent` — ``actions`` are capabilities, ``brain``
+    is the handler, and ``public_url`` flows into the harness so
+    ``signature_mode='auto'`` resolves to strict for a real deployment. The brain
+    is intentionally just a handler here; framework wrap-adapters are a separate
+    increment.
+    """
+    from gjallar.harness import HarnessConfig
+
+    harness = kwargs.pop("harness", None) or HarnessConfig()
+    if public_url is not None:
+        from dataclasses import replace
+
+        harness = replace(harness, public_url=public_url)
+    return build_agent(
+        name=name,
+        description=description,
+        industry=industry,
+        capabilities=actions,
+        handler=brain,
+        harness=harness,
+        **kwargs,
+    )
 
 
 def _print_banner(agent: GjallarAgent, host: str, port: int) -> None:
@@ -274,7 +339,7 @@ def serve(
     *,
     name: str,
     description: str = "",
-    capabilities: list[str | dict[str, str]] | None = None,
+    capabilities: list | None = None,
     handler: Handler,
     host: str = "0.0.0.0",
     port: int | None = None,
@@ -287,6 +352,10 @@ def serve(
     pricing_model: str = "free",
     provider: dict | None = None,
     eval_llm: Handler | None = None,
+    harness: Any = None,
+    signature_mode: str | None = None,
+    rate_limit: Any = _UNSET,
+    max_message_bytes: Any = _UNSET,
     log_level: str = "info",
 ) -> None:
     """Run a Gjallar-compliant agent. Blocks until the process is stopped.
@@ -351,6 +420,10 @@ def serve(
         pricing_model=pricing_model,
         provider=provider,
         eval_llm=eval_llm,
+        harness=harness,
+        signature_mode=signature_mode,
+        rate_limit=rate_limit,
+        max_message_bytes=max_message_bytes,
     )
     app = agent.create_app()
 

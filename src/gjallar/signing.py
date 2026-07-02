@@ -36,13 +36,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json as _json
 import logging
+import time as _time
 from dataclasses import dataclass
 from typing import Any
 
 try:
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     _HAS_CRYPTO = True
 except ImportError:  # pragma: no cover — SDK may be used without crypto extras
     _HAS_CRYPTO = False
@@ -158,8 +160,14 @@ def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
         )
         if not (is_ed25519_type or is_ed25519_jwk):
             continue
-        # publicKeyMultibase: "z" + base58btc of the key bytes (DID spec).
+        # publicKeyMultibase. Gjallar's own did.json (credential_service.
+        # get_did_document) emits the "u" (base64url) multibase prefix, so that
+        # case MUST be handled — it is how the SDK actually resolves the network
+        # key. The "z" (base58btc) case is kept for spec-compliant DID docs that
+        # use it.
         multibase = method.get("publicKeyMultibase")
+        if isinstance(multibase, str) and multibase.startswith("u"):
+            return _b64_decode(multibase[1:])
         if isinstance(multibase, str) and multibase.startswith("z"):
             try:
                 import base58  # type: ignore[import-not-found]
@@ -172,3 +180,171 @@ def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
         if is_ed25519_jwk:
             return _b64_decode(jwk["x"])
     raise ValueError("DID document has no Ed25519 verification method")
+
+
+# ===========================================================================
+# invocationProof verification (the body-embedded W3C VC proof the network
+# actually sends — distinct from the header-detached path above, which is kept
+# importable for the deploy_agents regression test but is NOT what gjallar-api
+# emits per invocation).
+# ===========================================================================
+
+
+def jcs_canonical(obj: dict) -> bytes:
+    """RFC 8785 JSON Canonicalization Scheme — byte-identical to gjallar-api's
+    ``credential_service._canonical_bytes``. BOTH sides of sign/verify MUST use
+    this exact encoding or every signature check fails."""
+    return _json.dumps(
+        obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    ).encode("utf-8")
+
+
+def _hash_content(message: str) -> str:
+    """Mirror gjallar-api ``CredentialService.hash_content`` — note the
+    ``sha256:`` prefix, which the binding check depends on."""
+    return "sha256:" + hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
+def _did_web_to_url(issuer_did: str) -> str:
+    """did:web:gjallar.io → https://gjallar.io/.well-known/did.json
+    did:web:host%3A8080:a:b → https://host:8080/a/b/did.json (per did:web spec)."""
+    body = issuer_did.removeprefix("did:web:")
+    domain, *segments = body.split(":")
+    domain = domain.replace("%3A", ":")
+    base = "https://" + domain
+    if segments:
+        return base + "/" + "/".join(segments) + "/did.json"
+    return base + "/.well-known/did.json"
+
+
+def _did_web_from_url(url: str) -> str:
+    """Inverse of ``_did_web_to_url`` for an agent deriving its OWN did:web from
+    its public endpoint, so the proof's ``agentDid`` binding can be checked."""
+    from urllib.parse import urlparse
+
+    p = urlparse(url)
+    if not p.hostname:
+        return ""
+    domain = p.hostname
+    if p.port and p.port not in (80, 443):
+        domain += f"%3A{p.port}"
+    path = p.path.strip("/")
+    if path:
+        domain += ":" + path.replace("/", ":")
+    return f"did:web:{domain}"
+
+
+_DID_CACHE: dict[str, tuple[bytes, float]] = {}
+_DID_FAIL_CACHE: dict[str, float] = {}
+_DID_TTL_S = 3600.0
+_DID_FAIL_TTL_S = 30.0
+_DID_MAX_BYTES = 64 * 1024
+
+
+def _default_did_fetch(url: str) -> dict:
+    """Default DID fetch: short timeout, raise on non-2xx, cap the parsed body so
+    a captive-portal / oversized response can't blow memory or pass silently."""
+    import httpx
+
+    resp = httpx.get(url, timeout=5)
+    resp.raise_for_status()
+    raw = resp.content[:_DID_MAX_BYTES]
+    return _json.loads(raw)
+
+
+def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> bytes:
+    """Resolve Gjallar's canonical Ed25519 public key from its DID document.
+
+    Positively cached with a TTL. Failures are **negatively** cached for a short
+    window so a slow/down issuer is fetched at most once per interval instead of
+    blocking every inbound call (an availability DoS). ``fetch`` is injectable
+    for tests.
+    """
+    now = clock()
+    cached = _DID_CACHE.get(issuer_did)
+    if cached and now - cached[1] < _DID_TTL_S:
+        return cached[0]
+    failed_at = _DID_FAIL_CACHE.get(issuer_did)
+    if failed_at is not None and now - failed_at < _DID_FAIL_TTL_S:
+        raise RuntimeError(f"issuer {issuer_did} unresolved (negative-cached)")
+    if fetch is None:
+        fetch = _default_did_fetch
+    try:
+        doc = fetch(_did_web_to_url(issuer_did))
+        key = extract_ed25519_key_from_did(doc)
+    except Exception:
+        _DID_FAIL_CACHE[issuer_did] = now
+        raise
+    _DID_CACHE[issuer_did] = (key, now)
+    _DID_FAIL_CACHE.pop(issuer_did, None)
+    return key
+
+
+def verify_invocation_proof(
+    proof: dict,
+    *,
+    message: str,
+    task_id: str,
+    agent_did: str,
+    resolved_key: bytes,
+    seen_nonces: set,
+) -> SignatureVerificationResult:
+    """Verify an inbound ``invocationProof`` OFFLINE against Gjallar's CANONICAL
+    key.
+
+    SECURITY: this deliberately does NOT mirror gjallar-api's own
+    ``verify_invocation_proof``, which trusts the embedded ``publicKeyBase64``
+    (safe only for verifying one's own receipts). For an external agent that is
+    a forgery hole — an attacker self-signs with their own key and embeds it.
+    Here the signature is verified against ``resolved_key`` (fetched from the
+    issuer's did.json), and any embedded key must EQUAL it. Then the proof is
+    bound to this exact call via messageHash / taskId / agentDid, and replayed
+    nonces are rejected.
+    """
+    if not _HAS_CRYPTO or Ed25519PublicKey is None:
+        return SignatureVerificationResult(False, "cryptography package not installed on this agent")
+
+    claims = proof.get("claims")
+    sig_b64 = proof.get("proofValue")
+    if not isinstance(claims, dict) or not sig_b64:
+        return SignatureVerificationResult(False, "malformed proof")
+
+    embedded = proof.get("publicKeyBase64")
+    if embedded:
+        try:
+            if _b64_decode(embedded) != resolved_key:
+                return SignatureVerificationResult(False, "untrusted_issuer_key")
+        except Exception:  # noqa: BLE001
+            return SignatureVerificationResult(False, "untrusted_issuer_key")
+
+    try:
+        pubkey = Ed25519PublicKey.from_public_bytes(resolved_key)
+        pubkey.verify(_b64_decode(sig_b64), jcs_canonical(claims))
+    except InvalidSignature:
+        return SignatureVerificationResult(False, "invalid_signature")
+    except Exception as exc:  # noqa: BLE001
+        return SignatureVerificationResult(False, f"verify error: {exc}")
+
+    # Structural completeness — every binding field must be present and
+    # non-empty, and messageHash must be sha256-prefixed. Cheap defense-in-depth
+    # so a None/empty field can never enter the replay cache or vacuously
+    # "match" (e.g. a missing nonce becoming a single shared sentinel).
+    for field in ("nonce", "taskId", "agentDid", "messageHash"):
+        if not claims.get(field):
+            return SignatureVerificationResult(False, f"incomplete_claims:{field}")
+    if not str(claims["messageHash"]).startswith("sha256:"):
+        return SignatureVerificationResult(False, "bad_messageHash_format")
+
+    # Bind the proof to THIS call.
+    if claims.get("messageHash") != _hash_content(message):
+        return SignatureVerificationResult(False, "messageHash mismatch")
+    if claims.get("taskId") != task_id:
+        return SignatureVerificationResult(False, "taskId mismatch")
+    if claims.get("agentDid") != agent_did:
+        return SignatureVerificationResult(False, "agentDid mismatch")
+
+    nonce = claims.get("nonce")
+    if nonce in seen_nonces:
+        return SignatureVerificationResult(False, "replay: nonce already seen")
+    seen_nonces.add(nonce)
+    return SignatureVerificationResult(True)

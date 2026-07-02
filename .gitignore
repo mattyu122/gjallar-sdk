@@ -16,6 +16,8 @@ env/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 
 # OS
 .DS_Store
@@ -23,3 +25,6 @@ env/
 # Env
 .env
 .env.local
+
+# gjallar probe evidence (runtime output of `gjallar verify --probes`)
+/.gjallar/

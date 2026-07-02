@@ -22,8 +22,8 @@ from __future__ import annotations
 import argparse
 import shlex
 import time
+from datetime import UTC
 from urllib.parse import urlparse
-
 
 # Threshold table:
 #   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
@@ -294,4 +294,94 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print( "          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
             print(f"          sleep 2 && gjallar verify {base_q}")
 
-    return 0 if n_fail == 0 else 1
+    shape_rc = 0 if n_fail == 0 else 1
+
+    # Behavioral probes (opt-in via --probes). Additive: runs after the shape
+    # checks above. A probe FAILING makes verify exit non-zero even if every
+    # shape check passed — "the server is up" is not the same as "it does what
+    # it claims" (lecture-09/10).
+    target = getattr(args, "probes_from", None)
+    if getattr(args, "probes", False) or target:
+        probe_rc = _run_probes_section(base, target or "auto")
+        if probe_rc != 0:
+            return probe_rc
+
+    return shape_rc
+
+
+def _run_probes_section(base: str, target: str) -> int:
+    """Resolve the agent's capability specs and probe the live agent end-to-end."""
+    import httpx
+
+    from gjallar._probe_runner import run_probes, write_report
+
+    try:
+        specs = _resolve_specs(target)
+    except Exception as exc:  # noqa: BLE001 — bad --probes-from target, report cleanly
+        print(f"\n  --probes: could not import the agent from {target!r}: "
+              f"{type(exc).__name__}: {exc}")
+        print("  pass --probes-from MODULE:ATTR pointing at your built agent.")
+        return 1
+    if not specs:
+        print("\n  no capability probes declared (nothing to verify --probes).")
+        print("  declare Capability(id=..., probe=Probe(...)) to make capabilities provable.")
+        return 0
+
+    def _post(body: dict) -> dict:
+        return httpx.post(f"{base}/a2a", json=body, timeout=30).json()
+
+    print("\n  capability        probe                              state")
+    print("  ───────────────────────────────────────────────────────────")
+    report = run_probes(specs, post=_post)
+    for r in report.results:
+        mark = {
+            "passing": "✓ passing",
+            "failing": "✗ failing",
+            "unverifiable": "• unverifiable",
+        }.get(r.state.value, r.state.value)
+        print(f"  {r.id:<16}  {r.probe_input[:30]:<32}  {mark}")
+        if r.state.value != "passing" and r.what:
+            print(f"      what: {r.what}")
+            print(f"      why:  {r.why}")
+            print(f"      fix:  {r.fix}")
+
+    from datetime import datetime
+
+    out = write_report(
+        report, generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+    n_pass = sum(1 for r in report.results if r.state.value == "passing")
+    print(f"\n  probes: {n_pass}/{len(report.results)} capabilities passing")
+    print(f"  report: {out}")
+    return 0 if report.passed else 1
+
+
+def _resolve_specs(target: str) -> dict:
+    """Import the operator's built agent and return its ``_capability_specs``.
+
+    ``target`` is ``"auto"`` (import main.py / gjallar_deploy.py and read
+    ``agent``) or an explicit ``"module:attr"`` reference.
+    """
+    import importlib
+    import sys
+    from pathlib import Path
+
+    cwd = str(Path.cwd())
+    if cwd not in sys.path:
+        sys.path.insert(0, cwd)
+
+    if target in ("auto", None):
+        for modname, attr in (("main", "agent"), ("gjallar_deploy", "agent")):
+            try:
+                mod = importlib.import_module(modname)
+            except Exception:
+                continue
+            obj = getattr(mod, attr, None)
+            if obj is not None and hasattr(obj, "_capability_specs"):
+                return obj._capability_specs
+        return {}
+
+    mod_name, _, attr = target.partition(":")
+    mod = importlib.import_module(mod_name)
+    obj = getattr(mod, attr or "agent")
+    return getattr(obj, "_capability_specs", {})

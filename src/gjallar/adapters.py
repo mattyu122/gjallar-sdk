@@ -61,7 +61,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from gjallar import serve
+from gjallar import define_agent
 
 {agent_import_block}
 
@@ -108,13 +108,23 @@ async def handler(message: str, session) -> str:
     return final_text or "(no response)"
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -123,9 +133,9 @@ GOOGLE_ADK_HANDLER_TEMPLATE = '''\
 
 This pattern applies when your project already wraps its ADK Runner
 internally and exposes a top-level ``handler(message: str) -> str``
-callable (sync or async). The SDK's ``serve()`` introspects the callable
-via ``inspect.iscoroutinefunction`` and dispatches correctly — no second
-Runner needed.
+callable (sync or async). The SDK introspects the callable via
+``inspect.iscoroutinefunction`` and dispatches correctly — no second
+Runner needed; ``brain=my_agent`` forwards directly.
 
 When to use which Google ADK template:
   * ``--framework google-adk`` — your project exports an ``Agent`` /
@@ -137,18 +147,30 @@ When to use which Google ADK template:
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjallar import serve
+import os
+
+from gjallar import define_agent
 
 {agent_import_block}
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=my_agent,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=my_agent,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -161,7 +183,9 @@ unchanged.
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjallar import serve
+import os
+
+from gjallar import define_agent
 
 {agent_import_block}
 
@@ -184,13 +208,23 @@ async def handler(message: str, session) -> str:
     return content or "(no response)"
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -202,7 +236,9 @@ Wraps an existing Crew so it speaks Gjallar. Your crew stays unchanged.
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjallar import serve
+import os
+
+from gjallar import define_agent
 
 {agent_import_block}
 
@@ -214,13 +250,23 @@ async def handler(message: str) -> str:
     return getattr(result, "raw", None) or str(result)
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -235,7 +281,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import serve
+from gjallar import define_agent
 from openai import AsyncOpenAI
 
 {agent_import_block}
@@ -269,13 +315,23 @@ async def handler(message: str, session) -> str:
     return "".join(parts) or "(no response)"
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -290,7 +346,7 @@ from __future__ import annotations
 import os
 
 import boto3
-from gjallar import serve
+from gjallar import define_agent
 
 {agent_import_block}
 
@@ -324,13 +380,23 @@ async def handler(message: str, session) -> str:
     return await asyncio.to_thread(_invoke_sync)
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -354,7 +420,9 @@ framework, hit an internal service, etc. Must return a string.
 # agent: {name_slug}
 from __future__ import annotations
 
-from gjallar import serve
+import os
+
+from gjallar import define_agent
 
 {agent_import_block}
 
@@ -368,13 +436,115 @@ async def handler(message: str, session) -> str:
     return f"You said: {{message}}"
 
 
-serve(
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
     name={name},
     description={description},
     industry={industry},
-    capabilities={capabilities},
-    handler=handler,
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
+'''
+
+
+OPENAI_AGENTS_TEMPLATE = '''\
+"""Gjallar deployment adapter for an OpenAI Agents SDK agent.
+
+Wraps an existing ``agents.Agent`` so it speaks Gjallar. Your agent stays
+unchanged — this adapter imports it and forwards calls via the Runner.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+import os
+
+from gjallar import define_agent
+from agents import Runner
+
+{agent_import_block}
+
+
+async def handler(message: str, session) -> str:
+    """Run the agent on the user's message; return the final output text."""
+    result = await Runner.run(my_agent, message)
+    return result.final_output or "(no response)"
+
+
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
+    name={name},
+    description={description},
+    industry={industry},
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
+)
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
+'''
+
+
+CLAUDE_AGENT_SDK_TEMPLATE = '''\
+"""Gjallar deployment adapter for a Claude Agent SDK agent.
+
+Wraps the claude_agent_sdk one-shot ``query()`` so it speaks Gjallar. If your
+project configures a ``ClaudeAgentOptions`` (system prompt, tools), pass it to
+``query(prompt=message, options=my_agent)`` below.
+"""
+# agent: {name_slug}
+from __future__ import annotations
+
+import os
+
+from gjallar import define_agent
+from claude_agent_sdk import AssistantMessage, TextBlock, query
+
+{agent_import_block}
+
+
+async def handler(message: str, session) -> str:
+    """Stream the one-shot query and collect the assistant's text reply."""
+    parts: list[str] = []
+    async for msg in query(prompt=message):
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, TextBlock):
+                    parts.append(block.text)
+    return "".join(parts) or "(no response)"
+
+
+# Make a capability provable so `gjallar verify --probes` proves it before you
+# publish. Declare it as an Action with a probe:
+#   from gjallar import Action, Probe
+#   actions = [Action(id="reservations", behavior="Book a table",
+#                     probe=Probe(example_input="Book for 2 at 7pm",
+#                                 expect=Probe.contains("confirm")))]
+agent = define_agent(
+    name={name},
+    description={description},
+    industry={industry},
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions={capabilities},
+    brain=handler,
+)
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 '''
 
 
@@ -388,6 +558,10 @@ ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "crewai": (CREWAI_TEMPLATE, "gjallar_deploy.py", ("crewai",)),
     "openai-assistants": (
         OPENAI_ASSISTANTS_TEMPLATE, "gjallar_deploy.py", ("openai",),
+    ),
+    "openai-agents": (OPENAI_AGENTS_TEMPLATE, "gjallar_deploy.py", ("openai-agents",)),
+    "claude-agent-sdk": (
+        CLAUDE_AGENT_SDK_TEMPLATE, "gjallar_deploy.py", ("claude-agent-sdk",),
     ),
     "bedrock": (BEDROCK_TEMPLATE, "gjallar_deploy.py", ("boto3",)),
     # NOTE: ``"http"`` was removed in 0.9.0 — see the design note where

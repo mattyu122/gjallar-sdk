@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gjallar"
-version = "0.13.1"
+version = "0.16.1"
 description = "SDK for building Gjallar Protocol compatible agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,10 @@ dependencies = [
     "uvicorn[standard]>=0.34.0",
     "pydantic>=2.10.0",
     "httpx>=0.28.0",
+    # Core: Ed25519 verification for the network's signed invocation. Bundled by
+    # default so `signature_mode="strict"` works out of the box — security is not
+    # something you can forget to install. `pip install gjallar` includes it.
+    "cryptography>=42.0.0",
 ]
 
 [project.optional-dependencies]
@@ -30,6 +34,12 @@ openai = ["openai>=1.50.0"]
 anthropic = ["anthropic>=0.40.0"]
 google = ["google-genai>=0.3.0"]
 litellm = ["litellm>=1.50.0"]
+# Back-compat aliases: cryptography is now a CORE dependency, so plain
+# `pip install gjallar` already includes signature verification. These extras
+# are kept as no-ops so older install commands (`gjallar[crypto]`,
+# `gjallar[signature]`) keep resolving and never break.
+crypto = ["cryptography>=42.0.0"]
+signature = ["cryptography>=42.0.0"]
 all = ["openai>=1.50.0", "anthropic>=0.40.0", "google-genai>=0.3.0", "litellm>=1.50.0"]
 dev = ["pytest>=8.0.0", "ruff>=0.8.0"]
 
