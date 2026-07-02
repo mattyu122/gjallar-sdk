@@ -14,7 +14,7 @@
         "id": "did:web:gjallar.io#key-1",
         "type": "Ed25519VerificationKey2020",
         "controller": "did:web:gjallar.io",
-        "publicKeyMultibase": "uA6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+        "publicKeyMultibase": "z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
       }
     ],
     "authentication": [

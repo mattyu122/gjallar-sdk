@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased — Seam B: spec-compliant DID `publicKeyMultibase` decoding
+
+gjallar-api now serves its Ed25519 issuer key at `/.well-known/did.json` in the
+spec-compliant **base58btc** form its declared `Ed25519VerificationKey2020` type
+mandates (`'z'` multibase over the raw key prefixed with the `0xed01` Ed25519
+multicodec header), instead of the previous non-conformant base64url (`'u'`)
+value. This SDK release teaches `signing.extract_ed25519_key_from_did` to decode
+that form — stripping the `0xed01` header to recover the raw 32-byte key — so
+inbound invocation-proof verification keeps working against the corrected
+document.
+
+> **Coordinated wire change (Seam B).** Pair this with the gjallar-api change
+> that flips `credential_service.get_did_document` to base58btc. **Rollout order
+> matters:** publish this SDK and have agents adopt it *before* the API begins
+> serving the `'z'` form in production — an older SDK's `'z'` branch mis-decodes
+> the multicodec-prefixed key. The legacy `'u'` form is still accepted for
+> backward compatibility with documents served before the fix.
+
+### Added
+- `base58>=2.1.0` as a core dependency — required to decode base58btc multibase
+  keys (same security path as the bundled `cryptography`).
+- `signing.extract_ed25519_key_from_did` now decodes spec-compliant base58btc
+  (`'z'`) multibase keys, stripping the `0xed01` multicodec header. Test vector
+  `tests/vectors/invocation_proof.json` updated to the base58btc form.
+
 ## 0.18.0 (Cross-session memory — automatic recall, Seam B) — Unreleased
 
 L3 conversation memory for agents that talk to a customer many times. The recent

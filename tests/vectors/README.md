@@ -5,8 +5,14 @@
 A real, signed Gjallar `invocationProof` used to pin the SDK's offline verifier
 (`gjallar.signing.verify_invocation_proof`) to an artifact produced by the
 **independent** `gjallar-api` implementation — so the SDK's JCS canonicalization,
-`sha256:` messageHash format, and `u`-multibase DID key parsing can never
-silently drift from the server.
+`sha256:` messageHash format, and DID key parsing can never silently drift from
+the server.
+
+The `did_document.verificationMethod[0].publicKeyMultibase` is the spec-compliant
+base58btc (`'z'`) form Gjallar serves — `'z'` + base58btc(`0xed01` ‖ raw key),
+matching the declared `Ed25519VerificationKey2020` type. It resolves to the same
+raw key as `issuer_public_key_b64` (the base64url of those 32 bytes). The legacy
+base64url (`'u'`) form is still accepted by the parser for older documents.
 
 **Provenance.** Generated from `gjallar-api`
 `app/services/network/credential_service.py` `CredentialService.sign_invocation`

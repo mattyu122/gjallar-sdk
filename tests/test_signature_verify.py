@@ -39,6 +39,59 @@ def test_extract_handles_u_multibase():
     assert extract_ed25519_key_from_did(did) == raw
 
 
+def test_extract_handles_z_multibase_with_multicodec():
+    """Spec-compliant Ed25519VerificationKey2020: 'z' base58btc over the raw key
+    prefixed with the 0xed01 multicodec header. The decoder MUST strip that
+    2-byte header and return the bare 32-byte key — this is what gjallar-api now
+    serves at /.well-known/did.json (Seam B)."""
+    import base58
+
+    raw = bytes(range(32))
+    z = "z" + base58.b58encode(b"\xed\x01" + raw).decode("ascii")
+    assert z.startswith("z6Mk")  # Ed25519 multicodec invariant
+    did = {"verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": z}]}
+    assert extract_ed25519_key_from_did(did) == raw
+
+
+def _z_did(payload: bytes) -> dict:
+    import base58
+
+    z = "z" + base58.b58encode(payload).decode("ascii")
+    return {"verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": z}]}
+
+
+def test_extract_tolerates_bare_32_byte_z_key():
+    """Bare (non-multicodec) 32-byte 'z' bodies are accepted as-is."""
+    raw = bytes(range(1, 33))
+    assert extract_ed25519_key_from_did(_z_did(raw)) == raw
+
+
+def test_extract_does_not_strip_bare_key_starting_with_multicodec_bytes():
+    """Regression: the 0xed01 strip is length-gated. A bare 32-byte key that
+    legitimately STARTS with 0xed 0x01 (~1/65536 of keys) must be returned
+    intact, not mis-stripped to 30 bytes and rejected."""
+    raw = b"\xed\x01" + bytes(range(30))
+    assert extract_ed25519_key_from_did(_z_did(raw)) == raw
+
+
+def test_extract_rejects_wrong_length_z_key():
+    import pytest
+
+    for bad in (b"\xed\x01" + bytes(31), bytes(16), bytes(33), b""):
+        with pytest.raises(ValueError, match="expected 32"):
+            extract_ed25519_key_from_did(_z_did(bad))
+
+
+def test_extract_rejects_malformed_base58_z_key():
+    """Non-base58 characters ('0', 'O', 'I', 'l' are outside the alphabet) must
+    raise ValueError, never silently resolve a key."""
+    import pytest
+
+    did = {"verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": "z0OIl+/="}]}
+    with pytest.raises(ValueError):
+        extract_ed25519_key_from_did(did)
+
+
 def test_golden_did_resolves_to_issuer_key():
     key = _resolved_key()
     assert base64.urlsafe_b64encode(key).rstrip(b"=").decode() == VEC["issuer_public_key_b64"]

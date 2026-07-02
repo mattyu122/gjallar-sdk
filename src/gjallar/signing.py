@@ -81,6 +81,39 @@ def _sha256_hex(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
+# Multicodec header for an Ed25519 public key (code 0xed, unsigned-varint
+# encoded as the two bytes 0xed 0x01). Standard DID docs that use the
+# Ed25519VerificationKey2020 type prepend this before base58btc-encoding.
+_ED25519_MULTICODEC_PREFIX = b"\xed\x01"
+
+
+def _decode_base58btc_ed25519(body: str) -> bytes:
+    """Decode the base58btc body of a 'z'-multibase Ed25519 key to raw bytes.
+
+    Strips the 0xed01 Ed25519 multicodec header (the spec-compliant
+    Ed25519VerificationKey2020 form), tolerating a bare 32-byte body too. The
+    strip is length-gated: a prefixed key is exactly 34 bytes and a bare key
+    exactly 32, so a bare key that happens to START with 0xed01 (~1/65536 of
+    keys) is never mis-stripped to 30 bytes and falsely rejected. Raises
+    ValueError if base58 is unavailable or the decoded key is not 32 bytes.
+    """
+    try:
+        import base58  # type: ignore[import-not-found]
+    except ImportError as exc:  # pragma: no cover - base58 is a declared dep
+        raise ValueError(
+            "base58 is required to decode base58btc ('z') multibase keys; "
+            "install it with `pip install base58`"
+        ) from exc
+    decoded = bytes(base58.b58decode(body))
+    if len(decoded) == 34 and decoded[:2] == _ED25519_MULTICODEC_PREFIX:
+        decoded = decoded[2:]
+    if len(decoded) != 32:
+        raise ValueError(
+            f"base58btc Ed25519 key decoded to {len(decoded)} bytes, expected 32"
+        )
+    return decoded
+
+
 def verify_signature(
     *,
     body: bytes,
@@ -161,20 +194,17 @@ def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
         if not (is_ed25519_type or is_ed25519_jwk):
             continue
         # publicKeyMultibase. Gjallar's own did.json (credential_service.
-        # get_did_document) emits the "u" (base64url) multibase prefix, so that
-        # case MUST be handled — it is how the SDK actually resolves the network
-        # key. The "z" (base58btc) case is kept for spec-compliant DID docs that
-        # use it.
+        # get_did_document) emits the spec-compliant "z" (base58btc) form the
+        # Ed25519VerificationKey2020 type mandates: base58btc over the raw key
+        # prefixed with the 0xed01 Ed25519 multicodec header. The 0xed01 header
+        # MUST be stripped to recover the bare 32-byte key. The legacy "u"
+        # (base64url) form is still accepted for did.json documents Gjallar
+        # served before the Seam-B fix (see gjallar-api COORDINATION.md).
         multibase = method.get("publicKeyMultibase")
         if isinstance(multibase, str) and multibase.startswith("u"):
             return _b64_decode(multibase[1:])
         if isinstance(multibase, str) and multibase.startswith("z"):
-            try:
-                import base58  # type: ignore[import-not-found]
-                return bytes(base58.b58decode(multibase[1:]))
-            except ImportError:
-                # base58 is optional; fall through to other encodings.
-                pass
+            return _decode_base58btc_ed25519(multibase[1:])
         if isinstance(method.get("publicKeyBase64"), str):
             return _b64_decode(method["publicKeyBase64"])
         if is_ed25519_jwk:

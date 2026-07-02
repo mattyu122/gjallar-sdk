@@ -27,6 +27,12 @@ dependencies = [
     # default so `signature_mode="strict"` works out of the box — security is not
     # something you can forget to install. `pip install gjallar` includes it.
     "cryptography>=42.0.0",
+    # Core: base58btc decoding of Gjallar's did.json public key. Gjallar serves
+    # publicKeyMultibase in the spec-compliant base58btc ('z') form mandated by
+    # the Ed25519VerificationKey2020 type, so resolving the issuer key to verify
+    # a signed invocation needs base58 — part of the same security path as
+    # cryptography. Pure Python, no transitive deps.
+    "base58>=2.1.0",
 ]
 
 [project.optional-dependencies]
