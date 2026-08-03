@@ -50,6 +50,12 @@ packages = ["src/gjallar"]
 [tool.hatch.build.targets.wheel.force-include]
 "src/gjallar/GJALLAR-spec.md" = "gjallar/GJALLAR-spec.md"
 
+[tool.pytest.ini_options]
+# Scope collection to tests/ — src/gjallar/test_client.py is shipped library
+# code (the operator-facing `test_agent` probe helper), not a pytest module.
+# Without this, pytest collects it by filename and errors on a missing fixture.
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"

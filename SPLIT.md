@@ -22,13 +22,25 @@ the **published `gjallar` package** (pinned), so there is no live cross-repo pat
 ## Verified at split time
 - 389 tests pass: `uv venv --python 3.11 && uv pip install -e ".[dev]" && .venv/bin/python -m pytest -q`
 
-## Publishing this repo (no remote yet)
-```bash
-git remote add origin <your-private-repo-url>
-git push -u origin main
-```
-Note: at split time `github.com/mattyu122/agentstore` returned 403 (no write access);
-GitLab was writable. Push where you have write access.
+## Migration status
+
+Content migration is **complete and byte-verified**: all 57 SDK files from the
+monorepo (`packages/gjall/` → repo root, `sdk/typescript/` → `legacy/typescript/`)
+are present with identical git blob hashes at the split base. No monorepo commit
+after `81efd1f` touched the SDK, so nothing is stranded upstream.
+
+One thing the split dropped and has since been restored:
+
+- **CI test gate** — the monorepo's `sdk-python` job (pytest on push/PR) was not
+  carried over, leaving the published package gated only by `publish-gjallar.yml`
+  on `v*` tags. Restored as `.github/workflows/ci.yml`.
 
 ## Known follow-ups
-- `legacy/typescript/` is the archived pre-0.8 TS SDK (see `legacy/typescript/ARCHIVED.md`) — not published.
+- `legacy/typescript/` is the archived pre-0.8 TS SDK (see `legacy/typescript/ARCHIVED.md`) — not
+  published. Its monorepo CI job (`sdk-typescript`: vitest + tsc) was deliberately not restored.
+- **Lint is not yet a CI gate.** Unpinned `ruff>=0.8.0` has drifted, leaving ~75 pre-existing
+  errors. Pin ruff, run `ruff check --fix`, then add the step. `gjallar-api` carries the same debt.
+- Two tests (`test_auth`, `test_telemetry` 0600-mode assertions) fail on Windows — `os.chmod`
+  only toggles the read-only bit on NTFS. They pass on the Linux CI runner.
+- `[project.urls] Repository` still points at `github.com/mattyu122/agentstore`, which was
+  unwritable at split time; the live remote is GitLab.
