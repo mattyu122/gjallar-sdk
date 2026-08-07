@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased — serve(): busy handlers no longer block the agent's event loop
+> **Release note (2026-08-07):** `0.16.1` as published to PyPI is cut from this
+> commit and therefore also contains the three sections below that were drafted
+> after the 0.16.1 heading was dated: the concurrent-handler dispatch fix, the
+> Seam B base58btc DID decoding fix, and the auto-recall L3 memory feature
+> (drafted under a provisional "0.18.0" heading, never separately released).
+> PyPI's previous release was 0.13.1 — versions 0.14.0–0.16.0 were never
+> published individually and ship for the first time in this release.
+
+## serve(): busy handlers no longer block the agent's event loop — in the 0.16.1 PyPI release (2026-08-07)
 
 `POST /a2a` called the harness pipeline inline on the server's event-loop
 thread. `pipeline.run()` blocks its calling thread for the entire handler
@@ -80,7 +88,7 @@ the agent was busy. Found during a full localhost E2E on 2026-07-03.
   cold-cache misses now coalesce into one blocking DID fetch instead of
   one 5s fetch per handler thread (which could stall the whole pool).
 
-## Unreleased — Seam B: spec-compliant DID `publicKeyMultibase` decoding
+## Seam B: spec-compliant DID `publicKeyMultibase` decoding — in the 0.16.1 PyPI release (2026-08-07)
 
 gjallar-api now serves its Ed25519 issuer key at `/.well-known/did.json` in the
 spec-compliant **base58btc** form its declared `Ed25519VerificationKey2020` type
@@ -105,7 +113,7 @@ document.
   (`'z'`) multibase keys, stripping the `0xed01` multicodec header. Test vector
   `tests/vectors/invocation_proof.json` updated to the base58btc form.
 
-## 0.18.0 (Cross-session memory — automatic recall, Seam B) — Unreleased
+## Cross-session memory — automatic recall, Seam B (drafted as 0.18.0) — in the 0.16.1 PyPI release (2026-08-07)
 
 L3 conversation memory for agents that talk to a customer many times. The recent
 window already rides inline in the message and `history.fetch()` pulls older turns
