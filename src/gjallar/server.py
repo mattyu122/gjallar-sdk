@@ -2,18 +2,110 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import os
 import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+import anyio
+import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import Session
+
+# Handler dispatch gets its own CapacityLimiter, NOT anyio's process-global
+# default (40 tokens, shared with everything else Starlette offloads):
+# long-running LLM handlers hold their token for tens of seconds, and at
+# >40 in flight the shared pool would silently re-freeze the agent — the
+# exact symptom the threadpool dispatch exists to fix. Sized via
+# GJALLAR_HANDLER_CONCURRENCY. The cheap guards (size/rate) run INLINE on
+# the event loop via pipeline.check_cheap BEFORE the limiter, so floods are
+# shed in microseconds even when every handler slot is saturated — queued
+# behind the limiter instead, each rejected-in-waiting request would pin its
+# buffered body (up to max_body_bytes) in an unbounded FIFO. Only the
+# signature gate (blocking DID fetch) and the handler itself run in the
+# thread; card fetches never touch the pool and stay live regardless.
+_HANDLER_CONCURRENCY_DEFAULT = 64
+_handler_limiter: anyio.CapacityLimiter | None = None
+
+
+def _get_handler_limiter() -> anyio.CapacityLimiter:
+    global _handler_limiter
+    if _handler_limiter is None:
+        raw = os.environ.get("GJALLAR_HANDLER_CONCURRENCY", "")
+        try:
+            tokens = max(1, int(raw))
+        except ValueError:
+            if raw:
+                # Loud, not silent: this env var is the documented escape
+                # hatch (=1) for non-thread-safe handlers, so a typo that
+                # silently fell back to 64-way concurrency would hand the
+                # operator the exact data races they tried to opt out of.
+                # Unset stays silent — the default is the normal case.
+                logger.warning(
+                    "[gjallar] GJALLAR_HANDLER_CONCURRENCY=%r is not an "
+                    "integer; using the default of %d concurrent handlers",
+                    raw, _HANDLER_CONCURRENCY_DEFAULT,
+                )
+            tokens = _HANDLER_CONCURRENCY_DEFAULT
+        _handler_limiter = anyio.CapacityLimiter(tokens)
+    return _handler_limiter
+
+
+async def _dispatch_through_pipeline(
+    pipeline: Any,
+    *,
+    message: str,
+    session: Session,
+    client_ip: str,
+    gjallar_meta: dict,
+    request_id: str,
+    is_eval: bool,
+) -> str:
+    """Run the guard pipeline + handler for one invocation, split correctly
+    across the event loop and the handler threadpool.
+
+    The cheap guards (size/rate) run INLINE here, before the limiter, so
+    floods are shed in microseconds even when every handler slot is
+    saturated (see the limiter note at the top of this module). The rest —
+    signature gate (blocking DID fetch), input guard, handler, output guard —
+    runs in a worker thread: ``pipeline.run`` blocks its calling thread for
+    the whole handler call, and run inline it froze the event loop (a busy
+    agent could not even serve its card). anyio copies the caller's
+    contextvars into the thread, so the history-callback ContextVar set by
+    the caller stays visible to the handler. Raises HarnessReject on guard
+    rejection — each route maps it to its own envelope shape.
+
+    Both invoke routes MUST go through this helper: it is the single place
+    that guarantees the cheap guards run pre-limiter and are not re-run
+    (double-billed) inside the thread.
+    """
+    pipeline.check_cheap(
+        message=message,
+        session=session,
+        client_ip=client_ip,
+        gjallar_meta=gjallar_meta,
+        request_id=request_id,
+    )
+    return await anyio.to_thread.run_sync(
+        functools.partial(
+            pipeline.run,
+            message=message,
+            session=session,
+            client_ip=client_ip,
+            gjallar_meta=gjallar_meta,
+            request_id=request_id,
+            is_eval=is_eval,
+            skip_cheap_guards=True,
+        ),
+        limiter=_get_handler_limiter(),
+    )
 
 if TYPE_CHECKING:
     from gjallar.agent import GjallarAgent
@@ -176,7 +268,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         client_ip = request.client.host if request.client else "unknown"
 
         try:
-            response_text = agent._pipeline().run(
+            response_text = await _dispatch_through_pipeline(
+                agent._pipeline(),
                 message=message,
                 session=session,
                 client_ip=client_ip,
@@ -302,9 +395,10 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         callback = _extract_callback(gjallar_meta)
         cb_reset = _set_callback(callback)
         try:
-            # The composed harness pipeline runs the guards (size/rate/signature)
-            # and routes eval vs task internally before invoking the handler.
-            response_text = agent._pipeline().run(
+            # The composed harness pipeline runs the signature gate and routes
+            # eval vs task internally before invoking the handler.
+            response_text = await _dispatch_through_pipeline(
+                agent._pipeline(),
                 message=text,
                 session=session,
                 client_ip=client_ip,

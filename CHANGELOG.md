@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased — serve(): busy handlers no longer block the agent's event loop
+
+`POST /a2a` called the harness pipeline inline on the server's event-loop
+thread. `pipeline.run()` blocks its calling thread for the entire handler
+call (sync handlers run in place; async handlers block on the worker-loop
+future), so ONE in-flight task froze every other request on the agent —
+`/.well-known/gjallar.json` card fetches read-timed out and the Gjallar
+orchestrator's broadcast self-evaluate probes (20s budget) failed whenever
+the agent was busy. Found during a full localhost E2E on 2026-07-03.
+
+> **BEHAVIOR CHANGE — handlers may now run concurrently.** Serialization of
+> handler invocations was never a documented guarantee, but it held in
+> practice because the old inline dispatch blocked the event loop. Handlers
+> that mutate shared module/global state without locks must add their own
+> synchronization (the SDK's own guards were fixed accordingly — see below).
+> Concurrency is bounded by `GJALLAR_HANDLER_CONCURRENCY` (default 64);
+> set it to `1` to restore strict serialization for a non-thread-safe
+> handler.
+
+### Fixed
+- `server.py`: both invoke paths (`message/send` and the flat direct form)
+  now dispatch `pipeline.run` via `anyio.to_thread.run_sync` on a dedicated
+  `CapacityLimiter` (`GJALLAR_HANDLER_CONCURRENCY`, default 64) — NOT
+  anyio's process-global 40-token pool, which long-running LLM handlers
+  would exhaust and re-freeze the agent. anyio copies the caller's
+  contextvars into the thread, so the history-callback ContextVar keeps
+  propagating to handlers.
+- `harness.guards.RateLimitGuard`: bucket mutation is now guarded by a
+  `threading.Lock` — requests run concurrently in the threadpool, and the
+  compound get→prune→append→evict sequence was only safe while requests
+  were (accidentally) serialized.
+- `harness.signature.NonceCache`: all mutation now holds a
+  `threading.Lock`, and replay checks go through the new atomic
+  `add_if_absent` (used by `signing.verify_invocation_proof`). Without it,
+  N simultaneous replays of one captured proof all passed the check
+  before any recorded the nonce (TOCTOU), and concurrent `_evict` calls
+  could crash a legitimate request with `StopIteration`.
+- `simple._ensure_worker_loop`: recreates the worker loop on thread death
+  instead of `loop.is_running()` — the old re-check raced a loop whose
+  thread had started but not yet entered `run_forever`, letting two
+  concurrent first async invocations each create a loop.
+
+### Added
+- `serve()` / `build_agent()` gained a **`public_url` kwarg** (mirrors
+  `define_agent`) — it flows into the harness so `signature_mode='auto'`
+  can resolve to strict on the flagship API. Guide 05's documented
+  `serve(public_url=...)` snippet previously raised `TypeError`.
+- `rate_limit` accepts a **`day` unit** (`"1000/day"` = a real 86400s
+  window; it previously parsed silently as per-minute).
+- `tests/test_server_concurrency.py`: regression locks — a card fetch must
+  complete while a slow handler is in flight; the handler limiter is
+  dedicated and env-tunable (loud on typo'd values); the worker loop stays
+  a singleton under concurrent first use; rate-rejected floods are shed
+  inline while every handler slot is saturated.
+- `tests/test_harness_guards.py`: NonceCache atomicity + concurrent
+  eviction tests, plus construction-time config-validation coverage.
+
+### Changed
+- **`HarnessConfig` now validates eagerly at construction** (breaking for
+  previously tolerated typos): an unknown `rate_limit` unit (e.g.
+  `"10/week"`, which used to silently run as a 60-second window) or a
+  malformed spec now raises `ValueError` at `build_agent()`/`serve()` time
+  instead of per-request 500s; a scheme-less `public_url` (which silently
+  broke all signature verification with an empty agentDid) is rejected
+  with a clear message.
+- Size/rate guards now run **inline on the event loop before the handler
+  threadpool limiter** (`pipeline.check_cheap`), so floods are rejected in
+  microseconds even when every handler slot is busy — they no longer queue
+  (with their buffered bodies) behind saturated long-running handlers.
+- `verify --probes` / `gjallar publish` probe reports now detect a
+  **harness-guard rejection** (e.g. strict signature mode 401-ing the
+  unsigned probe) and say so with a targeted fix, instead of diffing the
+  JSON-RPC error envelope against the expected reply. Guide 05 documents
+  the strict-vs-probes interaction.
+
+### Fixed (hardening)
+- `signing.resolve_issuer_key`: **single-flight** per issuer — concurrent
+  cold-cache misses now coalesce into one blocking DID fetch instead of
+  one 5s fetch per handler thread (which could stall the whole pool).
+
 ## Unreleased — Seam B: spec-compliant DID `publicKeyMultibase` decoding
 
 gjallar-api now serves its Ed25519 issuer key at `/.well-known/did.json` in the

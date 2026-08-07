@@ -343,3 +343,52 @@ def test_incomplete_claims_rejected_even_with_valid_signature():
         resolved_key=pub, seen_nonces=set(),
     )
     assert res.ok is False and "incomplete_claims" in (res.reason or "")
+
+
+def test_resolve_issuer_key_single_flight_under_concurrency():
+    """A cold cache must coalesce concurrent resolutions into ONE fetch.
+
+    SignatureGate.check runs in up to GJALLAR_HANDLER_CONCURRENCY worker
+    threads; without single-flight, every concurrent request on a cold/expired
+    cache issued its own blocking 5s DID fetch while holding a handler-limiter
+    token — stalling the whole pool for the duration of a slow issuer."""
+    import threading
+    import time
+
+    from gjallar import signing
+
+    raw = bytes(range(32))
+    u = "u" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    doc = {"verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": u}]}
+
+    calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    def fetch(url: str) -> dict:
+        with calls_lock:
+            calls.append(url)
+        time.sleep(0.05)  # widen the stampede window
+        return doc
+
+    issuer = "did:web:single-flight.example.com"  # unique → cold cache
+    n = 8
+    barrier = threading.Barrier(n)
+    results: list[bytes] = []
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        barrier.wait()
+        try:
+            results.append(signing.resolve_issuer_key(issuer, fetch=fetch))
+        except Exception as exc:  # pragma: no cover — failure detail for assert
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"resolution raised: {errors[:3]}"
+    assert len(calls) == 1, f"expected ONE coalesced fetch, got {len(calls)}"
+    assert results == [raw] * n

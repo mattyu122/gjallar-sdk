@@ -12,6 +12,40 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+_RATE_UNIT_SECONDS = {
+    "sec": 1,
+    "second": 1,
+    "min": 60,
+    "minute": 60,
+    "hour": 3600,
+    "day": 86400,
+}
+
+
+def _parse_rate(spec: str) -> tuple[int, float]:
+    """Parse a ``"<n>/<unit>"`` rate spec into ``(count, window_seconds)``.
+
+    Raises ``ValueError`` naming the accepted grammar — an unknown unit must
+    never fall back to a default window, because a silently mis-read spec is a
+    silently weakened security guard ('10/day' quietly becoming 10/minute)."""
+    n, sep, unit = spec.partition("/")
+    unit = unit.strip()
+    if not sep or unit not in _RATE_UNIT_SECONDS:
+        raise ValueError(
+            f"invalid rate_limit {spec!r}: expected '<n>/<unit>' with unit one of "
+            f"{sorted(set(_RATE_UNIT_SECONDS))} (e.g. '60/min', '1000/day')"
+        )
+    try:
+        count = int(n)
+    except ValueError:
+        raise ValueError(
+            f"invalid rate_limit {spec!r}: {n.strip()!r} is not an integer count "
+            "(expected e.g. '60/min')"
+        ) from None
+    if count <= 0:
+        raise ValueError(f"invalid rate_limit {spec!r}: count must be positive")
+    return count, float(_RATE_UNIT_SECONDS[unit])
+
 
 @dataclass(frozen=True)
 class HarnessConfig:
@@ -33,6 +67,25 @@ class HarnessConfig:
     nonce_cache_ttl_s: int = 300
     public_url: str | None = None  # the agent's public URL; required for signature_mode='strict'
     auto_recall: bool = True  # auto-inject consented cross-session memory (L3) into the message
+
+    def __post_init__(self) -> None:
+        # Fail at construction, not first request: a typo'd rate spec would
+        # otherwise surface as a per-request 500 that never mentions
+        # rate_limit, and a scheme-less public_url would flip auto→strict
+        # while deriving an EMPTY agentDid — strict mode then rejects every
+        # legitimate proof with a misleading 'agentDid mismatch' (self-DoS).
+        if self.rate_limit:
+            _parse_rate(self.rate_limit)
+        if self.public_url:
+            from urllib.parse import urlparse
+
+            p = urlparse(self.public_url)
+            if p.scheme not in ("http", "https") or not p.hostname:
+                raise ValueError(
+                    f"invalid public_url {self.public_url!r}: must be an absolute "
+                    "http(s) URL (e.g. 'https://your-agent.example.com') — the "
+                    "signature agentDid binding derives from its hostname"
+                )
 
 
 @dataclass
@@ -70,8 +123,30 @@ def compose(agent, cfg: HarnessConfig):
     out = OutputGuard(cfg)
 
     class _Pipeline:
+        def check_cheap(
+            self, *, message, session, client_ip, gjallar_meta, request_id,
+        ) -> None:
+            """Size + rate guards only — microsecond-cheap, lock-based, and
+            safe to call on the event loop.
+
+            The server runs this INLINE before parking the request in the
+            handler threadpool's limiter queue. Run inside the thread instead,
+            these rejects would queue (buffered body and all) behind saturated
+            long-running handler slots — the flood the rate limiter exists to
+            shed would instead accumulate unboundedly in the limiter's FIFO."""
+            ctx = GuardContext(
+                message=message,
+                session=session,
+                client_ip=client_ip,
+                gjallar_meta=gjallar_meta,
+                request_id=request_id,
+            )
+            size.check(ctx)
+            rate.check(ctx)
+
         def run(
-            self, *, message, session, client_ip, gjallar_meta, request_id, is_eval,
+            self, *, message, session, client_ip, gjallar_meta, request_id,
+            is_eval, skip_cheap_guards=False,
         ):
             ctx = GuardContext(
                 message=message,
@@ -86,9 +161,12 @@ def compose(agent, cfg: HarnessConfig):
             # propagate to the server's existing sanitized error handling
             # (class name only, no payload leakage), which correctly signals
             # failure to the orchestrator instead of masquerading a crash as a
-            # completed task.
-            size.check(ctx)
-            rate.check(ctx)
+            # completed task. ``skip_cheap_guards=True`` is for callers that
+            # already ran ``check_cheap`` inline (the server) — the rate guard
+            # counts each check, so running it twice would double-bill the IP.
+            if not skip_cheap_guards:
+                size.check(ctx)
+                rate.check(ctx)
             sig.check(ctx)
             ctx.message = inp.apply(ctx)
             # Automatic cross-session memory (L3): when the network granted

@@ -80,6 +80,15 @@ exits non-zero if any capability fails, and writes a durable
 A capability with no probe is `unverifiable` — declared but not provable. Add a
 probe or accept it can never reach `passing`.
 
+> **Probes are unsigned — strict mode rejects them.** Only the Gjallar network
+> can sign an `invocationProof`, so `verify --probes` / `gjallar publish`
+> requests carry none. Against an agent whose `signature_mode` resolves to
+> `strict` (i.e. `public_url` is set), the signature gate 401-rejects every
+> probe before the handler runs — the report will say the *guard*, not your
+> handler, failed the probe. Probe **before** enabling strict, probe in-process
+> (`agent.verify_capabilities(post=...)` against `create_app()`), or
+> temporarily run with `signature_mode="warn"` while probing.
+
 ## Security core
 
 The auto-server wraps your handler with an ordered, secure-default pipeline:

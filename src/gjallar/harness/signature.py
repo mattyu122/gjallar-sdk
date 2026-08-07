@@ -18,6 +18,7 @@ trustworthy signal of intent and is already required for the agentDid binding.
 from __future__ import annotations
 
 import logging
+import threading
 import time as _time
 from collections import OrderedDict
 
@@ -43,8 +44,18 @@ class NonceCache:
         self._ttl = max(1, ttl_s)
         self._max = max(1, max_size)
         self._clock = clock
+        # Requests run concurrently in the server threadpool (server.py
+        # dispatches pipeline.run via run_in_threadpool), and one SignatureGate
+        # — hence one NonceCache — is shared by every request. Unsynchronized,
+        # _evict's iterate-and-pop races (StopIteration -> 500 on a legitimate
+        # request) and, worse, the replay check becomes a TOCTOU: N copies of
+        # one captured proof arriving simultaneously all pass `in` before any
+        # executes `add`. All mutation happens under this lock, and replay
+        # checks must use the atomic ``add_if_absent``.
+        self._mutex = threading.Lock()
 
-    def _evict(self, now: float) -> None:
+    def _evict_locked(self, now: float) -> None:
+        # Caller holds self._mutex.
         while self._d:
             nonce, ts = next(iter(self._d.items()))
             if now - ts > self._ttl:
@@ -54,12 +65,34 @@ class NonceCache:
 
     def __contains__(self, nonce: str) -> bool:
         now = self._clock()
-        self._evict(now)
-        return nonce in self._d
+        with self._mutex:
+            self._evict_locked(now)
+            return nonce in self._d
 
     def add(self, nonce: str) -> None:
         now = self._clock()
-        self._evict(now)
+        with self._mutex:
+            self._add_locked(nonce, now)
+
+    def add_if_absent(self, nonce: str) -> bool:
+        """Record ``nonce`` and return True, or False if already seen.
+
+        The single atomic step replay protection needs — check-then-add as
+        two separate calls lets simultaneous replays interleave past the
+        check.
+        """
+        now = self._clock()
+        with self._mutex:
+            self._evict_locked(now)
+            if nonce in self._d:
+                return False
+            self._add_locked(nonce, now, evicted=True)
+            return True
+
+    def _add_locked(self, nonce: str, now: float, *, evicted: bool = False) -> None:
+        # Caller holds self._mutex.
+        if not evicted:
+            self._evict_locked(now)
         self._d[nonce] = now
         self._d.move_to_end(nonce)
         while len(self._d) > self._max:

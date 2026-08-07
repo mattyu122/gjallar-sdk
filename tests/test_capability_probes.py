@@ -172,3 +172,53 @@ def test_write_report_emits_json(tmp_path):
         "why": "",
         "fix": "",
     }
+
+
+def test_probe_against_strict_agent_reports_guard_rejection():
+    """Probes are unsigned, so a strict-mode agent 401s them before the handler
+    runs. The report must say the GUARD rejected the probe — not present the
+    -32001 error envelope as the agent's reply and diff it against the
+    expectation ('expected to contain confirmed'), which misdirects the
+    operator into debugging a handler that never ran."""
+    from fastapi.testclient import TestClient
+
+    from gjallar import build_agent
+    from gjallar.harness import HarnessConfig
+
+    agent = build_agent(
+        name="Strict",
+        handler=lambda m: "confirmed",
+        capabilities=[
+            CapabilitySpec(
+                id="res",
+                probe=Probe(example_input="book", expect=Assertion.contains("confirmed")),
+            )
+        ],
+        harness=HarnessConfig(public_url="https://strict.example.com"),
+    )
+    client = TestClient(agent.create_app())
+    report = agent.verify_capabilities(
+        post=lambda body: client.post("/a2a", json=body).json()
+    )
+
+    (r,) = report.results
+    assert r.state == CapabilityState.FAILING
+    assert "missing_proof" in r.what
+    assert "handler never ran" in r.what
+    assert "strict" in r.fix
+    # Sanity: the same agent WITHOUT strict mode passes its probe.
+    open_agent = build_agent(
+        name="Open",
+        handler=lambda m: "confirmed",
+        capabilities=[
+            CapabilitySpec(
+                id="res",
+                probe=Probe(example_input="book", expect=Assertion.contains("confirmed")),
+            )
+        ],
+    )
+    open_client = TestClient(open_agent.create_app())
+    open_report = open_agent.verify_capabilities(
+        post=lambda body: open_client.post("/a2a", json=body).json()
+    )
+    assert open_report.results[0].state == CapabilityState.PASSING

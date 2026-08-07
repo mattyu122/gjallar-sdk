@@ -7,13 +7,10 @@ namespace because hand-written `GjallarAgent`-style agents depend on them.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 
 from gjallar import GjallarAgent, build_agent
-
 
 # ---------------------------------------------------------------------------
 # build_agent — shape, defaults, cap normalization
@@ -341,8 +338,8 @@ def test_ahpagent_imports_from_top_level():
     InvokeRequest/Response surface stays.
     """
     from gjallar import (  # noqa: F401  — import-only test
-        GjallarAgent,
         Capability,
+        GjallarAgent,
         InvokeRequest,
         InvokeResponse,
     )
@@ -510,3 +507,22 @@ def test_define_agent_wires_actions_public_url_and_brain():
     assert agent._harness_config.public_url == "https://bella.example.com"
     assert "menu" in agent._capability_specs
     assert agent.get_card("https://bella.example.com")["capabilities"][0]["id"] == "menu"
+
+
+def test_build_agent_public_url_flows_into_harness_config():
+    """public_url is how signature_mode='auto' reaches strict; without this
+    kwarg the flagship serve()/build_agent() path could never enable
+    enforcement, and guide 05's serve(public_url=...) snippet raised TypeError."""
+    agent = build_agent(
+        name="P", handler=_sync_handler, public_url="https://p.example.com"
+    )
+    assert agent._harness_config.public_url == "https://p.example.com"
+
+
+def test_serve_and_build_agent_accept_public_url_kwarg():
+    import inspect
+
+    from gjallar import serve
+
+    assert "public_url" in inspect.signature(serve).parameters
+    assert "public_url" in inspect.signature(build_agent).parameters

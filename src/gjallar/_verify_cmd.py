@@ -324,7 +324,8 @@ def _run_probes_section(base: str, target: str) -> int:
         return 1
     if not specs:
         print("\n  no capability probes declared (nothing to verify --probes).")
-        print("  declare Capability(id=..., probe=Probe(...)) to make capabilities provable.")
+        print("  declare CapabilitySpec(id=..., probe=Probe(...)) to make capabilities provable.")
+        print("  (the wire Capability model cannot carry a probe — it would be silently dropped.)")
         return 0
 
     def _post(body: dict) -> dict:

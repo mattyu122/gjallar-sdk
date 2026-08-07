@@ -71,7 +71,18 @@ _worker_lock = threading.Lock()
 def _ensure_worker_loop() -> asyncio.AbstractEventLoop:
     global _worker_loop, _worker_thread
     with _worker_lock:
-        if _worker_loop is None or not _worker_loop.is_running():
+        # Recreate on THREAD death, not on `not loop.is_running()`: a loop
+        # whose thread has started but not yet entered run_forever reports
+        # is_running()==False, so a second concurrent first-caller would
+        # create a rival loop and orphan the first (requests run in parallel
+        # threadpool threads now). Thread liveness is stable from the moment
+        # start() returns, and a dead thread (loop crashed/stopped) still
+        # triggers recreation.
+        if (
+            _worker_loop is None
+            or _worker_thread is None
+            or not _worker_thread.is_alive()
+        ):
             _worker_loop = asyncio.new_event_loop()
             _worker_thread = threading.Thread(
                 target=_worker_loop.run_forever,
@@ -164,6 +175,7 @@ def build_agent(
     signature_mode: str | None = None,
     rate_limit: Any = _UNSET,
     max_message_bytes: Any = _UNSET,
+    public_url: str | None = None,
 ) -> GjallarAgent:
     """Build an ``GjallarAgent`` with the simple-API defaults wired in.
 
@@ -251,6 +263,12 @@ def build_agent(
         overrides["rate_limit"] = rate_limit
     if max_message_bytes is not _UNSET:
         overrides["max_message_bytes"] = max_message_bytes
+    # public_url is how signature_mode='auto' resolves to strict — without a
+    # kwarg here the flagship serve()/build_agent() path could never reach
+    # enforcement (and guide 05's serve(public_url=...) snippet raised
+    # TypeError). Mirrors define_agent's wiring.
+    if public_url is not None:
+        overrides["public_url"] = public_url
     if overrides:
         from dataclasses import replace
 
@@ -356,6 +374,7 @@ def serve(
     signature_mode: str | None = None,
     rate_limit: Any = _UNSET,
     max_message_bytes: Any = _UNSET,
+    public_url: str | None = None,
     log_level: str = "info",
 ) -> None:
     """Run a Gjallar-compliant agent. Blocks until the process is stopped.
@@ -424,6 +443,7 @@ def serve(
         signature_mode=signature_mode,
         rate_limit=rate_limit,
         max_message_bytes=max_message_bytes,
+        public_url=public_url,
     )
     app = agent.create_app()
 

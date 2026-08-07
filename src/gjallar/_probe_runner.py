@@ -58,6 +58,67 @@ def _a2a_body(text: str) -> dict:
     }
 
 
+def _guard_rejection(resp: dict) -> dict | None:
+    """Detect a harness-guard rejection envelope so the probe report can say
+    "the guard rejected the probe" instead of diffing the error JSON against
+    the expected reply (a baffling failure: 'expected to contain confirm' vs
+    a -32001 envelope). Matters most for the signature gate: probes are
+    UNSIGNED (only the Gjallar network holds the issuer key), so an agent in
+    strict mode 401-rejects every probe before its handler runs."""
+    if not isinstance(resp, dict):
+        return None
+    err = resp.get("error")
+    if isinstance(err, dict):
+        # JSON-RPC envelope from /a2a: error.data carries reason/why/fix.
+        data = err.get("data") if isinstance(err.get("data"), dict) else {}
+        if data.get("reason"):
+            return {
+                "reason": str(data["reason"]),
+                "what": str(err.get("message", "")),
+                "why": str(data.get("why", "")),
+                "fix": str(data.get("fix", "")),
+            }
+    elif err is not None and resp.get("reason"):
+        # Direct-shape guard envelope: {"error", "reason", "why", "fix"}.
+        return {
+            "reason": str(resp["reason"]),
+            "what": str(err),
+            "why": str(resp.get("why", "")),
+            "fix": str(resp.get("fix", "")),
+        }
+    return None
+
+
+def _guard_probe_result(cap_id: str, spec: CapabilitySpec, guard: dict) -> ProbeResult:
+    """FAILING result for a probe the harness guard rejected — the handler
+    never ran, so the What/Why/Fix must point at the guard, not the handler."""
+    if guard["reason"] == "missing_proof":
+        fix = (
+            "the agent enforces signatures (strict mode) and these probes "
+            "are unsigned — probe BEFORE enabling strict, probe in-process "
+            "via agent.verify_capabilities(post=...) against create_app(), "
+            "or temporarily set signature_mode='warn'"
+        )
+    else:
+        fix = guard["fix"] or (
+            f"resolve the {guard['reason']} rejection, then re-run the probe"
+        )
+    return ProbeResult(
+        id=cap_id,
+        state=CapabilityState.FAILING,
+        probe_input=spec.probe.example_input,
+        assertion=spec.probe.expect.kind,
+        detail=f"harness guard rejected the probe ({guard['reason']})",
+        what=(
+            f"probe for {cap_id!r} was rejected by the agent's "
+            f"{guard['reason']} guard — the handler never ran"
+        ),
+        why=guard["why"] or guard["what"]
+        or "the guard pipeline rejected the request before the handler",
+        fix=fix,
+    )
+
+
 def _extract_reply(resp: dict) -> str:
     try:
         parts = resp["result"]["artifacts"][0]["parts"]
@@ -93,7 +154,12 @@ def run_probes(
                 )
             )
             continue
-        reply = _extract_reply(post(_a2a_body(spec.probe.example_input)))
+        resp = post(_a2a_body(spec.probe.example_input))
+        guard = _guard_rejection(resp)
+        if guard is not None:
+            results.append(_guard_probe_result(cap_id, spec, guard))
+            continue
+        reply = _extract_reply(resp)
         ok, detail = spec.probe.expect.check(reply)
         if ok:
             results.append(

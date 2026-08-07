@@ -38,6 +38,7 @@ import base64
 import hashlib
 import json as _json
 import logging
+import threading
 import time as _time
 from dataclasses import dataclass
 from typing import Any
@@ -269,6 +270,37 @@ _DID_FAIL_CACHE: dict[str, float] = {}
 _DID_TTL_S = 3600.0
 _DID_FAIL_TTL_S = 30.0
 _DID_MAX_BYTES = 64 * 1024
+# Per-issuer single-flight locks: SignatureGate.check runs concurrently in up
+# to GJALLAR_HANDLER_CONCURRENCY worker threads, and without coalescing a
+# cold/expired cache turns into a thundering herd — every concurrent request
+# issues its own blocking 5s DID fetch while holding a handler-limiter token,
+# stalling the whole pool for the duration. One lock per issuer_did (an agent
+# configures exactly one), created under a guard lock; cache hits stay lock-free.
+_DID_LOCKS: dict[str, threading.Lock] = {}
+_DID_LOCKS_GUARD = threading.Lock()
+
+
+def _did_lock(issuer_did: str) -> threading.Lock:
+    with _DID_LOCKS_GUARD:
+        lock = _DID_LOCKS.get(issuer_did)
+        if lock is None:
+            lock = threading.Lock()
+            _DID_LOCKS[issuer_did] = lock
+        return lock
+
+
+def _cached_issuer_key(issuer_did: str, now: float) -> bytes | None:
+    """Probe both DID caches: return the positively-cached key, raise on a
+    fresh negative-cache entry, or return None when a real fetch is needed.
+    Shared by resolve_issuer_key's lock-free fast path and its under-lock
+    re-check, so the two can never drift apart."""
+    cached = _DID_CACHE.get(issuer_did)
+    if cached and now - cached[1] < _DID_TTL_S:
+        return cached[0]
+    failed_at = _DID_FAIL_CACHE.get(issuer_did)
+    if failed_at is not None and now - failed_at < _DID_FAIL_TTL_S:
+        raise RuntimeError(f"issuer {issuer_did} unresolved (negative-cached)")
+    return None
 
 
 def _default_did_fetch(url: str) -> dict:
@@ -290,24 +322,29 @@ def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) ->
     blocking every inbound call (an availability DoS). ``fetch`` is injectable
     for tests.
     """
-    now = clock()
-    cached = _DID_CACHE.get(issuer_did)
-    if cached and now - cached[1] < _DID_TTL_S:
-        return cached[0]
-    failed_at = _DID_FAIL_CACHE.get(issuer_did)
-    if failed_at is not None and now - failed_at < _DID_FAIL_TTL_S:
-        raise RuntimeError(f"issuer {issuer_did} unresolved (negative-cached)")
+    key = _cached_issuer_key(issuer_did, clock())
+    if key is not None:
+        return key
     if fetch is None:
         fetch = _default_did_fetch
-    try:
-        doc = fetch(_did_web_to_url(issuer_did))
-        key = extract_ed25519_key_from_did(doc)
-    except Exception:
-        _DID_FAIL_CACHE[issuer_did] = now
-        raise
-    _DID_CACHE[issuer_did] = (key, now)
-    _DID_FAIL_CACHE.pop(issuer_did, None)
-    return key
+    with _did_lock(issuer_did):
+        # Double-checked: another worker may have resolved (or negative-cached)
+        # this issuer while we waited for the lock — re-read both caches so a
+        # cold-cache stampede collapses to ONE network fetch instead of one
+        # blocking 5s fetch per concurrent handler thread.
+        now = clock()
+        key = _cached_issuer_key(issuer_did, now)
+        if key is not None:
+            return key
+        try:
+            doc = fetch(_did_web_to_url(issuer_did))
+            key = extract_ed25519_key_from_did(doc)
+        except Exception:
+            _DID_FAIL_CACHE[issuer_did] = now
+            raise
+        _DID_CACHE[issuer_did] = (key, now)
+        _DID_FAIL_CACHE.pop(issuer_did, None)
+        return key
 
 
 def verify_invocation_proof(
@@ -374,6 +411,16 @@ def verify_invocation_proof(
         return SignatureVerificationResult(False, "agentDid mismatch")
 
     nonce = claims.get("nonce")
+    # Atomic check-and-record when the cache supports it (NonceCache does):
+    # requests run concurrently in the server threadpool, and a separate
+    # `in` + `add` lets N simultaneous replays of one captured proof all
+    # pass the check before any records the nonce (TOCTOU). The plain-set
+    # fallback keeps unit tests and legacy callers working.
+    add_if_absent = getattr(seen_nonces, "add_if_absent", None)
+    if add_if_absent is not None:
+        if not add_if_absent(nonce):
+            return SignatureVerificationResult(False, "replay: nonce already seen")
+        return SignatureVerificationResult(True)
     if nonce in seen_nonces:
         return SignatureVerificationResult(False, "replay: nonce already seen")
     seen_nonces.add(nonce)

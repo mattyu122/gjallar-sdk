@@ -137,3 +137,114 @@ def test_nonce_cache_max_size_bounds_memory():
     for i in range(10):
         cache.add(f"n{i}")
     assert len(cache._d) == 3
+
+
+# ---------------------------------------------------------------------------
+# NonceCache — thread safety under concurrent requests
+# ---------------------------------------------------------------------------
+#
+# server.py dispatches pipeline.run via run_in_threadpool, so SignatureGate's
+# shared NonceCache is hit from many threads at once. The replay check must be
+# a single atomic step: the old `if nonce in cache: ... cache.add(nonce)`
+# sequence let N simultaneous replays of one captured proof ALL pass
+# (adversarial-review finding, 2026-07-03).
+
+
+def test_nonce_cache_add_if_absent_semantics():
+    from gjallar.harness.signature import NonceCache
+
+    cache = NonceCache(ttl_s=300)
+    assert cache.add_if_absent("n-1") is True
+    assert cache.add_if_absent("n-1") is False  # replay
+    assert "n-1" in cache
+
+
+def test_nonce_cache_add_if_absent_is_atomic_across_threads():
+    import threading
+
+    from gjallar.harness.signature import NonceCache
+
+    cache = NonceCache(ttl_s=300)
+    barrier = threading.Barrier(16)
+    winners: list[bool] = []
+    lock = threading.Lock()
+
+    def race():
+        barrier.wait()
+        won = cache.add_if_absent("same-nonce")
+        with lock:
+            winners.append(won)
+
+    threads = [threading.Thread(target=race) for _ in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert winners.count(True) == 1, f"replay accepted {winners.count(True)} times"
+
+
+def test_nonce_cache_concurrent_eviction_does_not_crash():
+    """_evict's iterate-and-pop raced across threads (StopIteration -> 500)."""
+    import threading
+
+    from gjallar.harness.signature import NonceCache
+
+    cache = NonceCache(ttl_s=1, max_size=8)
+    errors: list[Exception] = []
+
+    def hammer(worker: int):
+        try:
+            for i in range(500):
+                cache.add_if_absent(f"w{worker}-n{i}")
+                _ = f"w{worker}-n{i}" in cache
+        except Exception as exc:  # noqa: BLE001 — the test is the assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=hammer, args=(w,)) for w in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"concurrent eviction raised: {errors[:3]}"
+
+
+# --- Config validation: fail at construction, not first request --------------
+
+
+def test_rate_limit_day_unit_uses_86400s_window():
+    """'10/day' must mean 10 per DAY — the old parser silently fell back to a
+    60s window for unknown units, making the limit 1440x more permissive."""
+    from gjallar.harness import _parse_rate
+
+    assert _parse_rate("10/day") == (10, 86400.0)
+
+
+def test_rate_limit_unknown_unit_rejected_at_config_time():
+    with pytest.raises(ValueError, match="rate_limit"):
+        HarnessConfig(rate_limit="10/fortnight")
+
+
+def test_rate_limit_malformed_spec_rejected_at_config_time():
+    """A typo'd spec used to pass serve() startup and then 500 EVERY request
+    from inside the lazily-built pipeline, never mentioning rate_limit."""
+    with pytest.raises(ValueError, match="rate_limit"):
+        HarnessConfig(rate_limit="60 per min")
+
+
+def test_rate_limit_nonpositive_count_rejected_at_config_time():
+    with pytest.raises(ValueError, match="rate_limit"):
+        HarnessConfig(rate_limit="0/min")
+
+
+def test_public_url_without_scheme_rejected_at_config_time():
+    """A scheme-less public_url flips auto→strict while deriving an EMPTY
+    agentDid, so strict rejects every legitimate proof (silent self-DoS)."""
+    with pytest.raises(ValueError, match="public_url"):
+        HarnessConfig(public_url="bella-italia.fly.dev")
+
+
+def test_public_url_with_scheme_accepted():
+    cfg = HarnessConfig(public_url="https://bella-italia.fly.dev")
+    assert cfg.public_url == "https://bella-italia.fly.dev"
