@@ -1037,9 +1037,10 @@ def _commit_wrap_output(
         dep_list = ", ".join(extra_deps)
         print(f"  {_DIM}suggested dependencies added to requirements.txt: {dep_list}{_RESET}")
     print(f"  {_BOLD}next:{_RESET}")
-    print(f"    1. Open {_BOLD}{out_path}{_RESET} and replace any remaining TODOs.")
+    print(f"    1. Open {_BOLD}{out_path}{_RESET}: paste your agent import, add a probe to one Action.")
     print(f"    2. {_DIM}python{_RESET} {out_path}")
-    print(f"    3. {_DIM}gjallar verify{_RESET} http://localhost:8080")
+    print(f"    3. {_DIM}gjallar verify --probes{_RESET} http://localhost:8080   (prove it works)")
+    print(f"    4. {_DIM}GJALLAR_PUBLIC_URL=<url> gjallar publish{_RESET} <url> --email you@biz.com")
     print()
 
 
@@ -1153,6 +1154,18 @@ def main(argv: list[str] | None = None) -> int:
         "verify", help="probe a running agent for Gjallar compliance"
     )
     verify_p.add_argument("url", help="base URL of the running agent (e.g. http://localhost:8080)")
+    verify_p.add_argument(
+        "--probes",
+        action="store_true",
+        help="run capability probes end-to-end against the live agent "
+             "(auto-imports main.py / gjallar_deploy.py to read its `agent`).",
+    )
+    verify_p.add_argument(
+        "--probes-from",
+        metavar="MODULE:ATTR",
+        default=None,
+        help="explicit module:attr pointing at the built agent (implies --probes).",
+    )
     verify_p.set_defaults(func=cmd_verify)
 
     spec_p = sub.add_parser(
@@ -1160,6 +1173,19 @@ def main(argv: list[str] | None = None) -> int:
         help="print the Gjallar protocol spec (for implementing Gjallar in any language)",
     )
     spec_p.set_defaults(func=cmd_spec)
+
+    publish_p = sub.add_parser(
+        "publish", help="publish a verified agent-app to the network (probe-gated registration)"
+    )
+    publish_p.add_argument("url", help="base URL of the running agent")
+    publish_p.add_argument("--email", required=True, help="contact email for the registration")
+    publish_p.add_argument("--business", help="business name (default: the url)")
+    publish_p.add_argument(
+        "--probes-from", metavar="MODULE:ATTR", default=None,
+        help="module:attr of the built agent (default: import main.py / gjallar_deploy.py)",
+    )
+    from gjallar._publish_cmd import cmd_publish
+    publish_p.set_defaults(func=cmd_publish)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -530,3 +530,52 @@ def test_session_id_stable_across_turns_with_same_context_id():
     client.post("/a2a", json=payload)
     client.post("/a2a", json=payload)
     assert seen == ["ctx-multi-turn", "ctx-multi-turn"]
+
+
+# --- harness guards wired into /a2a (iteration 1) ---------------------------
+
+
+def test_oversized_message_returns_guard_envelope():
+    from starlette.testclient import TestClient
+
+    from gjallar import build_agent
+
+    agent = build_agent(name="B", signature_mode="open", max_message_bytes=8,
+                        handler=lambda m: "ok")
+    client = TestClient(agent.create_app())
+    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
+            "params": {"message": {"parts": [{"kind": "text", "text": "x" * 50}]}}}
+    resp = client.post("/a2a", json=body)
+    assert resp.status_code == 413
+    j = resp.json()
+    assert j["error"]["code"] == -32002
+    assert j["error"]["data"]["reason"] == "message_too_large"
+    assert j["error"]["data"]["fix"]
+    assert j["error"]["data"]["request_id"]
+
+
+def test_direct_shape_oversized_returns_guard_error():
+    from starlette.testclient import TestClient
+
+    from gjallar import build_agent
+
+    agent = build_agent(name="B", signature_mode="open", max_message_bytes=8,
+                        handler=lambda m: "ok")
+    client = TestClient(agent.create_app())
+    resp = client.post("/a2a", json={"message": "x" * 50})
+    assert resp.status_code == 413
+    assert resp.json()["reason"] == "message_too_large"
+
+
+def test_body_too_large_returns_413_before_parse():
+    from starlette.testclient import TestClient
+
+    from gjallar import build_agent
+    from gjallar.harness import HarnessConfig
+
+    agent = build_agent(name="B", handler=lambda m: "ok",
+                        harness=HarnessConfig(signature_mode="open", max_body_bytes=100))
+    client = TestClient(agent.create_app())
+    resp = client.post("/a2a", json={"message": "x" * 500})
+    assert resp.status_code == 413
+    assert resp.json()["reason"] == "body_too_large"

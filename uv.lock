@@ -3,60 +3,6 @@ revision = 3
 requires-python = ">=3.11"
 
 [[package]]
-name = "agenthub-sdk"
-version = "0.11.0"
-source = { editable = "." }
-dependencies = [
-    { name = "fastapi" },
-    { name = "httpx" },
-    { name = "pydantic" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-all = [
-    { name = "anthropic" },
-    { name = "google-genai" },
-    { name = "litellm" },
-    { name = "openai" },
-]
-anthropic = [
-    { name = "anthropic" },
-]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
-google = [
-    { name = "google-genai" },
-]
-litellm = [
-    { name = "litellm" },
-]
-openai = [
-    { name = "openai" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anthropic", marker = "extra == 'all'", specifier = ">=0.40.0" },
-    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.40.0" },
-    { name = "fastapi", specifier = ">=0.115.0" },
-    { name = "google-genai", marker = "extra == 'all'", specifier = ">=0.3.0" },
-    { name = "google-genai", marker = "extra == 'google'", specifier = ">=0.3.0" },
-    { name = "httpx", specifier = ">=0.28.0" },
-    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.50.0" },
-    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.50.0" },
-    { name = "openai", marker = "extra == 'all'", specifier = ">=1.50.0" },
-    { name = "openai", marker = "extra == 'openai'", specifier = ">=1.50.0" },
-    { name = "pydantic", specifier = ">=2.10.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.34.0" },
-]
-provides-extras = ["openai", "anthropic", "google", "litellm", "all", "dev"]
-
-[[package]]
 name = "aiohappyeyeballs"
 version = "2.6.2"
 source = { registry = "https://pypi.org/simple" }
@@ -237,6 +183,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32", size = 952055, upload-time = "2026-03-19T14:22:25.026Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309", size = 67548, upload-time = "2026-03-19T14:22:23.645Z" },
+]
+
+[[package]]
+name = "base58"
+version = "2.1.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7f/45/8ae61209bb9015f516102fa559a2914178da1d5868428bd86a1b4421141d/base58-2.1.1.tar.gz", hash = "sha256:c5d0cb3f5b6e81e8e35da5754388ddcc6d0d14b6c6a132cb93d69ed580a7278c", size = 6528, upload-time = "2021-10-30T22:12:17.858Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4a/45/ec96b29162a402fc4c1c5512d114d7b3787b9d1c2ec241d9568b4816ee23/base58-2.1.1-py3-none-any.whl", hash = "sha256:11a36f4d3ce51dfc1043f3218591ac4eb1ceb172919cebe05b52a5bcc8d245c2", size = 5621, upload-time = "2021-10-30T22:12:16.658Z" },
 ]
 
 [[package]]
@@ -695,6 +650,72 @@ sdist = { url = "https://files.pythonhosted.org/packages/d5/8d/1c51c094345df128c
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d5/0c/043d5e551459da400957a1395e0febbf771446ff34291afcbe3d8be2a279/fsspec-2026.4.0-py3-none-any.whl", hash = "sha256:11ef7bb35dab8a394fde6e608221d5cf3e8499401c249bebaeaad760a1a8dec2", size = 203402, upload-time = "2026-04-29T20:42:36.842Z" },
 ]
+
+[[package]]
+name = "gjallar"
+version = "0.16.1"
+source = { editable = "." }
+dependencies = [
+    { name = "base58" },
+    { name = "cryptography" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.optional-dependencies]
+all = [
+    { name = "anthropic" },
+    { name = "google-genai" },
+    { name = "litellm" },
+    { name = "openai" },
+]
+anthropic = [
+    { name = "anthropic" },
+]
+crypto = [
+    { name = "cryptography" },
+]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+google = [
+    { name = "google-genai" },
+]
+litellm = [
+    { name = "litellm" },
+]
+openai = [
+    { name = "openai" },
+]
+signature = [
+    { name = "cryptography" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anthropic", marker = "extra == 'all'", specifier = ">=0.40.0" },
+    { name = "anthropic", marker = "extra == 'anthropic'", specifier = ">=0.40.0" },
+    { name = "base58", specifier = ">=2.1.0" },
+    { name = "cryptography", specifier = ">=42.0.0" },
+    { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=42.0.0" },
+    { name = "cryptography", marker = "extra == 'signature'", specifier = ">=42.0.0" },
+    { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "google-genai", marker = "extra == 'all'", specifier = ">=0.3.0" },
+    { name = "google-genai", marker = "extra == 'google'", specifier = ">=0.3.0" },
+    { name = "httpx", specifier = ">=0.28.0" },
+    { name = "litellm", marker = "extra == 'all'", specifier = ">=1.50.0" },
+    { name = "litellm", marker = "extra == 'litellm'", specifier = ">=1.50.0" },
+    { name = "openai", marker = "extra == 'all'", specifier = ">=1.50.0" },
+    { name = "openai", marker = "extra == 'openai'", specifier = ">=1.50.0" },
+    { name = "pydantic", specifier = ">=2.10.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.34.0" },
+]
+provides-extras = ["openai", "anthropic", "google", "litellm", "crypto", "signature", "all", "dev"]
 
 [[package]]
 name = "google-auth"

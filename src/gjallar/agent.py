@@ -147,6 +147,16 @@ class GjallarAgent:
         # handler. See simple.py:build_agent for the public surface.
         self._eval_handler: Callable | None = None
 
+        # Builder-local verification registry (capability id -> CapabilitySpec).
+        # Populated by ``build_agent`` via ``normalize_capabilities``. NEVER part
+        # of the card — purely the builder's harness (see capabilities.py).
+        self._capability_specs: dict = {}
+
+        # Harness policy (size/rate/signature/guards). Set by ``build_agent``;
+        # ``None`` means "use secure defaults" — resolved lazily in ``_pipeline``.
+        self._harness_config = None
+        self._harness_pipeline = None
+
     # =========================================================================
     # Decorators — customize how your agent handles each protocol phase
     # =========================================================================
@@ -271,6 +281,36 @@ class GjallarAgent:
         if not self._invoke_handler:
             return f"Agent {self.name} received: {message} (no handler registered)"
         return self._invoke_handler(message, session)
+
+    def _pipeline(self):
+        """Lazily build + cache the composed harness pipeline for this agent."""
+        cached = self._harness_pipeline
+        if cached is None:
+            from gjallar.harness import HarnessConfig, compose
+
+            cfg = self._harness_config or HarnessConfig()
+            cached = compose(self, cfg)
+            self._harness_pipeline = cached
+        return cached
+
+    def verify_capabilities(self, *, post: Callable | None = None, base_url: str = ""):
+        """Run declared capability probes against this agent and return a
+        ``ProbeReport``.
+
+        Pass ``post`` (a callable taking the JSON-RPC body and returning the
+        parsed JSON) for in-process testing, or ``base_url`` to probe over HTTP.
+        """
+        from gjallar._probe_runner import run_probes
+
+        if post is None:
+            import httpx
+
+            url = base_url.rstrip("/") + "/a2a"
+
+            def post(body: dict) -> dict:
+                return httpx.post(url, json=body, timeout=30).json()
+
+        return run_probes(self._capability_specs, post=post)
 
     def handle_eval_invoke(self, message: str, session: Session) -> str:
         """Dispatch a self-evaluation prompt to the eval handler.
