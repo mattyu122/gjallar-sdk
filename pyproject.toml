@@ -31,7 +31,13 @@ anthropic = ["anthropic>=0.40.0"]
 google = ["google-genai>=0.3.0"]
 litellm = ["litellm>=1.50.0"]
 all = ["openai>=1.50.0", "anthropic>=0.40.0", "google-genai>=0.3.0", "litellm>=1.50.0"]
-dev = ["pytest>=8.0.0", "ruff>=0.8.0"]
+# gjallar.signing: verifying inbound Gjallar signatures + decoding the
+# did:web multibase key. Not every agent needs this (require_gjallar_signature
+# is opt-in), so it stays out of core deps — but it must be declared
+# somewhere, or `pip install gjallar` silently ships a dead code path that
+# fails with a misleading error instead of "pip install gjallar[signing]".
+signing = ["cryptography>=41.0.0", "base58>=2.1.0"]
+dev = ["pytest>=8.0.0", "ruff>=0.8.0", "cryptography>=41.0.0", "base58>=2.1.0"]
 
 [project.scripts]
 gjallar = "gjallar.cli:main"
