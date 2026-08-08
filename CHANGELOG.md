@@ -1,5 +1,310 @@
 # Changelog
 
+> **Release note (2026-08-07):** `0.16.1` as published to PyPI is cut from this
+> commit and therefore also contains the three sections below that were drafted
+> after the 0.16.1 heading was dated: the concurrent-handler dispatch fix, the
+> Seam B base58btc DID decoding fix, and the auto-recall L3 memory feature
+> (drafted under a provisional "0.18.0" heading, never separately released).
+> PyPI's previous release was 0.13.1 — versions 0.14.0–0.16.0 were never
+> published individually and ship for the first time in this release.
+
+## serve(): busy handlers no longer block the agent's event loop — in the 0.16.1 PyPI release (2026-08-07)
+
+`POST /a2a` called the harness pipeline inline on the server's event-loop
+thread. `pipeline.run()` blocks its calling thread for the entire handler
+call (sync handlers run in place; async handlers block on the worker-loop
+future), so ONE in-flight task froze every other request on the agent —
+`/.well-known/gjallar.json` card fetches read-timed out and the Gjallar
+orchestrator's broadcast self-evaluate probes (20s budget) failed whenever
+the agent was busy. Found during a full localhost E2E on 2026-07-03.
+
+> **BEHAVIOR CHANGE — handlers may now run concurrently.** Serialization of
+> handler invocations was never a documented guarantee, but it held in
+> practice because the old inline dispatch blocked the event loop. Handlers
+> that mutate shared module/global state without locks must add their own
+> synchronization (the SDK's own guards were fixed accordingly — see below).
+> Concurrency is bounded by `GJALLAR_HANDLER_CONCURRENCY` (default 64);
+> set it to `1` to restore strict serialization for a non-thread-safe
+> handler.
+
+### Fixed
+- `server.py`: both invoke paths (`message/send` and the flat direct form)
+  now dispatch `pipeline.run` via `anyio.to_thread.run_sync` on a dedicated
+  `CapacityLimiter` (`GJALLAR_HANDLER_CONCURRENCY`, default 64) — NOT
+  anyio's process-global 40-token pool, which long-running LLM handlers
+  would exhaust and re-freeze the agent. anyio copies the caller's
+  contextvars into the thread, so the history-callback ContextVar keeps
+  propagating to handlers.
+- `harness.guards.RateLimitGuard`: bucket mutation is now guarded by a
+  `threading.Lock` — requests run concurrently in the threadpool, and the
+  compound get→prune→append→evict sequence was only safe while requests
+  were (accidentally) serialized.
+- `harness.signature.NonceCache`: all mutation now holds a
+  `threading.Lock`, and replay checks go through the new atomic
+  `add_if_absent` (used by `signing.verify_invocation_proof`). Without it,
+  N simultaneous replays of one captured proof all passed the check
+  before any recorded the nonce (TOCTOU), and concurrent `_evict` calls
+  could crash a legitimate request with `StopIteration`.
+- `simple._ensure_worker_loop`: recreates the worker loop on thread death
+  instead of `loop.is_running()` — the old re-check raced a loop whose
+  thread had started but not yet entered `run_forever`, letting two
+  concurrent first async invocations each create a loop.
+
+### Added
+- `serve()` / `build_agent()` gained a **`public_url` kwarg** (mirrors
+  `define_agent`) — it flows into the harness so `signature_mode='auto'`
+  can resolve to strict on the flagship API. Guide 05's documented
+  `serve(public_url=...)` snippet previously raised `TypeError`.
+- `rate_limit` accepts a **`day` unit** (`"1000/day"` = a real 86400s
+  window; it previously parsed silently as per-minute).
+- `tests/test_server_concurrency.py`: regression locks — a card fetch must
+  complete while a slow handler is in flight; the handler limiter is
+  dedicated and env-tunable (loud on typo'd values); the worker loop stays
+  a singleton under concurrent first use; rate-rejected floods are shed
+  inline while every handler slot is saturated.
+- `tests/test_harness_guards.py`: NonceCache atomicity + concurrent
+  eviction tests, plus construction-time config-validation coverage.
+
+### Changed
+- **`HarnessConfig` now validates eagerly at construction** (breaking for
+  previously tolerated typos): an unknown `rate_limit` unit (e.g.
+  `"10/week"`, which used to silently run as a 60-second window) or a
+  malformed spec now raises `ValueError` at `build_agent()`/`serve()` time
+  instead of per-request 500s; a scheme-less `public_url` (which silently
+  broke all signature verification with an empty agentDid) is rejected
+  with a clear message.
+- Size/rate guards now run **inline on the event loop before the handler
+  threadpool limiter** (`pipeline.check_cheap`), so floods are rejected in
+  microseconds even when every handler slot is busy — they no longer queue
+  (with their buffered bodies) behind saturated long-running handlers.
+- `verify --probes` / `gjallar publish` probe reports now detect a
+  **harness-guard rejection** (e.g. strict signature mode 401-ing the
+  unsigned probe) and say so with a targeted fix, instead of diffing the
+  JSON-RPC error envelope against the expected reply. Guide 05 documents
+  the strict-vs-probes interaction.
+
+### Fixed (hardening)
+- `signing.resolve_issuer_key`: **single-flight** per issuer — concurrent
+  cold-cache misses now coalesce into one blocking DID fetch instead of
+  one 5s fetch per handler thread (which could stall the whole pool).
+
+## Seam B: spec-compliant DID `publicKeyMultibase` decoding — in the 0.16.1 PyPI release (2026-08-07)
+
+gjallar-api now serves its Ed25519 issuer key at `/.well-known/did.json` in the
+spec-compliant **base58btc** form its declared `Ed25519VerificationKey2020` type
+mandates (`'z'` multibase over the raw key prefixed with the `0xed01` Ed25519
+multicodec header), instead of the previous non-conformant base64url (`'u'`)
+value. This SDK release teaches `signing.extract_ed25519_key_from_did` to decode
+that form — stripping the `0xed01` header to recover the raw 32-byte key — so
+inbound invocation-proof verification keeps working against the corrected
+document.
+
+> **Coordinated wire change (Seam B).** Pair this with the gjallar-api change
+> that flips `credential_service.get_did_document` to base58btc. **Rollout order
+> matters:** publish this SDK and have agents adopt it *before* the API begins
+> serving the `'z'` form in production — an older SDK's `'z'` branch mis-decodes
+> the multicodec-prefixed key. The legacy `'u'` form is still accepted for
+> backward compatibility with documents served before the fix.
+
+### Added
+- `base58>=2.1.0` as a core dependency — required to decode base58btc multibase
+  keys (same security path as the bundled `cryptography`).
+- `signing.extract_ed25519_key_from_did` now decodes spec-compliant base58btc
+  (`'z'`) multibase keys, stripping the `0xed01` multicodec header. Test vector
+  `tests/vectors/invocation_proof.json` updated to the base58btc form.
+
+## Cross-session memory — automatic recall, Seam B (drafted as 0.18.0) — in the 0.16.1 PyPI release (2026-08-07)
+
+L3 conversation memory for agents that talk to a customer many times. The recent
+window already rides inline in the message and `history.fetch()` pulls older turns
+of the *current* conversation (L1/L2). Cross-session memory adds the L3 layer:
+semantic retrieval over the customer's *past* conversations, returning a rolling
+summary + top-k relevant snippets — never a raw transcript dump.
+
+**Automatic by default — no `history.recall()` boilerplate.** When the network
+grants recall (the customer consented), the harness retrieves the relevant memory
+and **prepends it to the message before your handler runs**, exactly like the
+network already bundles the current conversation's history inline. The agent
+author writes a plain handler and the customer's past "just shows up". Opt out
+with `HarnessConfig(auto_recall=False)`; call `history.recall()` yourself only for
+a structured result or a custom query.
+**SDK side only** — the recall endpoint, the per-customer summary/embedding
+pipeline, and the customer-identity/consent model are the gjallar-api half
+(Seam B, cross-repo, not yet shipped).
+
+### Added
+- **Automatic recall injection** — `HarnessConfig.auto_recall` (default `True`).
+  The pipeline calls `history.recall_context()` after the input guard, on real
+  task turns only (eval probes are skipped), best-effort (a recall failure is
+  logged and never breaks the turn), prepending a `[REMEMBERED CONTEXT]` block to
+  the message. New helpers: `history.recall_context(query, *, k=5)` (never raises)
+  and `history.format_recall(recollection)`.
+- **`gjallar.history.recall(query, *, k=5)`** → `Recollection(summary, snippets)`.
+  Identity is **token-bound**: recall takes a query, never a customer/context id,
+  so an agent can only ever read the bound customer's memory (no cross-tenant
+  reach). Mirrors `fetch()`'s ContextVar gating and 401/403 → `PermissionError`
+  mapping. New names on `gjallar.history`: `recall`, `recall_available`,
+  `Recollection`.
+- **`history.recall_available()`** — true only when the network granted L3 (the
+  callback carries a `recall_url`). Lets a handler guard without catching.
+- **Consent gate via `Callback.recall_url`** — a new optional field on the
+  invocation callback (`metadata.gjallar.callback.recall_url`). Present only when
+  the customer consented to cross-session memory; absent ⇒ `recall()` refuses and
+  never touches the network. `fetch()` and the existing callback shape are
+  unchanged (additive field with an empty default).
+
+## 0.16.1 (signature verification works out of the box) — 2026-06-23
+
+Install simplification. `cryptography` (the Ed25519 library behind
+`signature_mode="strict"`) is now a **core dependency**, so `pip install gjallar`
+already includes signature verification — no extra to remember.
+
+### Changed
+- `cryptography>=42.0.0` moved from the optional `[crypto]` extra into core
+  `dependencies`. Security is no longer something you can forget to install.
+- The `[crypto]` extra is kept (now a no-op) and a `[signature]` alias added, so
+  `pip install 'gjallar[crypto]'` / `'gjallar[signature]'` still resolve and never
+  break for anyone using them.
+- The strict-without-crypto error now says "reinstall gjallar" rather than
+  "pip install 'gjallar[crypto]'" (the only way crypto is missing now is a manual
+  removal).
+
+## 0.16.0 (wrap on-ramp — harness-aware wrap + 2 new code-SDK targets) — 2026-06-22
+
+Makes `gjallar wrap` produce **verified, harnessed** agents (the supply funnel:
+convert existing agents into trusted Gjallar agents in one command). SDK-local —
+wrap itself needs no backend change; the bundled packaging `scopes` still
+carries the 0.15.0 Seam B gate, but a wrapped agent with probe-only Actions emits
+a clean card.
+
+### Changed
+- Every wrap template (`google-adk`, `google-adk-handler`, `langgraph`, `crewai`,
+  `openai-assistants`, `bedrock`, `custom`) now emits
+  `define_agent(brain=..., public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+  actions=...)` plus `agent.run(port=$PORT)` instead of a bare `serve()`. The
+  generated file ships secure-by-default, reads `GJALLAR_PUBLIC_URL` for strict
+  signature verification, and includes a commented `Action` + `Probe` scaffold so
+  the operator can make a capability provable.
+- The `wrap` next-steps banner now points to the harnessed path:
+  `python gjallar_deploy.py` → `gjallar verify --probes` → `gjallar publish`.
+
+### Added
+- **Two new wrap targets:** `openai-agents` (OpenAI Agents SDK, `Runner.run(...)
+  .final_output`) and `claude-agent-sdk` (Claude Agent SDK, `query(prompt=...)`
+  collecting `AssistantMessage`/`TextBlock` text), with detection markers
+  (`from agents import` / `from claude_agent_sdk import` or the matching deps).
+- `define_agent` gains an explicit `industry` param (forwarded to the card).
+
+### Deferred (separate track)
+- No-code platforms (n8n, Dify, Zapier) are not adapter-file targets and the
+  HTTP-bridge approach was removed in 0.9.0; they need a native protocol node and
+  are a separate roadmap item.
+
+## 0.15.0 (agent-as-app packaging, metadata-first) — 2026-06-22
+
+> **⚠️ Seam B gate — not publishable alone.** This release advertises `scopes`
+> on the agent card, so `gjallar-api`'s `GjallarCapability` must add that additive
+> field and `scripts/check_sdk_schema.py` must pass BEFORE the SDK is published
+> and re-pinned. The SDK changes are inert to the backend until then. See the
+> packaging plan + `COORDINATION.md`.
+
+First slice of "agent as app": declare verified, scoped actions and publish your
+agent as a network listing. Runtime-agnostic — the agent brain stays yours.
+Pricing is intentionally **not** modeled yet — agents prove usage first; a
+settlement layer (AP2/x402) is a separate later increment.
+
+### Added
+- **`Action`** = the rich `CapabilitySpec` (behavior + probe) plus `scopes`.
+  `scopes` are advertised on the card (so the network can surface the permissions
+  an action needs); `behavior`/`probe` stay registry-only. Exported: `Action`.
+- **`define_agent(name, public_url, actions, brain=...)`** — a runtime-agnostic
+  authoring entry. `brain` is any handler; `public_url` flows into the harness so
+  `signature_mode='auto'` resolves to strict for a real deployment.
+- **`gjallar publish <url> --email ...`** — probe-gated registration. Runs the
+  capability probes first and refuses to register if any is FAILING (the harness
+  gates the listing), then POSTs the card URL to the public
+  `/api/v1/registry/apply`, which fetches + verifies the card server-side.
+- Agents without scopes emit a byte-identical card (backward compatible); the
+  wire `Capability` model is unchanged.
+
+### Deferred (per the spec's non-goals)
+- Typed action input/output, payment settlement, framework wrap-adapters
+  (`wrap_langgraph`/`wrap_adk`/…), and intent-based smart routing.
+
+## 0.14.0 (harness iteration 1 — verifiable capabilities + security core) — 2026-06-22
+
+Turns the SDK from a thin protocol adapter into the first slice of an
+agent-building **harness**: safe/secure/reliable by default, with escape
+hatches. **No wire/card change** — `get_card()` output is byte-identical, so
+`gjallar-api`'s `scripts/check_sdk_schema.py` passes unchanged and needs no pin
+bump (a golden card-snapshot test enforces this).
+
+### Added — verifiable capabilities
+- New `CapabilitySpec` carries builder-local `behavior` + `probe`. A `Probe`
+  (`example_input` + an `Assertion`: `contains`/`regex`/`predicate`/`json_schema`,
+  or an optional `Rubric` LLM-judge) makes a capability *provable*.
+  **These are never serialized into the card** — they are the builder's harness.
+  The public `Capability` stays the wire model (`id`/`name`/`description`/`tags`)
+  so it remains a subset of the server's `GjallarCapability` (Seam-B contract #1,
+  a structural `model_fields` diff). `serve()` accepts strings, dicts,
+  `Capability`, and `CapabilitySpec` interchangeably. A new SDK test asserts
+  `Capability.model_fields == {id, name, description, tags}` so this can't drift.
+- `gjallar verify --probes` runs each probe end-to-end against the live agent,
+  drives a `not_started → active → passing` state machine (the harness, not the
+  declarer, owns the `passing` transition), prints a What/Why/Fix table, writes a
+  durable `.gjallar/probe_report.json`, and exits non-zero unless all pass.
+- `agent.verify_capabilities()` for programmatic/CI use.
+- New public exports: `Capability`, `Probe`, `Assertion`, `Rubric`, `HarnessConfig`.
+
+### Added — security core (secure defaults, all overridable)
+- The auto-server now composes a guard pipeline around the handler:
+  `Size → Rate → Signature → Input → handler → Output`. Every layer is
+  overridable/disable-able via `HarnessConfig` or `serve()` convenience kwargs
+  (`signature_mode`, `rate_limit`, `max_message_bytes`).
+- **invocationProof verification** (`signing.verify_invocation_proof`): verifies
+  the Ed25519 proof over JCS(claims) against Gjallar's **canonical** key resolved
+  from `did:web:gjallar.io` → `/.well-known/did.json` (never the embedded key —
+  that is a forgery hole), then binds the proof to the call via
+  `messageHash`/`taskId`/`agentDid` and rejects replayed nonces. Pinned by a
+  golden vector generated from `gjallar-api`'s own signer.
+- `signature_mode`: `auto` | `open` | `warn` | `strict`. **`auto` decides from
+  the agent's own config, never the caller's socket IP** (which is `127.0.0.1`
+  for all traffic behind a same-host reverse proxy and would fail open):
+  `public_url` set → strict; unset → warn (local dev, with a one-time
+  "signatures NOT enforced" warning). Strict requires `public_url`; the
+  `cryptography` library that verifies the signature ships as a core dependency
+  (see 0.16.1), so plain `pip install gjallar` already has it.
+- In-process size limit (413) and sliding-window rate limit (429), keyed on the
+  **client IP** (never the unsigned, attacker-rotatable `contextId`), with an
+  LRU-bounded key space. A hard `max_body_bytes` (1 MB) caps the raw HTTP body
+  *before* JSON parsing (streamed, so a chunked flood is bounded too).
+- Replay defense uses a **TTL- and size-bounded** nonce cache (wires
+  `nonce_cache_ttl_s`), so it can't grow without limit.
+- Guard rejections carry a structured **What/Why/Fix** + a correlating
+  `request_id` (the seed of harness-owned observability).
+
+### Security hardening (post-build adversarial review)
+A 7-lens red-team confirmed the cryptographic core is sound (forgery rejection
+holds, stronger than the server's own helper) and surfaced policy/resource
+fixes, all folded in before release: the IP-based `auto` downgrade is replaced
+with config-based resolution; the rate limiter no longer keys on a rotatable
+field and is memory-bounded; the nonce cache is TTL/size-bounded; the request
+body is capped pre-parse; DID resolution gained a failure negative-cache +
+`raise_for_status` + response-size cap; structural-completeness checks reject
+malformed proofs; and verbatim user message/reply content moved from INFO to
+DEBUG logging (no PII to log sinks by default).
+
+### Notes
+- Default runtime behavior changes once you set `public_url`: unsigned calls are
+  rejected (`401`). Stage with `signature_mode="warn"`, or opt out with `"open"`.
+  Local dev (no `public_url`) is unaffected.
+- Handler exceptions keep the existing sanitized error envelope (class name only,
+  no payload leak) — failures are signaled, not masqueraded as success.
+- Known limits (conscious, iteration 1): probes assert on the reply string only,
+  not side effects (lecture-10; Pillar-3 extension); and replay is bounded by the
+  nonce TTL within a single process — a signed freshness field + shared nonce
+  store (durable cross-replica replay defense) is a later coordinated change.
+
 ## 0.13.1 (proof-of-life invocation logging) — 2026-06-19
 
 Observability-only release. No public API or wire-format change — fully

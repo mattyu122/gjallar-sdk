@@ -23,10 +23,12 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.13.1"
+__version__ = "0.16.1"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
+from gjallar.capabilities import Action, Assertion, CapabilitySpec, Probe, Rubric
+from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
     Capability,
@@ -34,21 +36,32 @@ from gjallar.models import (
     InvokeResponse,
     Session,
 )
-from gjallar.simple import Handler, build_agent, serve
+from gjallar.simple import Handler, build_agent, define_agent, serve
 from gjallar.test_client import test_agent
 
 __all__ = [
     # Simple API — start here
     "serve",
     "build_agent",
+    "define_agent",
     "claude",
     "openai",
     "echo",
     "Handler",
     # Power-user API
     "GjallarAgent",
-    # Protocol models (used by class-based GjallarAgent agents)
+    # Verifiable capabilities (iteration 1)
+    # Capability = wire model (id/name/description/tags); CapabilitySpec = the
+    # rich, builder-local primitive that carries behavior + probe (never on the card).
     "Capability",
+    "CapabilitySpec",
+    "Action",
+    "Probe",
+    "Assertion",
+    "Rubric",
+    # Security/reliability harness (iteration 1) — secure defaults + escape hatches
+    "HarnessConfig",
+    # Protocol models (used by class-based GjallarAgent agents)
     "InvokeRequest",
     "InvokeResponse",
     "Session",

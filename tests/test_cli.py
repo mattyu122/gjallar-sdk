@@ -697,7 +697,7 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     out = tmp_path / "gjallar_deploy.py"
     assert out.exists(), f"{framework} did not write the adapter file"
     text = out.read_text()
-    assert "from gjallar import serve" in text
+    assert "from gjallar import define_agent" in text
     assert "name='Existing Agent'" in text
     assert "['widgets']" in text
     assert "industry='general'" in text
@@ -750,7 +750,7 @@ def test_cmd_wrap_tty_prompt_overwrite_yes(tmp_path, monkeypatch):
     rc = cli.cmd_wrap(_wrap_args())
     assert rc == 0
     # File was overwritten with the rendered template.
-    assert "from gjallar import serve" in target.read_text()
+    assert "from gjallar import define_agent" in target.read_text()
     # The prompt MUST show both options explicitly. ``[N]`` alone is
     # ambiguous — the operator can't tell what to type.
     assert any("[Y/N]" in p for p in seen_prompts), (
@@ -879,7 +879,7 @@ def test_cmd_wrap_force_overwrites(tmp_path, monkeypatch):
     target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
     assert cli.cmd_wrap(_wrap_args(force=True)) == 0
-    assert "from gjallar import serve" in target.read_text()
+    assert "from gjallar import define_agent" in target.read_text()
 
 
 def test_cmd_wrap_respects_custom_out_path(tmp_path, monkeypatch):
@@ -1734,7 +1734,7 @@ def test_cmd_wrap_analyzer_500_falls_back_to_manual_in_tty(tmp_path, monkeypatch
     # The file got written — the analyzer was down but the operator's
     # manually-typed metadata was enough to complete the wrap.
     written = (tmp_path / "gjallar_deploy.py").read_text()
-    assert "from gjallar import serve" in written
+    assert "from gjallar import define_agent" in written
     assert "Voyager" in written
 
 
@@ -2378,3 +2378,61 @@ def test_ok_warn_err_hint_helpers_produce_strings():
     assert isinstance(_warn("foo"), str) and "foo" in _warn("foo")
     assert isinstance(_err("foo"), str) and "foo" in _err("foo")
     assert isinstance(_hint("foo"), str) and "foo" in _hint("foo")
+
+
+# --- verify --probes (iteration 1) ------------------------------------------
+
+
+def test_agent_verify_capabilities_inproc():
+    from starlette.testclient import TestClient
+
+    from gjallar import CapabilitySpec, build_agent
+    from gjallar.capabilities import Probe
+
+    agent = build_agent(
+        name="B",
+        signature_mode="open",
+        capabilities=[
+            CapabilitySpec(
+                id="menu",
+                behavior="x",
+                probe=Probe(example_input="hi", expect=Probe.contains("hello")),
+            )
+        ],
+        handler=lambda m: "hello there",
+    )
+    client = TestClient(agent.create_app())
+    report = agent.verify_capabilities(post=lambda body: client.post("/a2a", json=body).json())
+    assert report.passed is True
+
+
+def test_verify_probes_flag_parses_and_runs_auto():
+    # --probes with no module + dead server: shape checks fail (1), probe
+    # section finds no declared specs in cwd and is a no-op. Must not crash.
+    rc = cli.main(["verify", "http://127.0.0.1:1", "--probes"])
+    assert rc in (0, 1)
+
+
+def test_verify_probes_before_url_does_not_swallow_url():
+    # Regression: --probes is a boolean flag, so `--probes` BEFORE the url must
+    # NOT consume the url as its value (the bug a greedy nargs='?' would cause).
+    rc = cli.main(["verify", "--probes", "http://127.0.0.1:1"])
+    assert rc in (0, 1)
+
+
+def test_verify_probes_from_explicit_target():
+    rc = cli.main(["verify", "--probes-from", "nope.module:agent", "http://127.0.0.1:1"])
+    # explicit target import fails → handled, returns an int (not a crash)
+    assert isinstance(rc, int)
+
+
+def test_wrap_banner_points_at_verify_probes_and_publish(capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    from gjallar import cli
+    cli._commit_wrap_output(
+        out_path=tmp_path / "gjallar_deploy.py",
+        rendered="# x\n", framework="custom", extra_deps=[],
+    )
+    out = capsys.readouterr().out
+    assert "verify --probes" in out
+    assert "publish" in out

@@ -341,6 +341,14 @@ _LANGGRAPH_IMPORT_RE = re.compile(
 _CREWAI_IMPORT_RE = re.compile(
     r"^\s*(?:from|import)\s+crewai\b", re.MULTILINE,
 )
+# OpenAI Agents SDK: pip package ``openai-agents``, imports as ``agents``.
+_OPENAI_AGENTS_IMPORT_RE = re.compile(
+    r"^\s*(?:from|import)\s+agents\b", re.MULTILINE,
+)
+# Claude Agent SDK: pip package ``claude-agent-sdk``, imports as ``claude_agent_sdk``.
+_CLAUDE_AGENT_SDK_IMPORT_RE = re.compile(
+    r"^\s*(?:from|import)\s+claude_agent_sdk\b", re.MULTILINE,
+)
 # beta.threads/beta.assistants are method-chain accesses on an OpenAI client
 # object — ``\b`` boundaries reject things like ``my_beta.threadsx``.
 _OPENAI_ASSISTANTS_USAGE_RE = re.compile(r"\bbeta\.(?:threads|assistants)\b")
@@ -361,6 +369,15 @@ def _detect_langgraph(deps: set[str], src: str) -> bool:
 
 def _detect_crewai(deps: set[str], src: str) -> bool:
     return "crewai" in deps or bool(_CREWAI_IMPORT_RE.search(src))
+
+
+def _detect_openai_agents(deps: set[str], src: str) -> bool:
+    # The OpenAI Agents SDK (Runner.run); distinct from the Assistants beta API.
+    return "openai-agents" in deps or bool(_OPENAI_AGENTS_IMPORT_RE.search(src))
+
+
+def _detect_claude_agent_sdk(deps: set[str], src: str) -> bool:
+    return "claude-agent-sdk" in deps or bool(_CLAUDE_AGENT_SDK_IMPORT_RE.search(src))
 
 
 def _detect_openai_assistants(deps: set[str], src: str) -> bool:
@@ -387,6 +404,8 @@ _DETECTORS: tuple[tuple[str, _Detector], ...] = (
     ("google-adk", _detect_google_adk),
     ("langgraph", _detect_langgraph),
     ("crewai", _detect_crewai),
+    ("openai-agents", _detect_openai_agents),
+    ("claude-agent-sdk", _detect_claude_agent_sdk),
     ("openai-assistants", _detect_openai_assistants),
     ("bedrock", _detect_bedrock),
 )

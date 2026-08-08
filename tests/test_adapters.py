@@ -99,7 +99,7 @@ def test_template_serve_kwargs_match_runtime_signature(framework):
     """
     import inspect
 
-    from gjallar import serve as live_serve
+    from gjallar import define_agent as live_define_agent
 
     template, _, _ = ADAPTER_TEMPLATES[framework]
     rendered = template.format(
@@ -112,25 +112,31 @@ def test_template_serve_kwargs_match_runtime_signature(framework):
     )
     tree = ast.parse(rendered)
 
-    # Walk for the top-level ``serve(...)`` call.
-    serve_call = None
+    # Walk for the top-level ``define_agent(...)`` call.
+    call = None
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "serve"
+            and node.func.id == "define_agent"
         ):
-            serve_call = node
+            call = node
             break
-    assert serve_call is not None, f"No serve(...) call in {framework} template"
+    assert call is not None, f"No define_agent(...) call in {framework} template"
 
-    rendered_kwargs = {kw.arg for kw in serve_call.keywords if kw.arg}
-    live_params = set(inspect.signature(live_serve).parameters.keys())
+    rendered_kwargs = {kw.arg for kw in call.keywords if kw.arg}
+    # Explicit params only (drop the VAR_KEYWORD **kwargs) so a typo'd kwarg is
+    # still caught rather than silently swallowed by the forwarding **kwargs.
+    live_params = {
+        n
+        for n, p in inspect.signature(live_define_agent).parameters.items()
+        if p.kind is not inspect.Parameter.VAR_KEYWORD
+    }
 
     unknown = rendered_kwargs - live_params
     assert not unknown, (
-        f"Template for {framework} renders serve() with kwargs "
-        f"{sorted(unknown)} that the live serve() does not accept. "
+        f"Template for {framework} renders define_agent() with kwargs "
+        f"{sorted(unknown)} that are not explicit params. "
         f"Live params: {sorted(live_params)}"
     )
 

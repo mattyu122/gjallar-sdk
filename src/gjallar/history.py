@@ -19,14 +19,46 @@ wrangling::
 
 ``fetch()`` only works from inside an active invoke handler — the token is
 scoped to one invocation and expires shortly after it.
+
+For an agent that talks to the same customer many times, ``fetch()`` (older
+turns of THIS conversation) isn't enough. Cross-session memory (L3) is semantic
+retrieval over the customer's *past* conversations — a rolling summary + the
+top-k relevant snippets, never a raw transcript dump. It is consent-gated: the
+network unlocks it by issuing a ``recall_url`` in the callback, and identity is
+bound into the token, so retrieval takes a query, never a customer id.
+
+**You normally don't call this yourself.** When the network grants recall, the
+harness retrieves the relevant memory and prepends it to the message *before*
+your handler runs — the agent "just knows" the customer's past, no boilerplate
+(see ``HarnessConfig.auto_recall``, on by default). Just write your handler::
+
+    from gjallar import serve
+
+    def handler(message: str) -> str:   # past context already prepended
+        return answer(message)
+
+Opt out with ``build_agent(harness=HarnessConfig(auto_recall=False))`` and call
+``recall()`` yourself only when you need the structured result or a custom
+query::
+
+    from gjallar import history
+
+    def handler(message: str) -> str:
+        if history.recall_available():                  # network granted L3
+            mem = history.recall(message, k=5)          # query, NOT an id
+            ...
+        return answer(message)
 """
 
 from __future__ import annotations
 
+import logging
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 # Set by server.py for the duration of each handler call; None outside one.
 # A ContextVar (not a global) so concurrent invocations don't leak tokens into
@@ -40,11 +72,17 @@ DEFAULT_TIMEOUT_S = 10.0
 
 @dataclass(frozen=True)
 class Callback:
-    """Callback coordinates Gjallar embedded in the current invocation."""
+    """Callback coordinates Gjallar embedded in the current invocation.
+
+    ``url`` + ``token`` back :func:`fetch` (L2 — older turns of THIS conversation).
+    ``recall_url`` is set ONLY when the network grants L3 cross-session memory
+    (the customer consented). It backs :func:`recall`; absent ⇒ recall is locked.
+    """
 
     url: str
     token: str
     expires_at: str = ""
+    recall_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,6 +104,21 @@ class HistoryPage:
     messages: list[Message] = field(default_factory=list)
     has_more: bool = False
     total_in_conversation: int = 0
+
+
+@dataclass(frozen=True)
+class Recollection:
+    """Cross-session memory for the bound customer (L3).
+
+    A rolling per-customer ``summary`` plus the top-k semantically relevant past
+    ``snippets`` — never a raw transcript dump (that neither fits the context
+    window nor scales). Scoping is structural: the network binds the customer to
+    the callback token, so :func:`recall` takes no id and can only ever return
+    the bound customer's memory.
+    """
+
+    summary: str = ""
+    snippets: list[Message] = field(default_factory=list)
 
 
 def _set_callback(cb: Callback | None):
@@ -131,16 +184,156 @@ def fetch(
     data = resp.json()
     return HistoryPage(
         context_id=str(data.get("context_id", "")),
-        messages=[
+        messages=_parse_messages(data.get("messages", [])),
+        has_more=bool(data.get("has_more", False)),
+        total_in_conversation=int(data.get("total_in_conversation", 0)),
+    )
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    """Coerce a wire value to int, defaulting on malformed/absent input rather
+    than crashing the whole turn over one bad field in a list of turns."""
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_messages(raw: object) -> list[Message]:
+    """Parse a JSON list of turns into ``Message`` objects.
+
+    Shared by :func:`fetch` (``messages``) and :func:`recall` (``snippets``) —
+    both are the same wire shape, so one parser keeps them in lockstep. Skips
+    non-dict entries and tolerates a malformed ``sequence_num`` (defaults to 0)
+    rather than crashing on one bad item.
+    """
+    out: list[Message] = []
+    for m in raw if isinstance(raw, list) else []:
+        if not isinstance(m, dict):
+            continue
+        out.append(
             Message(
                 message_id=str(m.get("message_id", "")),
                 role=str(m.get("role", "")),
                 content=str(m.get("content", "")),
-                sequence_num=int(m.get("sequence_num", 0)),
+                sequence_num=_as_int(m.get("sequence_num")),
                 created_at=m.get("created_at"),
             )
-            for m in data.get("messages", [])
-        ],
-        has_more=bool(data.get("has_more", False)),
-        total_in_conversation=int(data.get("total_in_conversation", 0)),
+        )
+    return out
+
+
+def recall_available() -> bool:
+    """True when :func:`recall` is usable — i.e. inside a handler whose callback
+    carries a network-issued ``recall_url`` (the customer consented to
+    cross-session memory). Lets a handler decide whether to attempt L3 recall
+    without catching the RuntimeError."""
+    cb = _current_callback.get()
+    # ``.strip()`` so a malformed-but-truthy value (whitespace) can't masquerade
+    # as a granted recall_url — the gate must agree with recall()'s own check.
+    return cb is not None and bool(cb.recall_url.strip())
+
+
+def recall(
+    query: str,
+    *,
+    k: int = 5,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> Recollection:
+    """Recall cross-session memory for the bound customer (L3).
+
+    Semantic retrieval over the customer's CONSENTED past conversations: returns
+    a rolling ``summary`` plus the top-``k`` relevant ``snippets``. Identity is
+    bound into the callback token by the network — ``recall`` takes a ``query``,
+    never a customer/context id — so an agent can only ever read the bound
+    customer's memory (no cross-tenant reach).
+
+    Raises:
+        ValueError: ``k`` is less than 1.
+        RuntimeError: called outside an invoke handler (no token), OR the network
+            did not grant recall for this conversation (no ``recall_url`` —
+            consent off or the feature is disabled). Guard with
+            :func:`recall_available` to avoid the second case.
+        PermissionError: token rejected — expired, invalid, revoked, or
+            insufficient scope (HTTP 401/403).
+        httpx.HTTPError: network/transport failure or non-2xx response.
+    """
+    cb = _current_callback.get()
+    if cb is None:
+        raise RuntimeError(
+            "history.recall() can only be called from inside an invoke handler "
+            "— the callback token is scoped to a single invocation."
+        )
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
+    # Strip so a whitespace-only / null-coerced recall_url can't slip past the
+    # consent gate; the same stripped value is what we POST to.
+    recall_url = cb.recall_url.strip()
+    if not recall_url:
+        raise RuntimeError(
+            "history.recall() is not available for this conversation: the network "
+            "did not grant cross-session memory (consent off or feature disabled). "
+            "Guard with history.recall_available() before calling."
+        )
+
+    resp = httpx.post(
+        recall_url,
+        headers={"Authorization": f"Bearer {cb.token}"},
+        json={"query": query, "k": k},
+        timeout=timeout_s,
     )
+    if resp.status_code in (401, 403):
+        raise PermissionError(
+            f"Gjallar rejected the recall callback token (HTTP {resp.status_code})."
+        )
+    resp.raise_for_status()
+    data = resp.json()
+    return Recollection(
+        # ``or ""`` so a JSON null summary becomes "", never the string "None".
+        summary=str(data.get("summary") or ""),
+        snippets=_parse_messages(data.get("snippets", [])),
+    )
+
+
+def format_recall(recollection: Recollection) -> str:
+    """Render recalled cross-session memory as a compact, model-readable context
+    block suitable for prepending to the agent's message.
+
+    Returns ``""`` when there is nothing to inject (no summary and no snippets),
+    so the harness can call it unconditionally. This mirrors how the network
+    bundles a ``[CONVERSATION HISTORY]`` block into the message for the *current*
+    conversation — the same idea, applied to *cross-session* memory.
+    """
+    if not recollection.summary and not recollection.snippets:
+        return ""
+    lines = ["[REMEMBERED CONTEXT — from this customer's earlier conversations]"]
+    if recollection.summary:
+        lines.append(recollection.summary)
+    snippet_lines = [f"- {m.content}" for m in recollection.snippets if m.content]
+    if snippet_lines:
+        lines.append("Relevant past snippets:")
+        lines.extend(snippet_lines)
+    return "\n".join(lines)
+
+
+def recall_context(query: str, *, k: int = 5) -> str:
+    """Best-effort cross-session memory as a ready-to-prepend context block.
+
+    This is the **automatic** path the harness uses: it checks consent
+    (:func:`recall_available`), runs :func:`recall`, and formats the result —
+    returning ``""`` whenever recall isn't granted, the lookup fails, or there is
+    nothing to recall. It NEVER raises, so the harness can inject memory
+    unconditionally without risking the turn. Call :func:`recall` directly only
+    if you want the structured :class:`Recollection` or a custom query / ``k``.
+    """
+    if not recall_available():
+        return ""
+    try:
+        recollection = recall(query, k=k)
+    except Exception as exc:
+        # Memory is an enhancement, never a hard dependency: a flaky recall
+        # endpoint must not fail an otherwise-serviceable turn. Logged (not
+        # swallowed silently) so operators can see when memory is degraded.
+        logger.warning("auto-recall skipped — recall lookup failed: %r", exc)
+        return ""
+    return format_recall(recollection)

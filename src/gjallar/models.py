@@ -19,7 +19,6 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-
 # =============================================================================
 # Session (passed to invoke handlers)
 # =============================================================================
@@ -55,11 +54,17 @@ class Session:
 
 
 class Capability(BaseModel):
-    """A single capability an agent advertises on the network.
+    """A single capability an agent advertises on the network — the WIRE model.
 
-    Used when constructing the ``capabilities=`` list on ``GjallarAgent``. With
-    ``serve()`` you can alternatively pass plain strings, which are expanded
-    into ``Capability(id=..., name=...)`` automatically.
+    This is the shape that goes on the agent card, so its fields must stay a
+    subset of the server's ``GjallarCapability`` (``gjallar-api`` enforces this
+    as Seam-B contract #1, a structural ``model_fields`` diff — see
+    ``scripts/check_sdk_schema.py``). Do NOT add builder-local fields here.
+
+    For a *verifiable* capability (behavior contract + probe), declare a
+    :class:`gjallar.capabilities.CapabilitySpec` instead — that carries the
+    builder-local metadata and never touches the card. ``serve()`` accepts plain
+    strings, dicts, ``Capability``, and ``CapabilitySpec`` interchangeably.
     """
 
     id: str = Field(description="Capability identifier (e.g. 'reservations')")

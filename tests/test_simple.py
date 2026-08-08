@@ -7,13 +7,10 @@ namespace because hand-written `GjallarAgent`-style agents depend on them.
 
 from __future__ import annotations
 
-import json
-
 import pytest
 from fastapi.testclient import TestClient
 
 from gjallar import GjallarAgent, build_agent
-
 
 # ---------------------------------------------------------------------------
 # build_agent — shape, defaults, cap normalization
@@ -341,8 +338,8 @@ def test_ahpagent_imports_from_top_level():
     InvokeRequest/Response surface stays.
     """
     from gjallar import (  # noqa: F401  — import-only test
-        GjallarAgent,
         Capability,
+        GjallarAgent,
         InvokeRequest,
         InvokeResponse,
     )
@@ -466,3 +463,66 @@ def test_build_agent_rejects_removed_on_evaluate_kwarg():
             handler=lambda m: "ok",
             on_evaluate=lambda req: {"confidence": 0.7, "can_handle": True},
         )
+
+
+# --- iteration 1: public surface ---------------------------------------------
+
+
+def test_public_exports_present():
+    import gjallar
+
+    for name in ("Capability", "CapabilitySpec", "Probe", "Assertion", "Rubric", "HarnessConfig"):
+        assert hasattr(gjallar, name), name
+
+
+def test_build_agent_accepts_security_kwargs():
+    from gjallar import build_agent
+
+    agent = build_agent(
+        name="B", handler=lambda m: "ok",
+        signature_mode="open", rate_limit="10/min", max_message_bytes=1000,
+    )
+    assert agent._harness_config.signature_mode == "open"
+    assert agent._harness_config.rate_limit == "10/min"
+    assert agent._harness_config.max_message_bytes == 1000
+
+
+def test_rate_limit_none_disables_via_kwarg():
+    from gjallar import build_agent
+
+    agent = build_agent(name="B", handler=lambda m: "ok", rate_limit=None)
+    assert agent._harness_config.rate_limit is None
+
+
+def test_define_agent_wires_actions_public_url_and_brain():
+    from gjallar import Action, Probe, define_agent
+
+    agent = define_agent(
+        name="Bella",
+        public_url="https://bella.example.com",
+        actions=[Action(id="menu", behavior="b",
+                        probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        brain=lambda m: "ok",
+    )
+    assert agent._harness_config.public_url == "https://bella.example.com"
+    assert "menu" in agent._capability_specs
+    assert agent.get_card("https://bella.example.com")["capabilities"][0]["id"] == "menu"
+
+
+def test_build_agent_public_url_flows_into_harness_config():
+    """public_url is how signature_mode='auto' reaches strict; without this
+    kwarg the flagship serve()/build_agent() path could never enable
+    enforcement, and guide 05's serve(public_url=...) snippet raised TypeError."""
+    agent = build_agent(
+        name="P", handler=_sync_handler, public_url="https://p.example.com"
+    )
+    assert agent._harness_config.public_url == "https://p.example.com"
+
+
+def test_serve_and_build_agent_accept_public_url_kwarg():
+    import inspect
+
+    from gjallar import serve
+
+    assert "public_url" in inspect.signature(serve).parameters
+    assert "public_url" in inspect.signature(build_agent).parameters

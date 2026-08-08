@@ -746,7 +746,7 @@ def test_cmd_wrap_auto_detects_google_adk_handler_for_voyager_shape(
         "google-adk-handler template must not build a second Runner"
     )
     # The passthrough should be there.
-    assert "handler=my_agent" in text
+    assert "brain=my_agent" in text
     out = capsys.readouterr().out
     assert "detected: google-adk-handler" in out
 
@@ -786,4 +786,4 @@ def test_cmd_wrap_explicit_google_adk_handler_flag_works(
     assert cli.cmd_wrap(_args(framework="google-adk-handler")) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "Runner(" not in text
-    assert "handler=my_agent" in text
+    assert "brain=my_agent" in text
