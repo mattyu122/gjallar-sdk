@@ -50,7 +50,10 @@ def publish(
         print(f"  publish failed: HTTP {resp.status_code}")
         return 1
     data = resp.json()
-    print(f"\n  published — registration {data.get('registration_id')} ({data.get('status')}).")
+    # The registry returns the row under "id"; "registration_id" was never a
+    # field on the response, so this printed "registration None" every time.
+    registration_id = data.get("id") or data.get("registration_id") or "?"
+    print(f"\n  published — registration {registration_id} ({data.get('status')}).")
     return 0
 
 

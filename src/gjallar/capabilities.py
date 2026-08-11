@@ -140,6 +140,11 @@ class CapabilitySpec:
     id: str
     behavior: str = ""
     probe: Probe | None = None
+    # Human-readable card copy. Unlike ``behavior`` (builder-local, describes
+    # what the probe verifies), this IS emitted onto the wire card — it feeds
+    # the registry's capability embedding, so declaring a probe must never
+    # cost an agent its description.
+    description: str = ""
 
     @property
     def state(self) -> CapabilityState:
@@ -157,8 +162,9 @@ class Action:
     surface (behavior + probe) plus packaging metadata (``scopes``). The rich,
     builder-local primitive — these never go on the wire ``Capability`` model.
 
-    ``scopes`` ARE emitted onto the card (so the network can surface the
-    permissions an action needs); ``behavior``/``probe`` stay registry-only.
+    ``description`` and ``scopes`` ARE emitted onto the card (the description
+    feeds the registry's capability embedding; scopes surface the permissions
+    an action needs); ``behavior``/``probe`` stay registry-only.
     Pricing is intentionally NOT modeled yet — agents prove usage first; a
     settlement/pricing layer (AP2/x402) is a later, separate increment.
     """
@@ -167,6 +173,11 @@ class Action:
     behavior: str = ""
     probe: Probe | None = None
     scopes: tuple[str, ...] = ()
+    # Card copy. Distinct from ``behavior``: behavior describes what the probe
+    # verifies (builder-local), description is what the network shows and
+    # embeds. Without this, attaching a probe silently downgraded a capability
+    # from {id, name, description} to {id, name} and hurt discoverability.
+    description: str = ""
 
     @property
     def state(self) -> CapabilityState:
@@ -194,9 +205,11 @@ def normalize_capabilities(items) -> tuple[list[dict], dict[str, CapabilitySpec]
             card.append({"id": c, "name": _title(c)})
             continue
         if isinstance(c, Action):
-            # Action = CapabilitySpec + scopes. scopes ARE emitted onto the card;
-            # behavior/probe stay registry-only.
+            # Action = CapabilitySpec + scopes. description/scopes ARE emitted
+            # onto the card; behavior/probe stay registry-only.
             entry: dict = {"id": c.id, "name": _title(c.id)}
+            if c.description:
+                entry["description"] = c.description
             if c.scopes:
                 entry["scopes"] = list(c.scopes)
             card.append(entry)
@@ -204,7 +217,10 @@ def normalize_capabilities(items) -> tuple[list[dict], dict[str, CapabilitySpec]
                 registry[c.id] = c  # Action is probe-compatible (.probe)
             continue
         if isinstance(c, CapabilitySpec):
-            card.append({"id": c.id, "name": _title(c.id)})
+            entry = {"id": c.id, "name": _title(c.id)}
+            if c.description:
+                entry["description"] = c.description
+            card.append(entry)
             if c.probe is not None or c.behavior:
                 registry[c.id] = c
             continue

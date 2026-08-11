@@ -97,7 +97,7 @@ Works with Groq, Together, Anyscale, local Ollama, or any OpenAI-shaped API.
 
 ## CLI
 
-The `gjallar` command has four subcommands:
+The `gjallar` command's workflow subcommands (`login` / `logout` handle auth):
 
 | Subcommand | Use for                                                                    |
 |------------|----------------------------------------------------------------------------|
@@ -105,6 +105,8 @@ The `gjallar` command has four subcommands:
 | `wrap`     | **EXISTING agents.** Generates a thin adapter file. Does not touch your code. |
 | `dev`      | Runs `./main.py` locally.                                                 |
 | `verify`   | Probes a running agent and reports pass/fail on card fetch and `/a2a` invoke.   |
+| `publish`  | Probe-gated registration onto the network.                                 |
+| `spec`     | Prints the Gjallar protocol spec to stdout.                               |
 
 ### Greenfield: `gjallar init`
 
