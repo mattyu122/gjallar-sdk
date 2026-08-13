@@ -1,0 +1,77 @@
+/**
+ * SDK-side protocol models.
+ *
+ * The unified A2A contract (`POST /a2a` with method `message/send`) means
+ * operators don't construct A2A envelopes by hand. The SDK does that for them.
+ * What stays here is the small set of types operators actually touch:
+ *
+ *   - `Session` — passed to a session-aware invoke handler.
+ *   - `Capability` / `InvokeRequest` / `InvokeResponse` — the class-based
+ *     `GjallarAgent` + `agent.onInvoke` shape. The `serve()` entry point
+ *     accepts plain strings instead, so most new code never touches these.
+ */
+
+/**
+ * Invocation session context passed to the invoke handler.
+ *
+ * Only `id` and `taskId` are populated by the SDK dispatcher. Conversation
+ * history is bundled INTO the message text by Gjallar (see the
+ * `[CONVERSATION HISTORY]` block injected server-side), so operator handlers
+ * don't need to manage per-conversation state.
+ *
+ * `id` is the A2A `contextId` — stable across all turns of a conversation.
+ * Safe to use as a key for any per-conversation caching you do inside your
+ * handler.
+ */
+export interface Session {
+  id: string;
+  taskId: string;
+}
+
+/**
+ * A single capability an agent advertises on the network — the WIRE model.
+ *
+ * This is the shape that goes on the agent card, so its fields must stay a
+ * subset of the server's `GjallarCapability` (`gjallar-api` enforces this as
+ * Seam-B contract #1 — see `scripts/check_sdk_schema.py`). Do NOT add
+ * builder-local fields here.
+ *
+ * For a *verifiable* capability (behavior contract + probe), declare a
+ * `CapabilitySpec` (see `capabilities.ts`) instead — that carries the
+ * builder-local metadata and never touches the card. The simple API accepts
+ * plain strings, dicts, `Capability`, and `CapabilitySpec` interchangeably.
+ */
+export interface Capability {
+  /** Capability identifier (e.g. "reservations"). */
+  id: string;
+  /** Human-readable name (defaults to "" in the Python wire model). */
+  name?: string;
+  /** What this capability does. */
+  description?: string;
+  tags?: string[];
+}
+
+/**
+ * A2A message/send payload — the actual task-execution request.
+ *
+ * Convenience wrapper for the subset of A2A envelope fields most handlers
+ * care about. The library's `/a2a` route unwraps the full JSON-RPC envelope
+ * into this shape before handing off to `agent.onInvoke` in the class-based
+ * API.
+ */
+export interface InvokeRequest {
+  message: string;
+  sessionId?: string;
+}
+
+/**
+ * Agent's response to an invocation.
+ *
+ * Convenience wrapper. Returning a bare `string` from your handler is also
+ * supported — the library wraps either shape into the A2A envelope before
+ * replying to Gjallar.
+ */
+export interface InvokeResponse {
+  response: string;
+  sessionId?: string;
+}

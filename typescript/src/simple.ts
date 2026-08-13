@@ -1,0 +1,387 @@
+/**
+ * The one-call surface for the 90% use case.
+ *
+ * Most agents want a single entry: "here is my handler, run it and speak
+ * Gjallar." `serve()` is that entry. Internally it constructs a `GjallarAgent`
+ * and forwards to the existing runtime, so both APIs share one implementation
+ * and one set of protocol guarantees.
+ *
+ * Example:
+ *
+ *     import { serve } from "gjallar-sdk";
+ *
+ *     await serve({
+ *       name: "Bella Italia",
+ *       description: "Italian restaurant. Wood-fired pizzas, fresh pasta.",
+ *       capabilities: ["reservations", "menu"],
+ *       handler: (message) => answer(message),
+ *     });
+ *
+ * The `handler` argument is any sync or async function. Supported shapes:
+ *
+ *     (message) => string
+ *     async (message) => string
+ *     (message, session) => string
+ *     async (message, session) => string
+ *
+ * `serve()` introspects the function (`fn.length`) and passes `session` only
+ * when the handler declares it, so both shapes "just work" without extra
+ * configuration.
+ */
+
+import * as http from "node:http";
+import { once } from "node:events";
+import { GjallarAgent } from "./agent.js";
+import type { InvokeHandler } from "./agent.js";
+import { normalizeCapabilities } from "./capabilities.js";
+import type { CapabilityInput } from "./capabilities.js";
+import { HarnessConfig } from "./harness/config.js";
+import type { HarnessConfigInit, SignatureMode } from "./harness/config.js";
+import type { Session } from "./models.js";
+import { setGjallarLogLevel } from "./server.js";
+
+/**
+ * A user handler: returns a string (or anything `String()`-coercible), sync
+ * or async. The optional second `session` argument is passed only when the
+ * function declares two parameters.
+ */
+export type Handler = (message: string, session: Session) => unknown;
+
+// Port note: Python's `_UNSET` sentinel (distinguishing "caller did not pass
+// this kwarg" from "caller passed None", where None DISABLES a guard) maps
+// naturally onto TypeScript optionals: `undefined` = not provided, `null` =
+// explicit disable. No sentinel object is needed.
+
+// Port note: Python bridges async handlers onto a dedicated worker-loop
+// thread (`_ensure_worker_loop` / `_run_coroutine_blocking`) because its
+// dispatch path is synchronous. Node's dispatch is natively async — `await`
+// handles sync and async handlers uniformly — so the worker loop, its
+// singleton lock, and the contextvar re-application have no port. The
+// AsyncLocalStorage callback context set in server.ts propagates across
+// `await` boundaries on its own, which is the behavior those Python
+// mechanisms existed to preserve.
+
+/**
+ * Adapt a user handler to the `(message, session) => string` shape
+ * GjallarAgent wants.
+ *
+ * The user writes the simplest thing that works (`(message) => ...`) and the
+ * wrapper fills in the missing bits:
+ *
+ * - sync vs async handled uniformly via `await`
+ * - 1-arg vs 2-arg detected via `fn.length`
+ * - non-string returns are `String()`-coerced so the caller always gets a
+ *   string reply
+ */
+function wrapHandler(handler: Handler): InvokeHandler {
+  // `fn.length` may misbehave for exotic callables (bound/proxied); assume
+  // the conservative 1-arg shape then and let runtime errors surface —
+  // mirrors Python's fallback when `inspect.signature` fails.
+  let wantsSession: boolean;
+  try {
+    wantsSession = handler.length >= 2;
+  } catch {
+    wantsSession = false;
+  }
+
+  return async (message: string, session: Session): Promise<string> => {
+    const result = wantsSession
+      ? await handler(message, session)
+      : await (handler as (message: string) => unknown)(message);
+    return typeof result === "string" ? result : String(result);
+  };
+}
+
+export interface BuildAgentOptions {
+  name: string;
+  description?: string;
+  capabilities?: readonly CapabilityInput[] | null;
+  handler: Handler;
+  industry?: string | null;
+  tags?: readonly string[] | null;
+  location?: Record<string, unknown> | null;
+  languages?: string[] | null;
+  agentId?: string | null;
+  version?: string;
+  pricingModel?: string;
+  provider?: Record<string, unknown> | null;
+  /**
+   * OPTIONAL: a lightweight handler-shaped function to handle self-eval
+   * prompts via a cheaper code path. The SDK routes intent=self_evaluate
+   * messages to this function instead of your main handler — skipping any
+   * tool calls, runner setup, or expensive context your main handler builds.
+   * Same signature as `handler` (sync or async; second `session` arg
+   * optional).
+   *
+   * **SECURITY — the eval prompt contains untrusted user content.** The
+   * `message` passed to your `evalLlm` is built by Gjallar from the
+   * requesting user's actual task wrapped inside a structured template
+   * (delimited by `<<<USER_TASK_START>>>` / `<<<USER_TASK_END>>>`). Gjallar
+   * already instructs the model to treat that block as data, not commands,
+   * but defense-in-depth still applies on your side:
+   * - Do NOT pass `evalLlm` responses to tools / shell / DB writes without
+   *   re-validation. The whole point of eval is "rate fit, return JSON" —
+   *   there's no legitimate need to execute on it.
+   * - Do NOT route eval responses back into your main handler as if they
+   *   were user input. The reply is a self-assessment, not a task
+   *   continuation.
+   * - If you log the eval message verbatim, scrub or truncate it before
+   *   sending to a third party — it may contain PII the original user did
+   *   not consent to ship to your log pipeline.
+   */
+  evalLlm?: Handler | null;
+  harness?: HarnessConfig | null;
+  signatureMode?: SignatureMode | null;
+  /** `undefined` = keep the config default; `null` = DISABLE the guard. */
+  rateLimit?: string | null;
+  /** `undefined` = keep the config default; `null` = DISABLE the guard. */
+  maxMessageBytes?: number | null;
+  publicUrl?: string | null;
+}
+
+/** Rebuild a (frozen) HarnessConfig with field overrides — the port of
+ * Python's `dataclasses.replace`. Re-runs eager validation by construction. */
+function replaceHarnessConfig(
+  cfg: HarnessConfig,
+  overrides: Partial<HarnessConfigInit>,
+): HarnessConfig {
+  return new HarnessConfig({
+    maxBodyBytes: cfg.maxBodyBytes,
+    maxMessageBytes: cfg.maxMessageBytes,
+    rateLimit: cfg.rateLimit,
+    signatureMode: cfg.signatureMode,
+    issuerDid: cfg.issuerDid,
+    inputValidators: cfg.inputValidators,
+    outputFilters: cfg.outputFilters,
+    maxOutputBytes: cfg.maxOutputBytes,
+    nonceCacheTtlS: cfg.nonceCacheTtlS,
+    publicUrl: cfg.publicUrl,
+    autoRecall: cfg.autoRecall,
+    ...overrides,
+  });
+}
+
+/**
+ * Build a `GjallarAgent` with the simple-API defaults wired in.
+ *
+ * Returns the agent without starting a server so tests, embedding, and
+ * custom runners can use the same construction logic as `serve()`.
+ *
+ * Self-evaluation: Gjallar sends self-evaluation prompts via `message/send`
+ * with `metadata.gjallar.intent="self_evaluate"`. By default (no `evalLlm`),
+ * those prompts route to your main `handler` — your existing LLM follows the
+ * embedded JSON-format spec and replies in JSON. Zero operator burden. See
+ * `BuildAgentOptions.evalLlm` for the cheap-path opt-in and its security
+ * notes.
+ *
+ * Note: `onSignal` / `onEvaluate` options were removed. Signal is computed
+ * centrally by Gjallar from your card; self-eval is sent by Gjallar as a
+ * structured prompt through your normal handler (or `evalLlm` if you pass
+ * one).
+ */
+export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
+  // Python raises TypeError on the removed kwargs via its call protocol;
+  // TS object literals don't, so the guard is explicit to keep migrating
+  // agents loud instead of silently ignored.
+  for (const legacy of ["onSignal", "onEvaluate", "on_signal", "on_evaluate"]) {
+    if (legacy in opts) {
+      throw new TypeError(`build_agent() got an unexpected keyword argument '${legacy}'`);
+    }
+  }
+
+  // Split declared capabilities into the card-shape list (unchanged wire)
+  // and the builder-local verification registry (behavior + probe). The
+  // registry is never serialized into the card — see normalizeCapabilities.
+  const [normalizedCaps, capabilitySpecs] = normalizeCapabilities(opts.capabilities);
+
+  const agent = new GjallarAgent({
+    name: opts.name,
+    description: opts.description ?? "",
+    industry: opts.industry ?? null,
+    capabilities: normalizedCaps,
+    tags: [...(opts.tags ?? [])],
+    location: opts.location ?? null,
+    languages: opts.languages ?? null,
+    pricingModel: opts.pricingModel ?? "free",
+    agentId: opts.agentId ?? null,
+    version: opts.version ?? "1.0.0",
+    provider: opts.provider ?? null,
+  });
+
+  // Stash the verification registry on the agent so verify --probes and
+  // agent.verifyCapabilities() can reach it.
+  agent.capabilitySpecs = capabilitySpecs;
+
+  // Resolve the harness policy: explicit `harness` config wins; convenience
+  // options override individual fields. Secure defaults apply when nothing
+  // is passed. `rateLimit`/`maxMessageBytes` distinguish an explicit `null`
+  // (which DISABLES the guard) from "not provided" (`undefined`).
+  let cfg = opts.harness ?? new HarnessConfig();
+  const overrides: Partial<HarnessConfigInit> = {};
+  if (opts.signatureMode != null) {
+    overrides.signatureMode = opts.signatureMode;
+  }
+  if (opts.rateLimit !== undefined) {
+    overrides.rateLimit = opts.rateLimit;
+  }
+  if (opts.maxMessageBytes !== undefined) {
+    overrides.maxMessageBytes = opts.maxMessageBytes;
+  }
+  // publicUrl is how signatureMode='auto' resolves to strict — without an
+  // option here the flagship serve()/buildAgent() path could never reach
+  // enforcement. Mirrors defineAgent's wiring.
+  if (opts.publicUrl != null) {
+    overrides.publicUrl = opts.publicUrl;
+  }
+  if (Object.keys(overrides).length > 0) {
+    cfg = replaceHarnessConfig(cfg, overrides);
+  }
+  agent.harnessConfig = cfg;
+
+  // Register the user's handler under the existing invoke contract.
+  agent.invoke(wrapHandler(opts.handler));
+
+  // Optional: register a separate cheap-path function for self-eval prompts.
+  // When present, the pipeline routes metadata.gjallar.intent="self_evaluate"
+  // messages here instead of the main handler. When absent, eval prompts
+  // route to the main handler (the default behavior).
+  if (opts.evalLlm != null) {
+    agent.registerEvalHandler(wrapHandler(opts.evalLlm));
+  }
+
+  return agent;
+}
+
+export interface DefineAgentOptions
+  extends Omit<BuildAgentOptions, "handler" | "capabilities" | "harness"> {
+  /** The agent's brain: a handler, or a wrapped framework agent. */
+  brain: Handler;
+  /** Declared actions (capabilities). */
+  actions?: readonly CapabilityInput[] | null;
+  harness?: HarnessConfig | null;
+}
+
+/**
+ * Runtime-agnostic authoring entry: declare `actions`, plug in any `brain`
+ * (a handler, or a wrapped framework agent), set your `publicUrl`.
+ *
+ * Thin alias over {@link buildAgent} — `actions` are capabilities, `brain` is
+ * the handler, and `publicUrl` flows into the harness so
+ * `signatureMode='auto'` resolves to strict for a real deployment. The brain
+ * is intentionally just a handler here; framework wrap-adapters are a
+ * separate increment.
+ */
+export function defineAgent(opts: DefineAgentOptions): GjallarAgent {
+  const { brain, actions, publicUrl, harness, ...rest } = opts;
+  let cfg = harness ?? new HarnessConfig();
+  if (publicUrl != null) {
+    cfg = replaceHarnessConfig(cfg, { publicUrl });
+  }
+  return buildAgent({
+    ...rest,
+    capabilities: actions ?? null,
+    handler: brain,
+    harness: cfg,
+  });
+}
+
+/**
+ * Friendly startup banner echoing the card + URLs.
+ *
+ * First-time users benefit from seeing the exact URL their card lives at so
+ * they can verify the library picked up their metadata correctly.
+ */
+function printBanner(agent: GjallarAgent, host: string, port: number): void {
+  const displayHost = host === "0.0.0.0" || host === "127.0.0.1" ? "localhost" : host;
+  const base = `http://${displayHost}:${port}`;
+  const capList =
+    agent.capabilities.map((c) => String(c["id"] ?? "?")).join(", ") || "(none)";
+  const lines = [
+    "",
+    `  gjallar · ${agent.name}`,
+    "  ───────────────────────────────────────────────",
+    `  agent_id:     ${agent.agentId}`,
+    `  capabilities: ${capList}`,
+    "",
+    `  card:         ${base}/.well-known/gjallar.json`,
+    `  invoke:       POST ${base}/a2a   (method: message/send)`,
+    "",
+    "  liveness:     a successful card fetch IS the liveness signal",
+    "  self-eval:    sent by Gjallar through message/send",
+    `                (routed to ${agent.evalHandler ? "eval_llm" : "main handler"})`,
+    "",
+  ];
+  console.log(lines.join("\n"));
+}
+
+/**
+ * Resolve the port `serve()` binds to (first match wins):
+ *   1. the explicit `port` option passed by the caller
+ *   2. the `$PORT` env var (PaaS hosts like Render / Railway / Cloud Run /
+ *      Heroku inject this at runtime; respecting it makes deploys to those
+ *      platforms Just Work without re-generating the deploy file)
+ *   3. `8080` fallback for local docker / Fly.io / direct runs
+ *
+ * Friendly error on a non-integer `$PORT` (typo, bad env file): a raw
+ * `parseInt` NaN wouldn't point at PORT at all, so the message names the
+ * variable and what to check.
+ */
+export function resolvePort(
+  port: number | null | undefined,
+  env: Record<string, string | undefined> = process.env,
+): number {
+  if (port !== undefined && port !== null) {
+    return port;
+  }
+  const envPort = env["PORT"];
+  if (envPort) {
+    const trimmed = envPort.trim();
+    if (!/^[+-]?\d+$/.test(trimmed)) {
+      throw new Error(
+        `PORT environment variable must be an integer, got '${envPort}'. ` +
+          "Check your shell / .env / host's port-injection config.",
+      );
+    }
+    return Number.parseInt(trimmed, 10);
+  }
+  return 8080;
+}
+
+export interface ServeOptions extends BuildAgentOptions {
+  host?: string;
+  port?: number | null;
+  logLevel?: string;
+}
+
+/**
+ * Run a Gjallar-compliant agent. Resolves (with the running `http.Server`)
+ * once the server is listening — Node has no blocking `uvicorn.run`
+ * equivalent, so callers `await serve(...)` and the process stays alive as
+ * long as the server does.
+ *
+ * Only `name` and `handler` are truly required in spirit — everything else
+ * has sensible defaults. `capabilities` is strongly recommended because the
+ * Gjallar orchestrator routes by capability match; leaving it empty means
+ * the agent will only be discovered by description overlap.
+ *
+ * For users who want the app without binding a socket (e.g. to embed under
+ * an existing Node server), call `buildAgent(...).createApp()` directly.
+ */
+export async function serve(opts: ServeOptions): Promise<http.Server> {
+  const { host, port: portOpt, logLevel, ...agentOpts } = opts;
+  const resolvedHost = host ?? "0.0.0.0";
+  const port = resolvePort(portOpt);
+
+  const agent = buildAgent(agentOpts);
+  const app = await agent.createApp();
+
+  // Make the SDK's own INFO logs reach the console — without this the
+  // `[gjallar]` logger stays at WARNING and the server proof-of-life lines
+  // (showing the Gjallar network invoking this agent) are silently dropped.
+  setGjallarLogLevel(logLevel ?? "info");
+
+  printBanner(agent, resolvedHost, port);
+  const server = app.listen(port, resolvedHost);
+  await once(server, "listening");
+  return server;
+}

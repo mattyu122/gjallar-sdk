@@ -1,0 +1,508 @@
+/**
+ * Adapter templates for wrapping an EXISTING JavaScript agent with the SDK.
+ *
+ * These are single-file stubs the operator drops into an existing project.
+ * Each template imports the user's framework, builds a minimal `handler` that
+ * forwards `message: string -> string`, and hands it to `defineAgent()` as the
+ * agent's `brain`.
+ *
+ * Port of the Python SDK's `adapters.py` + `_adapter_blocks.py`, retargeted at
+ * the JavaScript ecosystem. The Python templates wrap Python frameworks (ADK,
+ * CrewAI, the Assistants API, Bedrock); wrapping those from Node is
+ * meaningless, so the *structure* is ported — framework detection, a TODO'd
+ * import of the operator's agent, a forwarding handler, an Action + Probe
+ * scaffold, `publicUrl` from the environment — while the frameworks are the
+ * JS ones. Every framework call below was confirmed against the vendor's
+ * current documentation; none of them are guessed.
+ *
+ * Frameworks supported:
+ *   - `mastra`            : `@mastra/core` — `agent.generate()` → `.text`
+ *   - `langgraph`         : `@langchain/langgraph` — compiled graph `.invoke()`
+ *   - `langchain`         : `langchain` / `@langchain/*` Runnable `.invoke()`
+ *   - `vercel-ai`         : `ai` — `generateText()` → `.text`
+ *   - `openai-agents`     : `@openai/agents` — `run()` → `.finalOutput`
+ *   - `claude-agent-sdk`  : `@anthropic-ai/claude-agent-sdk` — `query()` stream
+ *   - `custom`            : blank-slate handler with TODOs
+ *
+ * Design note (inherited from Python): the templates emit only the metadata
+ * the runtime actually needs (name, description, industry, actions, brain,
+ * publicUrl). Rich listing metadata is collected at REGISTRATION time in the
+ * Gjallar console, not at deploy time in code — so the generated file stays
+ * minimal forever. Do not re-introduce an optional-kwargs hint here without a
+ * strong product reason.
+ */
+
+import type { ProjectLang } from "./wrap-detection.js";
+
+/** Base filename of the generated adapter (extension comes from the project). */
+export const ADAPTER_BASENAME = "gjallar_deploy";
+
+/** npm package the generated file imports the SDK from. */
+const SDK_PACKAGE = "gjallar-sdk";
+
+/** Local identifier every template binds the operator's agent to. */
+const AGENT_BINDING = "myAgent";
+
+export type FrameworkId =
+  | "mastra"
+  | "langgraph"
+  | "langchain"
+  | "vercel-ai"
+  | "openai-agents"
+  | "claude-agent-sdk"
+  | "custom";
+
+export interface AdapterContext {
+  /** Agent display name (goes on the card). */
+  name: string;
+  /** One-line description (goes on the card). */
+  description: string;
+  /** Free-form industry term (goes on the card). */
+  industry: string;
+  /** Declared capability ids; the first becomes the probed `Action`. */
+  capabilities: readonly string[];
+  /** Emit TypeScript (type annotations + casts) or plain JavaScript. */
+  lang: ProjectLang;
+}
+
+interface AdapterSpec {
+  id: FrameworkId;
+  /** Human label used in the doc comment and CLI banners. */
+  label: string;
+  /** npm packages the emitted file imports besides the SDK. */
+  packages: readonly string[];
+  /** Doc-comment body, one line per entry. */
+  header: readonly string[];
+  /** Framework import lines placed above the operator's agent import. */
+  imports: readonly string[];
+  /** What the operator must point the TODO import at. */
+  importTarget: string;
+  /** A realistic example import line for the TODO block. */
+  importExample: string;
+  /** `true` when the handler takes (and uses) the `session` argument. */
+  usesSession: boolean;
+  /**
+   * The handler body. Returns lines already indented two spaces. `lang` lets a
+   * template add a TypeScript cast where the framework's return shape is
+   * intentionally read loosely.
+   */
+  body(lang: ProjectLang): readonly string[];
+  /**
+   * `false` for `custom`, whose handler never references the operator's agent
+   * — a live broken import there is pure friction. Framework templates keep
+   * the import live so the failure is an obvious `ERR_MODULE_NOT_FOUND`
+   * instead of a puzzling `myAgent is not defined`.
+   */
+  importLive: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering helpers
+// ---------------------------------------------------------------------------
+
+/** A JS/TS string literal for `value` (JSON string syntax is a JS subset). */
+function lit(value: string): string {
+  return JSON.stringify(value);
+}
+
+/** `(expr) as T` in TypeScript, bare `expr` in JavaScript. */
+function cast(lang: ProjectLang, expr: string, type: string): string {
+  return lang === "ts" ? `(${expr}) as ${type}` : expr;
+}
+
+function docComment(lines: readonly string[]): string[] {
+  return ["/**", ...lines.map((l) => (l === "" ? " *" : ` * ${l}`)), " */"];
+}
+
+function commentBlock(lines: readonly string[]): string[] {
+  return lines.map((l) => (l === "" ? "//" : `// ${l}`));
+}
+
+/** Slug used for the `// agent: <slug>` marker (ports Python's `_slug`). */
+export function slugify(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug === "" ? "agent" : slug;
+}
+
+// ---------------------------------------------------------------------------
+// Framework templates
+// ---------------------------------------------------------------------------
+
+const MASTRA: AdapterSpec = {
+  id: "mastra",
+  label: "a Mastra agent",
+  packages: ["@mastra/core"],
+  header: [
+    "Wraps an existing Mastra agent so it speaks Gjallar. Your agent stays",
+    "unchanged — this adapter imports it and forwards calls.",
+  ],
+  imports: [],
+  importTarget: "your existing Mastra agent",
+  importExample: 'import { supportAgent as myAgent } from "./src/agents/support.js";',
+  usesSession: false,
+  importLive: true,
+  body: (lang) => [
+    "  // Mastra agents answer with `.generate()`; the final reply is `.text`.",
+    "  // If your agent uses Mastra memory, pass its thread options as the",
+    "  // second argument — add `session` as a second handler parameter to get",
+    "  // a stable per-conversation id to key it on.",
+    `  const result = ${cast(lang, `await ${AGENT_BINDING}.generate(message)`, "{ text?: string }")};`,
+    '  return result.text || "(no response)";',
+  ],
+};
+
+const LANGGRAPH: AdapterSpec = {
+  id: "langgraph",
+  label: "a LangGraph agent",
+  packages: ["@langchain/langgraph"],
+  header: [
+    "Wraps an existing compiled LangGraph so it speaks Gjallar. Your graph",
+    "stays unchanged.",
+  ],
+  imports: [],
+  importTarget: "your compiled LangGraph workflow",
+  importExample: 'import { graph as myAgent } from "./src/graph.js";',
+  usesSession: true,
+  importLive: true,
+  body: (lang) => [
+    "  // A checkpointer-backed graph keys its memory off `thread_id`; reusing",
+    "  // Gjallar's session id is what makes multi-turn conversations work.",
+    "  const config = { configurable: { thread_id: session.id } };",
+    `  const state = ${cast(
+      lang,
+      `await ${AGENT_BINDING}.invoke(\n    { messages: [{ role: "user", content: message }] },\n    config,\n  )`,
+      "{ messages?: { content?: unknown }[] }",
+    )};`,
+    "  // Graph state shapes vary — adjust this if your graph keeps its",
+    "  // conversation under a key other than `messages`.",
+    "  const messages = state?.messages ?? [];",
+    "  const content = messages[messages.length - 1]?.content;",
+    '  if (typeof content === "string" && content !== "") return content;',
+    '  return content === undefined ? "(no response)" : JSON.stringify(content);',
+  ],
+};
+
+const LANGCHAIN: AdapterSpec = {
+  id: "langchain",
+  label: "a LangChain agent",
+  packages: ["@langchain/core"],
+  header: [
+    "Wraps an existing LangChain Runnable — a chain, a chat model, an agent",
+    "executor — so it speaks Gjallar. Your chain stays unchanged.",
+  ],
+  imports: [],
+  importTarget: "your existing LangChain Runnable",
+  importExample: 'import { chain as myAgent } from "./src/chain.js";',
+  usesSession: false,
+  importLive: true,
+  body: (lang) => [
+    "  // Every LangChain Runnable speaks `.invoke()`. Pass what yours expects:",
+    "  // a bare string for a chat model, `{ input: message }` for a classic",
+    "  // AgentExecutor chain.",
+    `  const result = ${cast(
+      lang,
+      `await ${AGENT_BINDING}.invoke(message)`,
+      "\n    | string\n    | { content?: unknown; output?: unknown; text?: unknown }",
+    )};`,
+    '  if (typeof result === "string") return result;',
+    "  // AIMessage → `.content`; AgentExecutor → `.output`; parsers → string.",
+    "  const out = result?.content ?? result?.output ?? result?.text;",
+    '  return typeof out === "string" && out !== "" ? out : JSON.stringify(result);',
+  ],
+};
+
+const VERCEL_AI: AdapterSpec = {
+  id: "vercel-ai",
+  label: "an AI SDK (Vercel) agent",
+  packages: ["ai"],
+  header: [
+    "Wraps an existing AI SDK model/config so it speaks Gjallar. Everything",
+    "you already pass to `generateText` (system prompt, tools, stopWhen, ...)",
+    "goes in the call below — the rest of your project stays unchanged.",
+  ],
+  imports: ['import { generateText } from "ai";'],
+  importTarget: "your configured AI SDK model",
+  importExample: 'import { model as myAgent } from "./src/model.js";',
+  usesSession: false,
+  importLive: true,
+  body: (lang) => [
+    "  // `myAgent` is your configured model (e.g. `openai(\"gpt-4o\")`). Add",
+    "  // `system`, `tools`, ... here exactly as you do elsewhere.",
+    `  const result = ${cast(
+      lang,
+      `await generateText({\n    model: ${AGENT_BINDING},\n    prompt: message,\n  })`,
+      "{ text?: string }",
+    )};`,
+    '  return result.text || "(no response)";',
+  ],
+};
+
+const OPENAI_AGENTS: AdapterSpec = {
+  id: "openai-agents",
+  label: "an OpenAI Agents SDK agent",
+  packages: ["@openai/agents"],
+  header: [
+    "Wraps an existing `@openai/agents` Agent so it speaks Gjallar. Your agent",
+    "stays unchanged — this adapter imports it and forwards calls to `run()`.",
+  ],
+  imports: ['import { run } from "@openai/agents";'],
+  importTarget: "your existing OpenAI Agents SDK agent",
+  importExample: 'import { triageAgent as myAgent } from "./src/agent.js";',
+  usesSession: false,
+  importLive: true,
+  body: (lang) => [
+    `  const result = ${cast(
+      lang,
+      `await run(${AGENT_BINDING}, message)`,
+      "{ finalOutput?: unknown }",
+    )};`,
+    "  // `finalOutput` is a string unless the agent declares an `outputType`.",
+    "  const out = result.finalOutput;",
+    '  if (typeof out === "string" && out !== "") return out;',
+    '  return out === undefined || out === null ? "(no response)" : JSON.stringify(out);',
+  ],
+};
+
+const CLAUDE_AGENT_SDK: AdapterSpec = {
+  id: "claude-agent-sdk",
+  label: "a Claude Agent SDK agent",
+  packages: ["@anthropic-ai/claude-agent-sdk"],
+  header: [
+    "Wraps the Claude Agent SDK's one-shot `query()` so it speaks Gjallar.",
+    "`myAgent` is your Options object (system prompt, allowed tools, model);",
+    "delete the `options` line below if your project does not configure one.",
+  ],
+  imports: ['import { query } from "@anthropic-ai/claude-agent-sdk";'],
+  importTarget: "your existing Claude Agent SDK options",
+  importExample: 'import { options as myAgent } from "./src/agent.js";',
+  usesSession: false,
+  importLive: true,
+  body: (lang) => [
+    "  // Stream the one-shot query and collect the assistant's text blocks.",
+    `  const parts${lang === "ts" ? ": string[]" : ""} = [];`,
+    `  for await (const msg of query({ prompt: message, options: ${AGENT_BINDING} })) {`,
+    '    if (msg.type !== "assistant") continue;',
+    "    for (const block of msg.message.content) {",
+    '      if (block.type === "text") parts.push(block.text);',
+    "    }",
+    "  }",
+    '  return parts.join("") || "(no response)";',
+  ],
+};
+
+const CUSTOM: AdapterSpec = {
+  id: "custom",
+  label: "a custom agent",
+  packages: [],
+  header: [
+    "Fill in the handler body. Anything works: call an LLM directly, drive a",
+    "framework, hit an internal service. It must return a string.",
+  ],
+  imports: [],
+  importTarget: "your existing agent",
+  importExample: 'import { agent as myAgent } from "./src/agent.js";',
+  usesSession: true,
+  importLive: false,
+  body: () => [
+    "  // TODO: replace with your agent invocation.",
+    "  //   message         the user's text",
+    "  //   session.id      conversation id, stable across turns",
+    "  //   session.taskId  per-request id",
+    "  return `You said: ${message}`;",
+  ],
+};
+
+export const ADAPTER_TEMPLATES: Readonly<Record<FrameworkId, AdapterSpec>> = {
+  mastra: MASTRA,
+  langgraph: LANGGRAPH,
+  langchain: LANGCHAIN,
+  "vercel-ai": VERCEL_AI,
+  "openai-agents": OPENAI_AGENTS,
+  "claude-agent-sdk": CLAUDE_AGENT_SDK,
+  custom: CUSTOM,
+};
+
+export const SUPPORTED_FRAMEWORKS: readonly FrameworkId[] = Object.keys(
+  ADAPTER_TEMPLATES,
+) as FrameworkId[];
+
+export function isSupportedFramework(value: string): value is FrameworkId {
+  return Object.prototype.hasOwnProperty.call(ADAPTER_TEMPLATES, value);
+}
+
+/**
+ * Framework names that exist in the *Python* `gjallar` SDK only. Operators
+ * migrating between the two SDKs (or copying a command from the Python docs)
+ * get a specific answer instead of a flat "unknown framework" — the same
+ * courtesy Python extends for its own removed `--framework http`.
+ */
+export const PYTHON_ONLY_FRAMEWORKS: Readonly<Record<string, string>> = {
+  adk: "google-adk",
+  "google-adk": "google-adk",
+  "google-adk-handler": "google-adk",
+  crewai: "crewai",
+  "openai-assistants": "openai-assistants",
+  bedrock: "bedrock",
+};
+
+// ---------------------------------------------------------------------------
+// Import block (ports `_adapter_blocks._render_agent_import_block`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The "replace this" anchor for the operator's own agent import.
+ *
+ * Deviation from Python: no `sys.path` bootstrap. Python needs one because
+ * sibling imports break under `python -m` / `runpy`; Node resolves relative
+ * specifiers against the importing file's own URL under every launch mode, so
+ * there is nothing to bootstrap.
+ */
+export function renderAgentImportBlock(framework: FrameworkId, lang: ProjectLang): string {
+  const spec = ADAPTER_TEMPLATES[framework];
+  const lines = [
+    `TODO (1 of 2): point this import at ${spec.importTarget}.`,
+    "Example:",
+    `    ${spec.importExample}`,
+  ];
+  if (lang === "ts") {
+    lines.push(
+      "(TypeScript: NodeNext resolution wants the compiled `.js` specifier",
+      " even when the file on disk is `.ts`.)",
+    );
+  }
+  const importLine = `import { YOUR_EXPORT as ${AGENT_BINDING} } from "./YOUR_MODULE.js";`;
+  return [
+    ...commentBlock(lines),
+    spec.importLive ? importLine : `// ${importLine}`,
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Action + Probe scaffold
+// ---------------------------------------------------------------------------
+
+const PLACEHOLDER_CAPABILITY = "your_capability_id";
+
+/**
+ * Declared capabilities, with the first one grown into a probed `Action`.
+ *
+ * The probe is deliberately left as an unsatisfiable TODO string: an
+ * unedited scaffold FAILS `gjallar verify --probes` and blocks
+ * `gjallar publish`. A scaffold that passed before the operator wrote a real
+ * assertion would be a fake green — the one outcome the verifiable-capability
+ * design exists to prevent.
+ */
+function renderActions(capabilities: readonly string[]): string[] {
+  const ids = capabilities.length > 0 ? capabilities : [PLACEHOLDER_CAPABILITY];
+  const [first, ...rest] = ids as [string, ...string[]];
+  return [
+    ...commentBlock([
+      "What this agent can do. The network routes on these ids, and the first",
+      "one is declared as a verifiable Action: `gjallar verify --probes` runs",
+      "its probe against the live agent, and `gjallar publish` refuses to ship",
+      "a capability whose probe fails.",
+    ]),
+    "const actions = [",
+    "  new Action({",
+    `    id: ${lit(first)},`,
+    "    // TODO (2 of 2): make this probe real. `behavior` describes what the",
+    "    // probe proves (builder-local); `exampleInput` is a message a real",
+    "    // user would send; `expect` is what the reply must contain. Until you",
+    "    // edit them the probe fails on purpose.",
+    `    behavior: ${lit(`TODO: one sentence describing what ${first} does`)},`,
+    "    probe: new Probe({",
+    `      exampleInput: ${lit("TODO: an example user message")},`,
+    `      expect: Probe.contains(${lit("TODO: text the reply must contain")}),`,
+    "    }),",
+    "  }),",
+    ...rest.map((id) => `  ${lit(id)},`),
+    "];",
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Whole-file rendering
+// ---------------------------------------------------------------------------
+
+function renderHandlerSignature(spec: AdapterSpec, lang: ProjectLang): string {
+  if (lang !== "ts") {
+    return spec.usesSession
+      ? "async function handler(message, session) {"
+      : "async function handler(message) {";
+  }
+  return spec.usesSession
+    ? "async function handler(message: string, session: Session): Promise<string> {"
+    : "async function handler(message: string): Promise<string> {";
+}
+
+function renderSdkImports(spec: AdapterSpec, lang: ProjectLang): string[] {
+  const lines = [
+    `import { Action, Probe, defineAgent, resolvePort, setGjallarLogLevel } from ${lit(
+      SDK_PACKAGE,
+    )};`,
+  ];
+  if (lang === "ts" && spec.usesSession) {
+    lines.push(`import type { Session } from ${lit(SDK_PACKAGE)};`);
+  }
+  return lines;
+}
+
+/** Render the complete adapter file for `framework`. */
+export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): string {
+  const spec = ADAPTER_TEMPLATES[framework];
+  const lang = ctx.lang;
+
+  const sections: string[][] = [
+    docComment([
+      `Gjallar deployment adapter for ${spec.label}.`,
+      "",
+      ...spec.header,
+      "",
+      "Generated by `gjallar wrap`. Next steps:",
+      "  1. point the import below at your agent",
+      "  2. make the probe real",
+      `  3. run it, then \`gjallar verify --probes <url>\` and \`gjallar publish\``,
+    ]),
+    [`// agent: ${slugify(ctx.name)}`],
+    ['import { pathToFileURL } from "node:url";', "", ...renderSdkImports(spec, lang), ...spec.imports],
+    [renderAgentImportBlock(framework, lang)],
+    [
+      ...docComment(["Forward one Gjallar message to your agent and return its reply."]),
+      renderHandlerSignature(spec, lang),
+      ...spec.body(lang),
+      "}",
+    ],
+    renderActions(ctx.capabilities),
+    [
+      "export const agent = defineAgent({",
+      `  name: ${lit(ctx.name)},`,
+      `  description: ${lit(ctx.description)},`,
+      `  industry: ${lit(ctx.industry)},`,
+      "  // Set GJALLAR_PUBLIC_URL in the deployed environment. It is what",
+      '  // flips signatureMode "auto" to strict, so production only accepts',
+      "  // signed, non-replayed invocations from the Gjallar network. Left",
+      "  // unset locally, the agent stays in warn mode so you can curl it.",
+      '  publicUrl: process.env["GJALLAR_PUBLIC_URL"] ?? null,',
+      "  actions,",
+      "  brain: handler,",
+      "});",
+    ],
+    [
+      ...commentBlock([
+        "Running this file starts the agent; importing it (what",
+        "`gjallar verify --probes` does to read your probes) must not.",
+      ]),
+      "if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {",
+      '  setGjallarLogLevel("info");',
+      '  await agent.run("0.0.0.0", resolvePort(null));',
+      "}",
+    ],
+  ];
+
+  // Trailing whitespace can survive a multi-line cast; strip it so the
+  // generated file is clean under any formatter/linter the operator runs.
+  return `${sections.map((s) => s.join("\n")).join("\n\n").replace(/[ \t]+$/gm, "")}\n`;
+}

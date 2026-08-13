@@ -1,0 +1,139 @@
+# GitLab CI — release pipeline for the npm package `gjallar-sdk` (typescript/).
+#
+# THIS is the pipeline that publishes to npm, because this repo's home is
+# GitLab (gitlab.com/agentstore/gjallar-sdk). The GitHub Actions workflow
+# `.github/workflows/publish-gjallar-npm.yml` is an equivalent kept for the
+# `github` mirror — only ONE of them should ever be wired to npm's trusted
+# publisher (whichever remote you actually tag on).
+#
+# Publishing uses npm Trusted Publishing (OIDC) — no NPM_TOKEN stored in CI
+# variables. The registry verifies the GitLab-issued id_token instead, and
+# --provenance attaches a signed build attestation (that is what the second
+# id_token, SIGSTORE_ID_TOKEN, is for).
+#
+# ── One-time setup on npmjs.com ─────────────────────────────────────────────
+#   The package must ALREADY EXIST on npm (npm has no "pending publisher"
+#   flow) — publish 0.16.1 once with `npm publish` + a classic token, then:
+#   npmjs.com → gjallar-sdk → Settings → Trusted Publisher → GitLab CI/CD
+#     Namespace:            agentstore
+#     Project name:         gjallar-sdk
+#     Top-level CI file:    .gitlab-ci.yml
+#     Environment name:     npm          (matches `environment:` below)
+#     Allowed actions:      npm publish
+#   All fields are case-sensitive and must match exactly.
+#
+# ── To release ──────────────────────────────────────────────────────────────
+#   1. Bump "version" in typescript/package.json
+#   2. Commit, then:  git tag -a ts-v0.16.2 -m "gjallar-sdk 0.16.2"
+#   3. git push gitlab ts-v0.16.2
+#   The tag namespace is disjoint from the Python SDK's `v*` tags.
+
+stages:
+  - test
+  - publish
+
+default:
+  # Trusted Publishing requires Node >= 22.14 (npm docs) — not merely a recent
+  # npm client. On older Node the OIDC exchange is unsupported and npm falls
+  # back to looking for a token, surfacing a misleading 404/ENEEDAUTH.
+  image: node:22
+  # No `tags:` on purpose — jobs run on whatever shared/instance runner the
+  # project has. Pinning a tag that does not exist leaves jobs pending forever.
+
+variables:
+  NPM_PKG_DIR: typescript
+
+# Only run when the npm package is actually involved: its own release tags,
+# or changes under typescript/. Keeps the Python-only workflow noise-free.
+.npm_changes: &npm_changes
+  - typescript/**/*
+  - .gitlab-ci.yml
+
+npm:test:
+  stage: test
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^ts-v/
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      changes: *npm_changes
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      changes: *npm_changes
+  cache:
+    key:
+      files:
+        - typescript/package-lock.json
+    paths:
+      - typescript/node_modules/
+  script:
+    - cd "$NPM_PKG_DIR"
+    - npm ci
+    - npm run typecheck
+    - npm test
+    - npm run build
+    # The tag is the release's source of truth — refuse to build a tarball
+    # whose version disagrees with it (a silent mismatch would ship the wrong
+    # version under the right tag, which is unfixable after the fact). Checked
+    # HERE because this job has the repo; the publish job re-checks the
+    # tarball FILENAME without needing a checkout.
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        pkg_version="$(node -p "require('./package.json').version")"
+        if [ "ts-v${pkg_version}" != "${CI_COMMIT_TAG}" ]; then
+          echo "tag ${CI_COMMIT_TAG} does not match package.json version ${pkg_version}" >&2
+          exit 1
+        fi
+      fi
+    # Pack HERE, in the untrusted-code job, and hand the exact bytes to the
+    # publish job as an artifact. The publish job must never run `npm ci`.
+    - npm pack
+  artifacts:
+    paths:
+      - typescript/gjallar-sdk-*.tgz
+    expire_in: 1 week
+
+npm:publish:
+  stage: publish
+  # Consume ONLY the tarball npm:test produced.
+  needs:
+    - job: npm:test
+      artifacts: true
+  rules:
+    # Tag-driven only: a ts-v* tag is the single trigger for a real publish.
+    - if: $CI_COMMIT_TAG =~ /^ts-v/
+  variables:
+    # SECURITY (critical): GitLab exposes `id_tokens` as environment variables
+    # for the WHOLE job, inherited by every child process. The npm OIDC token
+    # in this job is exchangeable for a short-lived publish credential for this
+    # package, so NO third-party code may run beside it: no `npm ci` (95
+    # packages, install lifecycle scripts run — esbuild's postinstall is
+    # mandatory), no `npm test` (executes repo test code), not even a repo
+    # checkout. Gating happens in npm:test; this job only ships the bytes that
+    # job already validated. Skipping the checkout is what makes that airtight.
+    GIT_STRATEGY: none
+  environment:
+    name: npm
+    url: https://www.npmjs.com/package/gjallar-sdk
+  id_tokens:
+    # npm exchanges this for a short-lived publish credential.
+    NPM_ID_TOKEN:
+      aud: "npm:registry.npmjs.org"
+    # Required for `--provenance`: signs the build attestation via Sigstore.
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  script:
+    # Trusted Publishing needs npm >= 11.5.1 so the OIDC exchange happens
+    # instead of the client looking for a stored token. PINNED, not @latest:
+    # this is the only package installed next to the credential, so its
+    # version must not be resolved at release time.
+    - npm install -g npm@11.5.1
+    - npm --version
+    # Re-assert the tag <-> version binding using only the artifact filename
+    # (no checkout available here by design). npm:test already compared the
+    # tag against package.json; this catches an artifact/tag mismatch too.
+    - |
+      expected="typescript/gjallar-sdk-${CI_COMMIT_TAG#ts-v}.tgz"
+      if [ ! -f "$expected" ]; then
+        echo "expected artifact ${expected} not found for tag ${CI_COMMIT_TAG}" >&2
+        ls -la typescript/ >&2 || true
+        exit 1
+      fi
+      npm publish "$expected" --provenance --access public

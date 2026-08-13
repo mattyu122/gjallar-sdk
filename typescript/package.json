@@ -1,0 +1,54 @@
+{
+  "name": "gjallar-sdk",
+  "version": "0.16.1",
+  "description": "TypeScript/Node.js SDK for building Gjallar Protocol compatible agents — wire-aligned with the Python `gjallar` package.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitlab.com/agentstore/gjallar-sdk.git",
+    "directory": "typescript"
+  },
+  "homepage": "https://gitlab.com/agentstore/gjallar-sdk/-/tree/main/typescript",
+  "bugs": {
+    "url": "https://gitlab.com/agentstore/gjallar-sdk/-/issues"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": {
+    "gjallar": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "GJALLAR-spec.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "gjallar",
+    "agent",
+    "a2a",
+    "ai-agents",
+    "did"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0",
+    "vitest": "^2.1.0"
+  }
+}

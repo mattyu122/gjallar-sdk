@@ -12,6 +12,10 @@ dist/
 venv/
 env/
 
+# Node / TypeScript (typescript/ — the npm package)
+node_modules/
+*.tgz
+
 # Tooling caches
 .pytest_cache/
 .ruff_cache/

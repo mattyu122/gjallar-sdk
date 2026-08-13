@@ -1,27 +1,86 @@
 # gjallar SDK — Project Instructions
 
-The Python SDK for building Gjallar Protocol agents. Published to PyPI as **`gjallar`**.
+SDKs for building Gjallar Protocol agents, in **two languages that must stay wire-identical**:
+
+| Package | Registry | Source | Status |
+|---|---|---|---|
+| `gjallar` | PyPI | `src/gjallar/` | **source of truth** for every wire shape |
+| `gjallar-sdk` | npm | `typescript/` | port of the published Python release |
+
+> ## 🔒 THE ONE RULE: never change one SDK alone
+>
+> **Every change to `src/gjallar/` (pip) MUST land in `typescript/` (npm) in the
+> SAME change, and both publish together at the SAME version number.** A
+> Python-side edit is NOT done until the TypeScript side matches. This is not a
+> nice-to-have: an agent built on npm and one built on pip must be
+> indistinguishable to the network, and drift is invisible until it breaks a
+> real operator in production.
+>
+> A change is complete only when **all** of these are true:
+> 1. ported into `typescript/` (+ `typescript/DESIGN.md` if the contract moved)
+> 2. tests mirrored — whatever the Python suite locks, vitest locks
+> 3. **both** versions bumped to the same number (`pyproject.toml` +
+>    `src/gjallar/__init__.py` · `typescript/package.json` + its `VERSION`)
+> 4. both changelogs updated
+> 5. `typescript/scripts/cross_check.py` passes (plus `pytest tests/ -q` and
+>    `cd typescript && npx tsc --noEmit && npx vitest run`)
+> 6. **both** tags pushed: `vX.Y.Z` (PyPI) and `ts-vX.Y.Z` (npm)
+>
+> Ecosystem details SHOULD be adapted (`npm install` not `pip install`, JS
+> frameworks in `wrap`, async instead of threadpool). Wire shapes, guard
+> defaults, error envelopes, and security posture must NEVER differ. Any
+> accepted deviation goes in `typescript/DESIGN.md` → "Accepted deviations"
+> with its reason; an undocumented deviation is a bug.
+>
+> Same rule in reverse and cross-repo: a wire change originating in
+> `gjallar-api` (Seam B) must land in BOTH SDKs before anything can rely on it.
+
 This repo was split out of the Gjallar monorepo (backend + frontend live in `gjallar-api`
 and `gjallar-web`).
 
 ## Layout
 
 ```
-src/gjallar/              the library (serve, CLI `gjallar`, provider adapters, models)
-tests/                  389 hermetic tests  →  pytest tests/ -q
+src/gjallar/              the Python library (serve, CLI `gjallar`, provider adapters, models)
+tests/                  hermetic Python tests  →  pytest tests/ -q
+typescript/             the npm package `gjallar-sdk` (TS port; see typescript/DESIGN.md)
 examples/reference-agent/   minimal runnable agent
 mock_agent.py           local AHP stub for protocol testing
 docs/guides/            how to build + publish an agent
 docs/protocols/         A2A / Gjallar / MCP protocol details
-legacy/typescript/      ARCHIVED pre-0.8 TS SDK — do not use
+legacy/typescript/      ARCHIVED pre-0.8 TS SDK — do not use (NOT the npm package above)
 ```
+
+> `typescript/` is the live npm package. `legacy/typescript/` is a dead pre-0.8
+> artifact. Never edit or copy from the latter.
 
 ## Local dev
 
 ```bash
+# Python
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 .venv/bin/python -m pytest tests/ -q
+
+# TypeScript / npm
+cd typescript && npm ci && npm test && npm run build
+```
+
+## Python ↔ TypeScript parity
+
+The Python source is ground truth; `typescript/DESIGN.md` is the porting contract
+(module map, pinned wire details, accepted deviations). **Any change to a wire shape,
+guard default, or error envelope must land in BOTH SDKs.**
+
+The gate is `typescript/scripts/cross_check.py` — it runs a real strict-mode Node
+agent against the real gjallar-api signer and the *published* Python wheel, proving
+card deep-equality (incl. uuid5 `agent_id`), signed-envelope acceptance, and
+unsigned/replay rejection. Run it from the `gjallar-api` repo (it needs that venv):
+
+```bash
+cd ../gjallar-api && SUPABASE_URL=https://stub.supabase.co SUPABASE_SERVICE_KEY=stub \
+  OPENAI_API_KEY=stub ANTHROPIC_API_KEY=stub \
+  .venv/bin/python ../gjallar-sdk/typescript/scripts/cross_check.py
 ```
 
 ## SDK ↔ server contract
@@ -48,8 +107,26 @@ backend until it's published and re-pinned. See the publish-and-pin sequence in
 
 ## Release
 
-Tag `v*` → `.github/workflows/publish-gjallar.yml` builds, tests the wheel, and publishes
-to PyPI via OIDC Trusted Publishing (no stored tokens). See `PUBLISHING.md`.
+Two disjoint tag namespaces, both OIDC Trusted Publishing (no stored tokens):
+
+| Tag | Pipeline | Publishes |
+|---|---|---|
+| `v*` (e.g. `v0.16.1`) | `.github/workflows/publish-gjallar.yml` | the wheel → PyPI |
+| `ts-v*` (e.g. `ts-v0.16.1`) | **`.gitlab-ci.yml`** (GitLab) / `.github/workflows/publish-gjallar-npm.yml` (mirror) | `gjallar-sdk` → npm (with provenance) |
+
+Each pipeline gates on its own tests and refuses to publish when the tag and the
+package version disagree. See `PUBLISHING.md` (Python) and `typescript/README.md` (npm).
+
+> ⚠️ **Know which remote you tag.** This repo's home is **GitLab**
+> (`gitlab.com/agentstore/gjallar-sdk`); `github` is a mirror. GitHub Actions
+> workflows only run on the github remote, `.gitlab-ci.yml` only on GitLab. npm's
+> trusted publisher must be configured for **one** provider — the one you tag on.
+> Wire the npm publisher to GitLab CI/CD (Namespace `agentstore`, Project
+> `gjallar-sdk`, CI file `.gitlab-ci.yml`, Environment `npm`) unless you move the
+> release flow to the mirror.
+>
+> ⚠️ npm has **no "pending publisher"** flow: `gjallar-sdk` must be published once
+> with a classic token before a trusted publisher can be configured at all.
 
 ## Git policy
 

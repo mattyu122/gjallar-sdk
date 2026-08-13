@@ -1,0 +1,184 @@
+# Automated release of the gjallar-sdk TypeScript library to npm.
+#
+# NOT THE ACTIVE RELEASE PATH — see `.gitlab-ci.yml` at the repo root.
+# This repo's home is GitLab (gitlab.com/agentstore/gjallar-sdk) and
+# typescript/package.json's `repository.url` points there. npm validates that
+# URL against the OIDC signing certificate, so publishing from GitHub Actions
+# with --provenance would FAIL with a 422 ("failed to validate repository
+# information") while repository.url names GitLab. npm also allows only ONE
+# trusted publisher per package.
+#
+# To make THIS the release path instead: point repository.url at the GitHub
+# mirror, and reconfigure the npm trusted publisher to GitHub Actions.
+# Otherwise treat this file as a reference/mirror artifact only.
+#
+# Security note: this workflow does not interpolate any untrusted user
+# input (issue/PR/comment bodies, head refs, commit messages) into
+# `run:` shell commands. The only ${{ ... }} uses are in `if:`
+# expressions and `name:` fields, which are not shell-interpreted.
+#
+# Triggers on tag pushes matching ts-v* (e.g. ts-v0.16.1) — disjoint from
+# the Python package's v* tags so the two release lines never collide.
+# Uses npm Trusted Publishing (OIDC) with provenance — no long-lived npm
+# tokens in GitHub secrets.
+#
+# One-time setup on npmjs.com:
+#   https://www.npmjs.com/package/gjallar-sdk/access → Trusted Publisher
+#     Publisher:          GitHub Actions
+#     Organization/user:  <your github org or username>
+#     Repository:         gjallar-sdk
+#     Workflow filename:  publish-gjallar-npm.yml
+#     Environment name:   npm
+#
+# To release:
+#   1. Bump "version" in typescript/package.json (and src/index.ts VERSION
+#      if the wire-alignment target changed)
+#   2. git commit + push
+#   3. git tag -a ts-v0.16.1 -m "gjallar-sdk 0.16.1"
+#   4. git push --tags
+# The rest is automated.
+
+name: publish-gjallar-npm
+
+on:
+  push:
+    tags:
+      - "ts-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build + test + pack, then npm publish --dry-run only"
+        type: boolean
+        required: true
+        default: true
+
+defaults:
+  run:
+    working-directory: typescript
+
+jobs:
+  build:
+    name: Build and test package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: typescript/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/ts-v')
+        run: |
+          pkg_version="$(node -p "require('./package.json').version")"
+          tag="${GITHUB_REF_NAME}"
+          if [ "ts-v${pkg_version}" != "${tag}" ]; then
+            echo "tag ${tag} does not match package.json version ${pkg_version}" >&2
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Pack distribution tarball
+        run: npm pack
+
+      - name: Upload built package
+        uses: actions/upload-artifact@v4
+        with:
+          name: gjallar-sdk-dist
+          path: typescript/gjallar-sdk-*.tgz
+
+  publish-npm:
+    name: Publish to npm
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/gjallar-sdk
+    permissions:
+      id-token: write # npm Trusted Publishing (OIDC) + provenance
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Trusted Publishing requires Node >= 22.14 (npm docs), NOT just a
+          # recent npm client — on Node 20 the OIDC exchange is unsupported.
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      # Trusted Publishing also needs npm >= 11.5.1 so the OIDC exchange
+      # happens instead of looking for a stored token.
+      - name: Update npm for trusted publishing
+        run: npm install -g npm@latest
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjallar-sdk-dist
+          path: dist/
+
+      - name: Publish to npm (with provenance)
+        run: npm publish dist/gjallar-sdk-*.tgz --provenance --access public
+
+  dry-run:
+    name: npm publish --dry-run
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Same runtime as the real publish job so the rehearsal is faithful.
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjallar-sdk-dist
+          path: dist/
+
+      - name: Dry-run publish
+        run: npm publish dist/gjallar-sdk-*.tgz --dry-run
+
+  create-release:
+    name: Create GitHub Release
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: gjallar-sdk-dist
+          path: dist/
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "gjallar-sdk ${{ github.ref_name }}"
+          generate_release_notes: true
+          files: dist/*

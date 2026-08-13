@@ -1,0 +1,164 @@
+# gjallar-sdk (npm) — Porting Contract
+
+TypeScript/Node.js port of the Python `gjallar` package (v0.16.1, the published
+PyPI release). **The Python source in `../src/gjallar/` is the ground truth** —
+when this document and the Python source disagree, the Python source wins, and
+this document has a bug (fix it).
+
+## Non-negotiables
+
+1. **Wire-identical.** An agent built with this package must be
+   indistinguishable on the wire from a Python-built one: same card JSON
+   (snake_case keys exactly as Python emits), same `/a2a` JSON-RPC parsing
+   rules, same error envelopes (what/why/fix + request_id), same signature
+   verification (accepts the same golden vector in
+   `../tests/vectors/invocation_proof.json`).
+2. **Zero runtime dependencies.** Node ≥18 built-ins only: `node:crypto`
+   (Ed25519 verify, sha256, sha1 for uuid5), `node:http` (server), global
+   `fetch` (DID resolution, probes, publish), `node:async_hooks`
+   (AsyncLocalStorage for the history-callback context). base58btc decode and
+   UUIDv5 are hand-rolled (small, pinned below).
+3. **Secure defaults + escape hatches** — the harness philosophy. Same
+   defaults, same guard order, same fail-closed rules as Python.
+4. TypeScript strict; public API camelCase; wire payloads keep Python's exact
+   key spelling (`agent_id`, `pricing_model`, `invocationProof`, `taskId` — the
+   wire is a MIX of snake and camel; copy it verbatim, never "fix" it).
+
+## Module map (src/)
+
+| File | Ports | Exports (public API) |
+|---|---|---|
+| `models.ts` | `models.py` | `Session {id, taskId}`, `Capability {id, name, description?, tags?}` wire type |
+| `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Probe`, `Assertion` (contains/regex/predicate/jsonSchema factories), `CapabilityState`, `Action`, `Price`, `normalizeCapabilities()` |
+| `agent.ts` | `agent.py` | `GjallarAgent` (getCard, handleInvoke, handleEvalInvoke, verifyCapabilities, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
+| `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeyFromDid`, `resolveIssuerKey` (TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `verifyInvocationProof` |
+| `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate` |
+| `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
+| `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (client-IP sliding window, LRU-bounded 10_000 keys), `InputGuard`, `OutputGuard` |
+| `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
+| `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort) |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
+| `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
+| `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
+| `probes.ts` | `_probe_runner.py` | `runProbes(specs, {post})` incl. **guard-rejection detection** (strict-mode 401 → targeted what/why/fix, `missing_proof` special-cased), `writeReport` (`.gjallar/probe_report.json`) |
+| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 8 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
+| `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
+| `commands/dev.ts` | `_dev_cmd.py` | `gjallar dev [--entry FILE]` — spawns `node <entry>` (default `main.js`) |
+| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — scaffolds a Node agent project (**always sets `"type": "module"`**) |
+| `commands/wrap.ts`, `wrap-detection.ts`, `adapters.ts` | `wrap_detection.py`, `adapters.py`, `_adapter_blocks.py` | `gjallar wrap` — detects the framework from `package.json` and emits an adapter |
+| `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
+| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.16.1"` |
+
+**CLI parity: all 8 Python commands are implemented** (login, logout, init, wrap,
+dev, verify, spec, publish).
+
+The one deliberate divergence is `wrap`'s TARGETS. Python detects Python
+frameworks (adk, crewai, langgraph-py, …); wrapping those from Node is
+meaningless, so the TS port keeps the concept and structure but targets the JS
+ecosystem: **mastra, langgraph, langchain, vercel-ai, openai-agents,
+claude-agent-sdk, custom**, detected from the project's `package.json`.
+
+Still out of scope (no Node equivalent needed): the LLM helper (`llm.py`) and
+the analyzer.
+
+## Alignment-critical details (pinned)
+
+### Card (agent.getCard(baseUrl))
+Exactly (key order irrelevant, keys exact):
+`{gjallar:"1.0", agent_id, name, description, industry, capabilities, tags,
+location, languages, pricing_model, version, provider: (provider || {organization: name}),
+endpoints:{invoke: base+"/a2a"}, sla:{evaluate_timeout_ms:10000, invoke_timeout_ms:120000}}`
+— `description` defaults to `` `${name} agent on Gjallar` ``. Null (not
+undefined/omitted) for absent industry/location/languages so JSON carries
+`null` exactly like Python's `None`. Capabilities entries: normalized
+`{id, name}` (+`description`/`tags` when given; +`price`/`scopes` from Action).
+
+### /a2a message/send parsing (server.py `_handle_message_send`)
+- text = first part with a `text` key (or a bare-string part); fallback
+  `JSON.stringify(params)` or `"Hello"` when params empty.
+- session id = `message.contextId ?? params.sessionId ?? randomUUID()`;
+  taskId = `message.taskId ?? params.taskId ?? randomUUID()` (all coerced to String).
+- eval = `params.metadata?.gjallar?.intent === "self_evaluate"`.
+- Proof-of-life INFO logging: metadata only, NO message content (msg preview
+  only at debug). Same log wording spirit; keep `[gjallar]`-style logger.
+- Success envelope: `{jsonrpc:"2.0", id, result:{artifacts:[{parts:[{kind:"text", text: reply}]}], taskId}}`
+  — read `server.py` ~line 460-480 for the exact shape and copy it.
+- Handler exception → sanitized: log full error server-side, wire gets the
+  error **class name only** (read server.py for the exact envelope per route).
+- HarnessReject → RPC error `{code: rpcCode, message: what, data:{reason, what,
+  why, fix, request_id}}` with HTTP status = httpStatus; direct shape →
+  `{error: what, reason, why, fix, request_id}` with the HTTP status.
+
+### HarnessConfig defaults (harness/__init__.py)
+`maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
+signatureMode "auto", issuerDid "did:web:gjallar.io", inputValidators [],
+outputFilters [], maxOutputBytes 65_536, nonceCacheTtlS 300, publicUrl null,
+autoRecall true`. Eager validation: rate units {sec, second, min, minute, hour,
+day} → error naming grammar on anything else / non-positive / malformed count;
+publicUrl must be absolute http(s) with a hostname.
+
+### Signature verification (signing.py + harness/signature.py)
+- JCS canonical = JSON with lexicographically sorted keys, no whitespace,
+  UTF-8 (claims are flat string maps — full RFC 8785 number rules not needed,
+  but sort at every nesting level anyway).
+- claims = `{nonce, taskId, agentDid, messageHash}` — all required
+  (`incomplete_claims` otherwise); binds `messageHash === hashContent(message)`,
+  `taskId`, `agentDid` (agent's own, from publicUrl).
+- proofValue: base64url, no padding. Ed25519 verify via `node:crypto`:
+  raw 32-byte key → SPKI DER = hex `302a300506032b6570032100` + raw key →
+  `crypto.verify(null, jcsBytes, keyObject, sig)`.
+- Multibase: `z` = base58btc (alphabet
+  `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`), strip leading
+  `0xed 0x01` multicodec when payload is 34 bytes; accept bare 32; `u` =
+  base64url raw 32 (legacy). Reject anything else with the same error texts.
+- did:web ↔ URL: port ≠ 80/443 → `%3A<port>`; path segments → `:`-joined;
+  reverse mapping identical to Python.
+- Replay: NonceCache.addIfAbsent is the ONE check-and-record step; plain
+  `Set` fallback accepted for injected `seenNonces` (mirror Python's duck
+  typing: use `addIfAbsent` when present, else has/add).
+- Gate mode rules, strict preflights (publicUrl required; crypto always
+  available in Node so the `crypto_missing` branch is not applicable — note it
+  in a comment), warn-mode one-time "signatures NOT enforced" log: copy from
+  `harness/signature.py` including the exact `reason` strings
+  (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
+
+### Accepted deviations (reviewed 2026-08-07)
+
+These are intentional and do not affect conformant Gjallar traffic:
+
+- **Malformed-envelope tolerance.** For structurally invalid `/a2a` bodies
+  (non-object `params`/`message`, non-array `parts`, non-string `part.text`),
+  Python raises and returns HTTP 500; the TS port coerces (`{}`/`[]`/`String()`)
+  and returns 200 with the `"Hello"`/coerced-text fallback. The Gjallar network
+  and both SDKs only ever emit conforming envelopes, so this path is
+  attacker-only; the tolerant behavior is fail-soft, not fail-open (guards
+  still run on the coerced message). Not worth importing Python's crash.
+- **params-fallback bytes.** When a message carries no text part the fallback
+  text is `pyJsonDumps(params)` (matches CPython `json.dumps` separators + `\u`
+  escaping). Two residual gaps remain, both requiring non-conformant input in a
+  textless message: V8 reorders integer-like object keys before parse, and JS
+  cannot re-emit a float `1.0` as `1.0`. See `src/pyjson.ts`.
+
+### Concurrency model (server.py port note)
+Python bounds a threadpool; Node is a single-threaded event loop, so the
+semaphore bounds **concurrent in-flight handler invocations** (async
+handlers). Cheap guards (size/rate) run inline BEFORE semaphore acquisition so
+floods are shed while all slots are busy — same observable behavior as
+Python's `check_cheap`-before-limiter. Sync (blocking) JS handlers block the
+loop — document it, don't fight it.
+
+### uuid5 (agent.ts)
+`uuid5(name)` = sha1(namespaceBytes + utf8(name)), version/variant bits set
+(version 5), hex-formatted 8-4-4-4-12. Namespace = DNS
+`6ba7b810-9dad-11d1-80b4-00c04fd430c8`. Must produce byte-identical IDs to
+Python (`stableAgentId("X")` === Python `_stable_agent_id("X")`).
+
+## Testing
+
+- vitest, hermetic (no network — inject `fetchImpl`/`post`).
+- Port the assertions of the Python suites for each module
+  (`../tests/test_*.py`) — not necessarily 1:1 test-for-test, but every
+  behavior the Python tests lock must be locked here too.
+- `tests/vectors.test.ts` MUST verify `../tests/vectors/invocation_proof.json`
+  (same golden vector as Python) end-to-end.
+- Cross-language checks live in `scripts/` (run against the Python side).
