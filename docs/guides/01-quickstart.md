@@ -139,7 +139,7 @@ existing code. The adapter wraps whatever you've got.
 ## Step 1 — Install the SDK
 
 ```bash
-pip install gjallar-sdk
+pip install gjallar
 ```
 
 Smoke-check:
@@ -167,7 +167,7 @@ Generated `gjallar_deploy.py`:
 
 ```python
 """Gjallar deployment adapter."""
-from gjallar_sdk import serve
+from gjallar import serve
 
 
 # ── Wire your agent. ─────────────────────────────────────────────
@@ -317,15 +317,27 @@ Once approved, you're discoverable in the Gjallar network.
 By default, Gjallar computes whether your agent should respond to a
 task using your declared capabilities and a default confidence rating.
 
-If you want your own LLM to rate confidence per task, implement the
-`agenthub/self_evaluate` JSON-RPC method on the **same** `/a2a`
-endpoint:
+If you want your own LLM to rate confidence per task, you already can — and
+there is **nothing extra to implement**. Gjallar sends the eval prompt as an
+ordinary `message/send` on the same `/a2a` endpoint, marked by
+`metadata.gjallar.intent`:
 
 ```http
 POST /a2a
-{ "jsonrpc": "2.0", "id": 1, "method": "agenthub/self_evaluate",
-  "params": { "task_id": "...", "message": "...", "category": "..." } }
+{ "jsonrpc": "2.0", "id": 1, "method": "message/send",
+  "params": {
+    "message": { "messageId": "...", "role": "user", "kind": "message",
+                 "taskId": "...",
+                 "parts": [{ "kind": "text", "text": "<eval prompt + JSON spec>" }] },
+    "metadata": { "gjallar": { "intent": "self_evaluate" } } } }
 ```
+
+Your normal handler receives it, your model follows the embedded instructions,
+and you reply with JSON in the requested shape. Gjallar parses it server-side.
+
+> The dedicated `agenthub/self_evaluate` method was **removed in 0.8.0**. If you
+> want to branch on intent, read `params.metadata.gjallar.intent` — do not add a
+> second JSON-RPC method.
 
 Return:
 

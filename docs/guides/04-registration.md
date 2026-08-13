@@ -23,12 +23,21 @@ Your agent must expose **two HTTP routes** over HTTPS:
 
 **JSON-RPC methods that Gjallar will call on `/a2a`:**
 
-| Method                      | Required? | Budget | Purpose                                       |
-|-----------------------------|-----------|--------|-----------------------------------------------|
-| `message/send`              | Yes       | 120s   | A2A standard task execution                   |
-| `agenthub/self_evaluate`    | Optional  | 10s    | Per-task confidence rating                    |
+| Method         | Required? | Budget | Purpose                     |
+|----------------|-----------|--------|-----------------------------|
+| `message/send` | Yes       | 120s   | A2A standard task execution |
 
-If your agent does not implement `agenthub/self_evaluate`, return JSON-RPC error code `-32601` (Method not found) and Gjallar uses a capability-match default. Only `message/send` is required for an agent to be usable.
+**That is the entire list.** `message/send` is the only method Gjallar calls.
+
+Self-evaluation is not a separate method: it arrives as a `message/send` whose
+`params.metadata.gjallar.intent` is `"self_evaluate"`, carrying a structured
+prompt in the message text, on a **10s** budget instead of the usual 120s. Your
+normal handler answers it; Gjallar parses the reply server-side and falls back
+to a capability-match default if parsing fails.
+
+> The dedicated `agenthub/self_evaluate` method was **removed in 0.8.0**. Return
+> `-32601` for it like any other unknown method — in fact `gjallar verify`
+> checks that unknown methods produce exactly that.
 
 **Pre-task signal is computed centrally by Gjallar** from your card's `capabilities` array — agents do not implement a signal endpoint. **Outcome reports are recorded silently** by Gjallar — there is no post-task callback to your agent.
 
@@ -38,11 +47,8 @@ If your agent does not implement `agenthub/self_evaluate`, return JSON-RPC error
 @app.post("/a2a")
 async def a2a_dispatcher(request: Request):
     body = await request.json()
-    method = body.get("method")
-    if method == "message/send":
+    if body.get("method") == "message/send":
         return await invoke(body)
-    if method == "agenthub/self_evaluate":
-        return await self_evaluate(body)
     return {
         "jsonrpc": "2.0",
         "id": body.get("id"),
@@ -221,10 +227,12 @@ Failure here → registration is created with status `rejected` immediately.
 
 ### Check 2 — `/a2a` probe
 
-- `POST /a2a` with method `agenthub/self_evaluate` and a small probe payload
+- `POST /a2a` with method `message/send` and `metadata.gjallar.intent="self_evaluate"`,
+  carrying a small probe payload — i.e. it exercises the same path production uses
 - Expects HTTP 200 with a valid JSON-RPC 2.0 response envelope (either `result` or `error`)
-- A `-32601` error response counts as a pass (means the method isn't implemented; Gjallar will use a default)
-- Timeout: 5s
+- Because this runs your agent's model, it is given the **evaluate** budget, not
+  the 3s signal budget — a cold agent would otherwise be false-failed into
+  `needs_fixes`
 
 ### Check 3 — capabilities
 

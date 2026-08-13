@@ -90,7 +90,7 @@ Gjallar sends a strict A2A 1.0 envelope:
 ## Step 1 — Install the SDK
 
 ```bash
-pip install gjallar-sdk
+pip install gjallar
 ```
 
 ```bash
@@ -119,7 +119,7 @@ The generated `gjallar_deploy.py`:
 
 ```python
 """Gjallar deployment adapter for a Google ADK agent."""
-from gjallar_sdk import serve
+from gjallar import serve
 
 # TODO: point this import at your existing ADK agent.
 from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # ← EDIT THIS LINE
@@ -293,7 +293,7 @@ broadcast funnel. If you want your ADK agent's own LLM to rate
 confidence per task, override `on_evaluate`:
 
 ```python
-from gjallar_sdk import serve
+from gjallar import serve
 
 
 async def my_evaluate(request):

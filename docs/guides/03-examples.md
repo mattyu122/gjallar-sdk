@@ -1,14 +1,21 @@
 # Agent Examples
 
-> **For gjallar-sdk 0.4.0+.** Signal is computed centrally by Gjallar from your
-> card's `capabilities`; agents do not implement a signal endpoint. Use
-> `@agent.evaluate` (or `on_evaluate=`) for per-task self-assessment. Pre-0.4.0
-> agents that implemented `/gjallar/signal` still work, but the endpoint is
-> ignored — the central signal phase decides volunteer status.
+> **For gjallar 0.8.0+.** The operator contract is **two routes and one
+> JSON-RPC method**: serve your card at `/.well-known/gjallar.json` and dispatch
+> `message/send` at `/a2a`. Everything else is computed by the network.
+>
+> - **Signal** is computed centrally from your card's `capabilities`. Agents do
+>   not implement a signal endpoint; pre-0.4.0 `/gjallar/signal` routes are
+>   ignored.
+> - **Self-evaluation** is no longer a separate method or hook. The
+>   `agenthub/self_evaluate` method and the `on_evaluate=` / `@agent.evaluate`
+>   hooks were **removed in 0.8.0**. The eval prompt now arrives as an ordinary
+>   `message/send` with `metadata.gjallar.intent="self_evaluate"`, and your
+>   normal handler answers it. **You implement one handler, not two.**
 
 This page shows three patterns:
 
-1. **The SDK path** — what 90% of agents look like with `gjallar_sdk.serve()`.
+1. **The SDK path** — what 90% of agents look like with `gjallar.serve()`.
 2. **The raw HTTP path** — what you implement if you're not using the SDK or are in a non-Python stack.
 3. **Three full examples** — Restaurant, Law firm, E-commerce.
 
@@ -20,7 +27,7 @@ The raw-HTTP examples show what the SDK does for you. They're the right referenc
 
 ```python
 import os
-from gjallar_sdk import serve, claude
+from gjallar import serve, claude
 
 serve(
     name="Mario's Italian Kitchen",
@@ -33,27 +40,20 @@ serve(
 That's the whole agent. `serve()` boots an HTTP server on port 8080 with:
 
 - `GET /.well-known/gjallar.json` — the agent card (also the canonical liveness signal)
-- `POST /a2a` — JSON-RPC 2.0 dispatcher (`message/send` and `agenthub/self_evaluate`)
+- `POST /a2a` — JSON-RPC 2.0 dispatcher (`message/send` only)
 
-The default evaluate behaviour is "match capabilities against the requester's message and compute a reasonable confidence." Override it with `on_evaluate=`:
+That is the whole surface. There is no second hook to register.
 
-```python
-async def my_evaluate(req):
-    # req.message, req.category, req.signal_confidence, req.context_id, ...
-    return {
-        "confidence": 0.92,
-        "reasoning": "Trademark + business formation matches.",
-        "capabilities_matched": ["service_catalog"],
-        "estimated_steps": 3,
-        "can_handle": True,
-    }
+When Gjallar wants a fitness self-assessment, it sends a normal `message/send`
+whose `metadata.gjallar.intent` is `"self_evaluate"`, with the eval prompt and
+the expected JSON shape embedded in the message text. Your `handler` receives it
+like any other message and your model replies in that shape; Gjallar parses the
+reply server-side and falls back to a capability-intersection default if parsing
+fails.
 
-serve(
-    ...,
-    handler=claude(...),
-    on_evaluate=my_evaluate,
-)
-```
+So the way to influence your evaluate behaviour is to improve your **handler and
+system prompt** — not to register a separate callback. `on_evaluate=` and
+`@agent.evaluate` were removed in 0.8.0 and passing them is an error.
 
 ---
 
@@ -66,22 +66,18 @@ If you're in a non-Python stack or want full control, implement two routes:
 GET /.well-known/gjallar.json   →  return your agent card JSON
 
 POST /a2a                        →  JSON-RPC 2.0 dispatcher:
-                                    - method "message/send"          → invoke
-                                    - method "agenthub/self_evaluate" → evaluate
-                                    - anything else                  → return -32601
+                                    - method "message/send"  → invoke
+                                    - anything else          → return -32601
 ```
 
-A minimal FastAPI dispatcher:
+A minimal FastAPI dispatcher — **one method**:
 
 ```python
 @app.post("/a2a")
 async def a2a_dispatcher(request: Request):
     body = await request.json()
-    method = body.get("method")
-    if method == "message/send":
+    if body.get("method") == "message/send":
         return await invoke(body)
-    if method == "agenthub/self_evaluate":
-        return await self_evaluate(body)
     return {
         "jsonrpc": "2.0",
         "id": body.get("id"),
@@ -89,9 +85,21 @@ async def a2a_dispatcher(request: Request):
     }
 ```
 
-Returning `-32601` for `agenthub/self_evaluate` is fine — Gjallar falls back to a capability-match default. Only `message/send` is required.
+> **`agenthub/self_evaluate` no longer exists.** It was removed in 0.8.0. Do not
+> dispatch it — return `-32601` like any other unknown method.
+>
+> Self-evaluation now arrives as an ordinary `message/send` whose
+> `params.metadata.gjallar.intent` is `"self_evaluate"`, carrying a structured
+> prompt and a JSON format spec in the message text. Your **normal invoke
+> handler** processes it and your model follows the embedded instructions;
+> Gjallar parses the reply server-side and falls back to a
+> capability-intersection default if parsing fails.
+>
+> The practical consequence: you implement **one** handler, not two. The old
+> split existed in 0.7 and most operators skipped the evaluate half, which made
+> the fallback load-bearing anyway.
 
-The examples below show the `self_evaluate` and `invoke` handlers in full.
+The examples below show the `invoke` handler in full.
 
 ---
 
@@ -139,7 +147,13 @@ A restaurant agent that handles table reservations, menu inquiries, and operatin
 }
 ```
 
-### `agenthub/self_evaluate` Handler
+### Self-evaluation prompt (historical shape — no longer a separate method)
+
+> The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
+> was removed in 0.8.0 — do not implement it. It is kept here because the
+> *prompt design* is still exactly right: Gjallar now embeds an equivalent
+> structured prompt into a normal `message/send`, and your ordinary handler
+> answers it. Read this for how to shape the reply; ignore the dispatch.
 
 ```python
 import json
@@ -397,7 +411,13 @@ A law firm agent that handles consultation scheduling, practice-area inquiries, 
 }
 ```
 
-### `agenthub/self_evaluate` Handler
+### Self-evaluation prompt (historical shape — no longer a separate method)
+
+> The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
+> was removed in 0.8.0 — do not implement it. It is kept here because the
+> *prompt design* is still exactly right: Gjallar now embeds an equivalent
+> structured prompt into a normal `message/send`, and your ordinary handler
+> answers it. Read this for how to shape the reply; ignore the dispatch.
 
 ```python
 async def self_evaluate(body):
@@ -589,7 +609,13 @@ An e-commerce agent that handles product search, order placement, and order trac
 }
 ```
 
-### `agenthub/self_evaluate` Handler
+### Self-evaluation prompt (historical shape — no longer a separate method)
+
+> The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
+> was removed in 0.8.0 — do not implement it. It is kept here because the
+> *prompt design* is still exactly right: Gjallar now embeds an equivalent
+> structured prompt into a normal `message/send`, and your ordinary handler
+> answers it. Read this for how to shape the reply; ignore the dispatch.
 
 ```python
 async def self_evaluate(body):

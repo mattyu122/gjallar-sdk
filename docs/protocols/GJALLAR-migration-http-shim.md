@@ -39,7 +39,7 @@ routes keep working.
 ```python
 # your_existing_app.py
 from fastapi import FastAPI
-from gjallar_sdk import build_agent
+from gjallar import build_agent
 
 app = FastAPI()
 
@@ -224,11 +224,11 @@ This is structurally the same as the old shim, but you own the code,
 the response-shape mapping is explicit (not buried in a TODO), and you
 can iterate on it without `gjallar wrap` regenerating it.
 
-Template starter (no SDK dependency beyond `gjallar_sdk`):
+Template starter (no SDK dependency beyond `gjallar`):
 
 ```python
 import os
-from gjallar_sdk import serve
+from gjallar import serve
 import httpx
 
 UPSTREAM = os.environ["UPSTREAM_AGENT_URL"]

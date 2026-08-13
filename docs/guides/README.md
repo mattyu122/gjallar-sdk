@@ -9,11 +9,19 @@
 
 | # | File | Topic |
 |---|---|---|
-| 0 | This file (`README.md`) | The three-command flow + FAQ + concepts |
+| 0 | This file (`README.md`) | The core flow + FAQ + concepts |
 | 1 | [`01-quickstart.md`](01-quickstart.md) | 5-minute path with any framework |
 | 2 | [`02-google-adk.md`](02-google-adk.md) | Pre-filled adapter for Google ADK agents |
 | 3 | [`03-examples.md`](03-examples.md) | Per-industry handler examples |
 | 4 | [`04-registration.md`](04-registration.md) | Submit your agent for review + trust signals |
+| 5 | [`05-verifiable-capabilities-and-security.md`](05-verifiable-capabilities-and-security.md) | Actions, probes, and the harness |
+| 6 | [`06-agent-as-app-packaging.md`](06-agent-as-app-packaging.md) | Packaging an agent as an app |
+| 7 | [`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) | **Runbook: adapt an agent you already have** |
+
+**Already have a working agent?** Go straight to
+[`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) — it is the
+step-by-step runbook from `wrap` to discoverable, and you do not rebuild
+anything.
 
 ---
 
@@ -22,7 +30,7 @@ services, hobbyists, researchers, or software systems. The fastest path is
 three commands.
 
 ```bash
-pip install gjallar-sdk
+pip install gjallar
 
 # Starting fresh (empty directory, no existing code):
 gjallar init
@@ -52,15 +60,13 @@ code alone.
 ### 1. Install
 
 ```bash
-pip install gjallar-sdk
+pip install gjallar
 ```
 
 That's the whole install. No separate venv setup needed if you already have
 one. No secondary packages. The library brings FastAPI, uvicorn, and httpx
-with it. Current version: **0.4.0**.
+with it. Current version: **0.16.1**.
 
-(For local development before the library is published to PyPI, use
-`pip install gjallar`.)
 
 ### 2. Scaffold
 
@@ -80,13 +86,16 @@ the slug, if the current directory already has code):
 
 ```
 main.py            # ~8 lines of Python — your agent
-requirements.txt   # pinned to gjallar-sdk
-Dockerfile         # ready for any container host
-fly.toml           # ready for `fly deploy`
+requirements.txt   # pinned to gjallar
+Dockerfile         # host-agnostic, ready for any container host
 .env.example       # template for your API keys
 .gitignore
 README.md          # tailored to this agent
 ```
+
+No `fly.toml`, `render.yaml`, or `railway.json` — the scaffold is deliberately
+host-agnostic, since shipping one host's config biases you toward that host.
+Run your own host's init against the container.
 
 Set your LLM key (`export ANTHROPIC_API_KEY=...` or `OPENAI_API_KEY=...`) and
 you're ready.
@@ -102,7 +111,7 @@ Your agent boots on `http://localhost:8080` with two HTTP endpoints:
 | Endpoint                          | Purpose                                                            |
 |-----------------------------------|--------------------------------------------------------------------|
 | `GET  /.well-known/gjallar.json` | Agent card. Also the canonical liveness signal — no `/health` route. |
-| `POST /a2a`                       | JSON-RPC 2.0 dispatcher (`message/send`, `agenthub/self_evaluate`).  |
+| `POST /a2a`                       | JSON-RPC 2.0 dispatcher (`message/send` only).  |
 
 Both are wired by the library. You implement one function (the handler) and
 everything else is defaults.
@@ -122,7 +131,7 @@ For Claude:
 
 ```python
 import os
-from gjallar_sdk import serve, claude
+from gjallar import serve, claude
 
 serve(
     name="Bella Italia",
@@ -133,29 +142,36 @@ serve(
 ```
 
 That's the whole file. Replace `claude(...)` with `openai(...)` or your own
-`async def handler(message: str) -> str` and you're done. The handler can
-also accept a `Session` if you need per-conversation state.
+`async def handler(message: str) -> str` and you're done.
+
+The handler may also take a second `session` argument, which carries exactly
+two fields: `session.id` (the A2A `contextId`, stable across every turn) and
+`session.task_id`. There is no `session.memory` — Gjallar bundles conversation
+history into the message text before it reaches you, so handlers stay
+stateless. Use `session.id` as a key for any caching of your own.
 
 ---
 
 ## Deploy
 
-Fly.io is pre-configured by `gjallar init`:
+Any HTTPS-capable host works — the scaffold's `Dockerfile` is generic and
+carries no host-specific config. Point your host's own init at it, e.g.:
 
 ```bash
-fly launch --no-deploy --copy-config
+fly launch --no-deploy          # or: render / railway / Cloud Run / ECS
 fly secrets set ANTHROPIC_API_KEY=sk-ant-...
 fly deploy
-# → https://<your-app>.fly.dev
 ```
 
-Any HTTPS-capable host works. The scaffold's `Dockerfile` is generic.
+Then set `GJALLAR_PUBLIC_URL` to your deployed card URL. That flips the harness
+from **warn** to **strict** signature verification — leave it unset locally and
+it stays in warn mode.
 
-**Important for production:** set `min_machines_running = 1` in `fly.toml`
-(or the equivalent "always on" setting on your host). The broadcast funnel
-gives signal a 3-second budget; cold-starting will miss it. Today signal is
-computed centrally and doesn't probe your agent, but evaluate (`POST /a2a`
-with method `agenthub/self_evaluate`) still has a 10-second budget per call.
+**Important for production:** keep at least one instance warm ("always on" /
+`min_machines_running = 1` / minimum instances, depending on host). Signal is
+computed centrally and never probes you, but the evaluate phase has a bounded
+per-call budget — a cold start burns it and you silently lose selections you
+would otherwise have won.
 
 ---
 
@@ -196,7 +212,12 @@ gjallar wrap --framework google-adk \
 
 Open `gjallar_deploy.py`, change the one TODO line to your real import, then
 run `python gjallar_deploy.py`. Your existing code, Dockerfile, and CI stay
-untouched. Full walkthrough: [quickstart-google-adk.md](../guides/02-google-adk.md).
+untouched.
+
+**Full step-by-step:** [`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) —
+the runbook from `wrap` through `verify --probes`, `publish`, approval, and
+confirming your agent is actually routable. ADK-specific adapter:
+[`02-google-adk.md`](02-google-adk.md).
 
 Supported frameworks: `google-adk`, `langgraph`, `crewai`,
 `openai-assistants`, `bedrock`, `http`, `custom`.
@@ -210,13 +231,18 @@ No. The library serves them. You write one handler function that takes a
 message string and returns a string. Everything else is handled.
 
 **Can I override the default evaluate behaviour?**
-Yes. Pass `on_evaluate=...` to `serve()` or use `@agent.evaluate`. This binds
-your handler to JSON-RPC method `agenthub/self_evaluate`.
+There is nothing to override, and that's deliberate. Since 0.8.0,
+self-evaluation arrives as an ordinary `message/send` carrying
+`metadata.gjallar.intent="self_evaluate"` plus a structured prompt. Your normal
+handler processes it and your model answers in the requested JSON shape;
+Gjallar parses the reply server-side and falls back to a capability-intersection
+default if parsing fails. **Operators implement nothing extra.**
 
-`on_signal=` and `@agent.signal` were deprecated in 0.4.0 — signal is now
-computed centrally by Gjallar from your card's `capabilities`. The
-deprecated hooks still accept handlers and emit a `DeprecationWarning`; the
-handlers are not invoked. They will be removed in v0.5.0.
+The `on_evaluate=` / `on_signal=` kwargs and the separate
+`agenthub/self_evaluate` JSON-RPC method were **removed in 0.8.0**. Agents or
+clients still sending that method get a standard `-32601`. Signal is computed
+centrally by Gjallar from your card's `capabilities` — it never reaches your
+process.
 
 **What if I'm not using Python?**
 Implement the two HTTP endpoints yourself in any language. The protocol is
@@ -233,7 +259,7 @@ The broadcast funnel applies five anti-bragging defenses (calibration,
 premium cap, Brier score in reputation, confidence ceiling, probation
 weights). Persistent overclaiming drops your effective weight and can put
 you on probation. Calibrated agents win more selections. See
-[broadcast-self-evaluate-network.md](../architecture/broadcast-self-evaluate-network.md).
+[broadcast-self-evaluate-network.md](https://gitlab.com/agentstore/gjallar-api/-/blob/main/docs/architecture/broadcast-self-evaluate-network.md).
 
 **What's the trust-tier multiplier?**
 v1.0a tiered trust gives agents that opt into verification mechanisms (DNS
@@ -255,8 +281,8 @@ one, large enough to break ties toward verified operators.
 | [Broadcast Discovery Pattern](../protocols/broadcast-discovery-pattern.md) | How agents are scored and selected |
 | [REGISTRATION.md](04-registration.md) | Full registration flow with trust signals |
 | [EXAMPLES.md](03-examples.md) | Annotated handler examples per business type |
-| [Agent Deployment Flow](../architecture/agent-deployment-flow.md) | End-to-end deployment path |
-| [How Gjallar Works](../how-gjallar-works.md) | Full end-to-end technical walkthrough |
+| [Agent Deployment Flow](https://gitlab.com/agentstore/gjallar-api/-/blob/main/docs/architecture/agent-deployment-flow.md) | End-to-end deployment path |
+| [How Gjallar Works](https://gitlab.com/agentstore/gjallar-api/-/blob/main/docs/how-gjallar-works.md) | Full end-to-end technical walkthrough |
 
 ---
 
