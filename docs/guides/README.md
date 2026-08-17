@@ -65,7 +65,7 @@ pip install gjallar
 
 That's the whole install. No separate venv setup needed if you already have
 one. No secondary packages. The library brings FastAPI, uvicorn, and httpx
-with it. Current version: **0.16.1**.
+with it. Current version: **0.17.0**.
 
 
 ### 2. Scaffold
@@ -144,11 +144,11 @@ serve(
 That's the whole file. Replace `claude(...)` with `openai(...)` or your own
 `async def handler(message: str) -> str` and you're done.
 
-The handler may also take a second `session` argument, which carries exactly
-two fields: `session.id` (the A2A `contextId`, stable across every turn) and
-`session.task_id`. There is no `session.memory` — Gjallar bundles conversation
+The handler may also take a second `ctx` argument, which carries exactly
+two fields: `ctx.context_id` (the A2A `contextId`, stable across every turn) and
+`ctx.task_id`. There is no `ctx.memory` — Gjallar bundles conversation
 history into the message text before it reaches you, so handlers stay
-stateless. Use `session.id` as a key for any caching of your own.
+stateless. Use `ctx.context_id` as a key for any caching of your own.
 
 ---
 

@@ -331,14 +331,14 @@ describe("evalLlm cheap path", () => {
     });
   });
 
-  it("supports a 2-arg evalLlm that receives the session", async () => {
+  it("supports a 2-arg evalLlm that receives the ctx", async () => {
     const captured: Record<string, unknown> = {};
     const agent = buildAgent({
       name: "Test",
       capabilities: ["x"],
       handler: () => "ok",
-      evalLlm: (message, session) => {
-        captured["taskId"] = session.taskId;
+      evalLlm: (message, ctx) => {
+        captured["taskId"] = ctx.taskId;
         return '{"confidence": 0.6}';
       },
     });
@@ -360,9 +360,9 @@ describe("evalLlm cheap path", () => {
 describe("A2A contextId / taskId wiring", () => {
   function capturingAgent(captured: Record<string, string>): GjallarAgent {
     const agent = new GjallarAgent({ name: "Test", capabilities: [{ id: "x" }] });
-    agent.invoke((message, session) => {
-      captured["sessionId"] = session.id;
-      captured["taskId"] = session.taskId;
+    agent.invoke((message, ctx) => {
+      captured["sessionId"] = ctx.contextId;
+      captured["taskId"] = ctx.taskId;
       return "ok";
     });
     return agent;
@@ -404,11 +404,11 @@ describe("A2A contextId / taskId wiring", () => {
     });
   });
 
-  it("keeps session.id stable across turns with the same contextId", async () => {
+  it("keeps ctx.contextId stable across turns with the same contextId", async () => {
     const agent = new GjallarAgent({ name: "Test", capabilities: [{ id: "x" }] });
     const seen: string[] = [];
-    agent.invoke((message, session) => {
-      seen.push(session.id);
+    agent.invoke((message, ctx) => {
+      seen.push(ctx.contextId);
       return "ok";
     });
     const payload = {
@@ -681,19 +681,19 @@ describe("parseMessageSendEnvelope — wire-alignment rules", () => {
       taskId: "ignored",
       message: { contextId: "ctx-1", taskId: "task-1", parts: [{ text: "x" }] },
     });
-    expect(env.session).toEqual({ id: "ctx-1", taskId: "task-1" });
+    expect(env.ctx).toEqual({ contextId: "ctx-1", taskId: "task-1" });
   });
 
   it("falls back to params.sessionId/taskId, then mints UUIDs", () => {
     const withParams = parseMessageSendEnvelope({
       sessionId: "s", taskId: "t", message: { parts: [{ text: "x" }] },
     });
-    expect(withParams.session).toEqual({ id: "s", taskId: "t" });
+    expect(withParams.ctx).toEqual({ contextId: "s", taskId: "t" });
 
     const minted = parseMessageSendEnvelope({ message: { parts: [{ text: "x" }] } });
-    expect(minted.session.id).toMatch(/^[0-9a-f-]{36}$/);
-    expect(minted.session.taskId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(minted.session.id).not.toBe(minted.session.taskId);
+    expect(minted.ctx.contextId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(minted.ctx.taskId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(minted.ctx.contextId).not.toBe(minted.ctx.taskId);
   });
 
   it("routes intent=self_evaluate and exposes gjallarMeta", () => {

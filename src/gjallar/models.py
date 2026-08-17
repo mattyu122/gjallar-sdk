@@ -4,7 +4,7 @@ The unified A2A contract (`POST /a2a` with method `message/send`) means
 operators don't construct A2A envelopes by hand. The SDK does that for them.
 What stays here is the small set of types operators actually touch:
 
-  * ``Session`` — passed to a session-aware invoke handler.
+  * ``AgentContext`` — passed to a session-aware invoke handler.
   * ``Capability`` / ``InvokeRequest`` / ``InvokeResponse`` — the class-based
     ``GjallarAgent`` + ``@agent.on_invoke`` shape. The ``serve()`` entry point
     accepts plain strings instead, so most new code never touches these.
@@ -20,13 +20,13 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field
 
 # =============================================================================
-# Session (passed to invoke handlers)
+# AgentContext (passed to invoke handlers)
 # =============================================================================
 
 
 @dataclass
-class Session:
-    """Invocation session context passed to the @agent.invoke handler.
+class AgentContext:
+    """Invocation context passed to the @agent.invoke handler.
 
     Only ``id`` and ``task_id`` are populated by the SDK dispatcher.
     Conversation history is bundled INTO the message text by Gjallar
@@ -39,7 +39,7 @@ class Session:
     caching you do inside your handler.
     """
 
-    id: str = ""
+    context_id: str = ""
     task_id: str = ""
 
 
@@ -83,7 +83,7 @@ class InvokeRequest(BaseModel):
     """
 
     message: str
-    session_id: str = ""
+    context_id: str = ""
 
 
 class InvokeResponse(BaseModel):
@@ -95,4 +95,4 @@ class InvokeResponse(BaseModel):
     """
 
     response: str
-    session_id: str = ""
+    context_id: str = ""

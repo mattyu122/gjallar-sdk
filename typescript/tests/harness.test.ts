@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GuardContext, HarnessConfig, SessionLike, parseRate } from "../src/harness/config.js";
+import { GuardContext, HarnessConfig, AgentContextLike, parseRate } from "../src/harness/config.js";
 import { HarnessReject } from "../src/harness/errors.js";
 import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "../src/harness/guards.js";
 import { NonceCache, SignatureGate } from "../src/harness/signature.js";
@@ -34,11 +34,11 @@ const HISTORY_LANDED = existsSync(new URL("../src/history.ts", import.meta.url))
 
 function ctx(
   message: string,
-  opts: { ip?: string; session?: SessionLike | null; meta?: Record<string, unknown>; requestId?: string } = {},
+  opts: { ip?: string; ctx?: AgentContextLike | null; meta?: Record<string, unknown>; requestId?: string } = {},
 ): GuardContext {
   return {
     message,
-    session: opts.session ?? null,
+    agentContext: opts.ctx ?? null,
     clientIp: opts.ip ?? "1.2.3.4",
     gjallarMeta: opts.meta ?? {},
     requestId: opts.requestId ?? "r1",
@@ -139,10 +139,10 @@ describe("RateLimitGuard", () => {
     const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "2/min" }), () => 0);
     // Same IP, a DIFFERENT (attacker-rotatable) contextId each call — must
     // still be limited, because the bucket is keyed on IP, not contextId.
-    guard.check(ctx("m", { ip: "7.7.7.7", session: { id: "ctx0", taskId: "" }, requestId: "r" }));
-    guard.check(ctx("m", { ip: "7.7.7.7", session: { id: "ctx1", taskId: "" }, requestId: "r" }));
+    guard.check(ctx("m", { ip: "7.7.7.7", ctx: { contextId: "ctx0", taskId: "" }, requestId: "r" }));
+    guard.check(ctx("m", { ip: "7.7.7.7", ctx: { contextId: "ctx1", taskId: "" }, requestId: "r" }));
     await expectReject(() =>
-      guard.check(ctx("m", { ip: "7.7.7.7", session: { id: "ctxN", taskId: "" }, requestId: "r" })),
+      guard.check(ctx("m", { ip: "7.7.7.7", ctx: { contextId: "ctxN", taskId: "" }, requestId: "r" })),
     );
   });
 
@@ -295,7 +295,7 @@ function gateCtx(
 ): GuardContext {
   return ctx(message, {
     meta: opts.meta ?? {},
-    session: { id: "ctx-1", taskId: opts.taskId ?? "" },
+    ctx: { contextId: "ctx-1", taskId: opts.taskId ?? "" },
   });
 }
 
@@ -436,7 +436,7 @@ function echoAgent(overrides: Partial<PipelineAgent> = {}): PipelineAgent {
 function runArgs(message: string, over: Record<string, unknown> = {}) {
   return {
     message,
-    session: { id: "ctx-1", taskId: "t-1" },
+    ctx: { contextId: "ctx-1", taskId: "t-1" },
     clientIp: "1.2.3.4",
     gjallarMeta: {},
     requestId: "r1",
@@ -517,7 +517,7 @@ describe("composePipeline", () => {
     });
     const pipeline = composePipeline(echoAgent(), cfg, { resolveIssuerKey: goldenResolver() });
     const signed = runArgs(VEC.message, {
-      session: { id: "ctx-1", taskId: VEC.task_id },
+      ctx: { contextId: "ctx-1", taskId: VEC.task_id },
       gjallarMeta: { invocationProof: VEC.invocationProof },
     });
     expect(await pipeline.run(signed)).toBe(`invoke:${VEC.message}`);

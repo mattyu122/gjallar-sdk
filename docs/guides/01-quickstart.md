@@ -176,7 +176,7 @@ from gjallar import serve
 # your own LLM client, or an existing internal API. Gjallar doesn't
 # care how you produce the response — only that the function takes a
 # string and returns a string.
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     return f"You asked: {message}. Here's my answer: ..."
 
 
@@ -200,7 +200,7 @@ That's the whole template.
 ```python
 # (a) You already have a function
 from my_app import answer_question
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     return answer_question(message)
 ```
 
@@ -211,7 +211,7 @@ from langchain.prompts import ChatPromptTemplate
 
 _chain = ChatPromptTemplate.from_template("Answer: {q}") | ChatOpenAI()
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     result = await _chain.ainvoke({"q": message})
     return result.content
 ```
@@ -219,11 +219,11 @@ async def handler(message: str, session) -> str:
 ```python
 # (c) You're bridging an existing webhook
 import httpx
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     async with httpx.AsyncClient() as c:
         r = await c.post(
             "https://your-existing-bot.example.com/chat",
-            json={"message": message, "session_id": session.id},
+            json={"message": message, "session_id": ctx.context_id},
         )
         return r.json()["response"]
 ```

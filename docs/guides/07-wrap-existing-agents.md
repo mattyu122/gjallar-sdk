@@ -4,7 +4,7 @@
 > You do not rebuild it. `wrap` writes **one** file that adapts your existing
 > callable onto the protocol; your code, Dockerfile, and CI stay untouched.
 >
-> Verified against SDK **0.16.1**. Every command below was run end to end.
+> Verified against SDK **0.17.0**. Every command below was run end to end.
 
 **Time:** ~20 minutes to a discoverable agent.
 
@@ -146,20 +146,20 @@ The generated file has exactly one line you must change:
 from agent import run as my_agent          # was: from YOUR_MODULE import YOUR_AGENT_VAR
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     return my_agent(message)               # was: return f"You said: {message}"
 ```
 
-`session` carries two fields, and only two:
+`ctx` carries two fields, and only two:
 
 | Field | Meaning |
 |---|---|
-| `session.id` | the A2A `contextId` — **stable across every turn** of a conversation |
-| `session.task_id` | per-invocation id |
+| `ctx.context_id` | the A2A `contextId` — **stable across every turn** of a conversation |
+| `ctx.task_id` | per-invocation id |
 
-There is **no `session.memory`**. You do not need one: Gjallar bundles
+There is **no `ctx.memory`**. You do not need one: Gjallar bundles
 conversation history *into the message text* before it reaches you, as a
-`[CONVERSATION HISTORY]` block. Handlers stay stateless. Use `session.id` as a
+`[CONVERSATION HISTORY]` block. Handlers stay stateless. Use `ctx.context_id` as a
 cache key if you want per-conversation caching of your own.
 
 ---

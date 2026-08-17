@@ -21,10 +21,10 @@
  *
  *     (message) => string
  *     async (message) => string
- *     (message, session) => string
- *     async (message, session) => string
+ *     (message, ctx) => string
+ *     async (message, ctx) => string
  *
- * `serve()` introspects the function (`fn.length`) and passes `session` only
+ * `serve()` introspects the function (`fn.length`) and passes `ctx` only
  * when the handler declares it, so both shapes "just work" without extra
  * configuration.
  */
@@ -37,15 +37,15 @@ import { normalizeCapabilities } from "./capabilities.js";
 import type { CapabilityInput } from "./capabilities.js";
 import { HarnessConfig } from "./harness/config.js";
 import type { HarnessConfigInit, SignatureMode } from "./harness/config.js";
-import type { Session } from "./models.js";
+import type { AgentContext } from "./models.js";
 import { setGjallarLogLevel } from "./server.js";
 
 /**
  * A user handler: returns a string (or anything `String()`-coercible), sync
- * or async. The optional second `session` argument is passed only when the
+ * or async. The optional second `ctx` argument is passed only when the
  * function declares two parameters.
  */
-export type Handler = (message: string, session: Session) => unknown;
+export type Handler = (message: string, ctx: AgentContext) => unknown;
 
 // Port note: Python's `_UNSET` sentinel (distinguishing "caller did not pass
 // this kwarg" from "caller passed None", where None DISABLES a guard) maps
@@ -62,7 +62,7 @@ export type Handler = (message: string, session: Session) => unknown;
 // mechanisms existed to preserve.
 
 /**
- * Adapt a user handler to the `(message, session) => string` shape
+ * Adapt a user handler to the `(message, ctx) => string` shape
  * GjallarAgent wants.
  *
  * The user writes the simplest thing that works (`(message) => ...`) and the
@@ -84,9 +84,9 @@ function wrapHandler(handler: Handler): InvokeHandler {
     wantsSession = false;
   }
 
-  return async (message: string, session: Session): Promise<string> => {
+  return async (message: string, ctx: AgentContext): Promise<string> => {
     const result = wantsSession
-      ? await handler(message, session)
+      ? await handler(message, ctx)
       : await (handler as (message: string) => unknown)(message);
     return typeof result === "string" ? result : String(result);
   };
@@ -110,7 +110,7 @@ export interface BuildAgentOptions {
    * prompts via a cheaper code path. The SDK routes intent=self_evaluate
    * messages to this function instead of your main handler — skipping any
    * tool calls, runner setup, or expensive context your main handler builds.
-   * Same signature as `handler` (sync or async; second `session` arg
+   * Same signature as `handler` (sync or async; second `ctx` arg
    * optional).
    *
    * **SECURITY — the eval prompt contains untrusted user content.** The

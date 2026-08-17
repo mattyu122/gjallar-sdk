@@ -79,8 +79,8 @@ interface AdapterSpec {
   importTarget: string;
   /** A realistic example import line for the TODO block. */
   importExample: string;
-  /** `true` when the handler takes (and uses) the `session` argument. */
-  usesSession: boolean;
+  /** `true` when the handler takes (and uses) the `ctx` argument. */
+  usesContext: boolean;
   /**
    * The handler body. Returns lines already indented two spaces. `lang` lets a
    * template add a TypeScript cast where the framework's return shape is
@@ -142,12 +142,12 @@ const MASTRA: AdapterSpec = {
   imports: [],
   importTarget: "your existing Mastra agent",
   importExample: 'import { supportAgent as myAgent } from "./src/agents/support.js";',
-  usesSession: false,
+  usesContext: false,
   importLive: true,
   body: (lang) => [
     "  // Mastra agents answer with `.generate()`; the final reply is `.text`.",
     "  // If your agent uses Mastra memory, pass its thread options as the",
-    "  // second argument — add `session` as a second handler parameter to get",
+    "  // second argument — add `ctx` as a second handler parameter to get",
     "  // a stable per-conversation id to key it on.",
     `  const result = ${cast(lang, `await ${AGENT_BINDING}.generate(message)`, "{ text?: string }")};`,
     '  return result.text || "(no response)";',
@@ -165,12 +165,12 @@ const LANGGRAPH: AdapterSpec = {
   imports: [],
   importTarget: "your compiled LangGraph workflow",
   importExample: 'import { graph as myAgent } from "./src/graph.js";',
-  usesSession: true,
+  usesContext: true,
   importLive: true,
   body: (lang) => [
     "  // A checkpointer-backed graph keys its memory off `thread_id`; reusing",
-    "  // Gjallar's session id is what makes multi-turn conversations work.",
-    "  const config = { configurable: { thread_id: session.id } };",
+    "  // Gjallar's ctx id is what makes multi-turn conversations work.",
+    "  const config = { configurable: { thread_id: ctx.contextId } };",
     `  const state = ${cast(
       lang,
       `await ${AGENT_BINDING}.invoke(\n    { messages: [{ role: "user", content: message }] },\n    config,\n  )`,
@@ -196,7 +196,7 @@ const LANGCHAIN: AdapterSpec = {
   imports: [],
   importTarget: "your existing LangChain Runnable",
   importExample: 'import { chain as myAgent } from "./src/chain.js";',
-  usesSession: false,
+  usesContext: false,
   importLive: true,
   body: (lang) => [
     "  // Every LangChain Runnable speaks `.invoke()`. Pass what yours expects:",
@@ -226,7 +226,7 @@ const VERCEL_AI: AdapterSpec = {
   imports: ['import { generateText } from "ai";'],
   importTarget: "your configured AI SDK model",
   importExample: 'import { model as myAgent } from "./src/model.js";',
-  usesSession: false,
+  usesContext: false,
   importLive: true,
   body: (lang) => [
     "  // `myAgent` is your configured model (e.g. `openai(\"gpt-4o\")`). Add",
@@ -251,7 +251,7 @@ const OPENAI_AGENTS: AdapterSpec = {
   imports: ['import { run } from "@openai/agents";'],
   importTarget: "your existing OpenAI Agents SDK agent",
   importExample: 'import { triageAgent as myAgent } from "./src/agent.js";',
-  usesSession: false,
+  usesContext: false,
   importLive: true,
   body: (lang) => [
     `  const result = ${cast(
@@ -278,7 +278,7 @@ const CLAUDE_AGENT_SDK: AdapterSpec = {
   imports: ['import { query } from "@anthropic-ai/claude-agent-sdk";'],
   importTarget: "your existing Claude Agent SDK options",
   importExample: 'import { options as myAgent } from "./src/agent.js";',
-  usesSession: false,
+  usesContext: false,
   importLive: true,
   body: (lang) => [
     "  // Stream the one-shot query and collect the assistant's text blocks.",
@@ -304,13 +304,13 @@ const CUSTOM: AdapterSpec = {
   imports: [],
   importTarget: "your existing agent",
   importExample: 'import { agent as myAgent } from "./src/agent.js";',
-  usesSession: true,
+  usesContext: true,
   importLive: false,
   body: () => [
     "  // TODO: replace with your agent invocation.",
     "  //   message         the user's text",
-    "  //   session.id      conversation id, stable across turns",
-    "  //   session.taskId  per-request id",
+    "  //   ctx.contextId      conversation id, stable across turns",
+    "  //   ctx.taskId  per-request id",
     "  return `You said: ${message}`;",
   ],
 };
@@ -429,12 +429,12 @@ function renderActions(capabilities: readonly string[]): string[] {
 
 function renderHandlerSignature(spec: AdapterSpec, lang: ProjectLang): string {
   if (lang !== "ts") {
-    return spec.usesSession
-      ? "async function handler(message, session) {"
+    return spec.usesContext
+      ? "async function handler(message, ctx) {"
       : "async function handler(message) {";
   }
-  return spec.usesSession
-    ? "async function handler(message: string, session: Session): Promise<string> {"
+  return spec.usesContext
+    ? "async function handler(message: string, ctx: AgentContext): Promise<string> {"
     : "async function handler(message: string): Promise<string> {";
 }
 
@@ -444,8 +444,8 @@ function renderSdkImports(spec: AdapterSpec, lang: ProjectLang): string[] {
       SDK_PACKAGE,
     )};`,
   ];
-  if (lang === "ts" && spec.usesSession) {
-    lines.push(`import type { Session } from ${lit(SDK_PACKAGE)};`);
+  if (lang === "ts" && spec.usesContext) {
+    lines.push(`import type { AgentContext } from ${lit(SDK_PACKAGE)};`);
   }
   return lines;
 }

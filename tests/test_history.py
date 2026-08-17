@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from gjallar import HarnessConfig, Session, build_agent, history
+from gjallar import HarnessConfig, AgentContext, build_agent, history
 from gjallar.history import Callback, _reset_callback, _set_callback
 
 
@@ -624,7 +624,7 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
     prepended — without ever calling history.recall()."""
     seen = {}
 
-    def handler(message, session):
+    def handler(message, ctx):
         seen["message"] = message
         return "done"
 
@@ -636,7 +636,7 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
     })
     try:
         reply = agent._pipeline().run(
-            message="book a table", session=Session(id="c", task_id="t"),
+            message="book a table", ctx=AgentContext(context_id="c", task_id="t"),
             client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
         )
     finally:
@@ -650,7 +650,7 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
 def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
     seen = {}
 
-    def handler(message, session):
+    def handler(message, ctx):
         seen["message"] = message
         return "done"
 
@@ -661,7 +661,7 @@ def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
     token = _grant_recall(monkeypatch, {"summary": "must not appear", "snippets": []})
     try:
         agent._pipeline().run(
-            message="hello", session=Session(id="c", task_id="t"),
+            message="hello", ctx=AgentContext(context_id="c", task_id="t"),
             client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
         )
     finally:
@@ -672,7 +672,7 @@ def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
 def test_pipeline_eval_probe_skips_recall(monkeypatch):
     seen = {}
 
-    def handler(message, session):
+    def handler(message, ctx):
         seen["message"] = message
         return "done"
 
@@ -680,7 +680,7 @@ def test_pipeline_eval_probe_skips_recall(monkeypatch):
     token = _grant_recall(monkeypatch, {"summary": "must not appear on a probe", "snippets": []})
     try:
         agent._pipeline().run(
-            message="rate yourself", session=Session(id="c", task_id="t"),
+            message="rate yourself", ctx=AgentContext(context_id="c", task_id="t"),
             client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=True,
         )
     finally:
@@ -694,7 +694,7 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
     seen = {}
     posted = {"called": False}
 
-    def handler(message, session):
+    def handler(message, ctx):
         seen["message"] = message
         return "done"
 
@@ -707,7 +707,7 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
     token = _set_callback(Callback(url="http://h/history", token="t"))  # no recall_url
     try:
         agent._pipeline().run(
-            message="hi", session=Session(id="c", task_id="t"),
+            message="hi", ctx=AgentContext(context_id="c", task_id="t"),
             client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
         )
     finally:

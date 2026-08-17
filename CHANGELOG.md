@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.17.0 — `Session` becomes `AgentContext`, `Rubric` removed, toolchain gated (2026-08-17)
+
+Three breaking changes, all in the same direction: say what things actually are.
+
+### `Session` → `AgentContext`, and `.id` → `.context_id`
+
+`Session` was never a session. Its `id` field held the A2A `contextId`, so every
+developer reading `session.id` had to be told it meant the conversation — and
+the surrounding docs had to keep saying so. Renaming the class alone would have
+left `ctx.id`, which is exactly as opaque, so the field moved too:
+
+```python
+# before
+async def handler(message: str, session) -> str:
+    return session.id          # ...which is the contextId, as it happens
+
+# after
+async def handler(message: str, ctx: AgentContext) -> str:
+    return ctx.context_id      # the A2A contextId, named as itself
+```
+
+`task_id` keeps its name: it is the A2A `taskId` and the protocol owns it.
+TypeScript follows with `AgentContext`, `contextId`, `AgentContextLike`, and
+`usesContext`. Python handler dispatch is by arity, not parameter name, so
+existing two-argument handlers keep working; code that imported the `Session`
+type or read `.id` must be updated.
+
+Two internals renamed to stop the new name colliding with itself:
+`GuardContext.session` → `agent_context` (Python) / `agentContext` (TypeScript).
+The guard pipeline's local variable is now `guard_ctx`, because the parameter
+and the local were briefly both `ctx` — the handler received the wrong object
+until the tests caught it.
+
+### `Rubric` and `Probe.judge` removed
+
+Both were declared and exported in both languages and read by nothing, so
+`gjallar publish` would print "probes: N/N capabilities passing" for a
+capability whose entire fuzzy grading had silently not happened. Deleted rather
+than wired: an operator-authored rubric graded by an operator-supplied judge is
+a self-graded exam, and the trustworthy version of that idea now runs
+server-side, where the network writes the questions. Deterministic `Assertion`s
+remain, fully wired.
+
+### `wrap`, `verify`, and `publish` require an account
+
+`wrap` was previously half-gated — the login check sat inside the hosted
+analyzer path, so `--no-llm` skipped it. `init` still runs without an account.
+Neither `wrap` nor `verify` needs one technically; this is a product decision,
+and it costs two things worth naming: no fully-offline runs, and CI must set
+`GJALLAR_API_TOKEN`, since no pipeline can complete a device-code browser
+handshake. The gate refuses rather than hangs when there is no terminal.
+
+### Documentation fixes that were bugs, not wording
+
+`session.memory` never existed. The README taught it as the way to keep
+conversation state, and the generated OpenAI Assistants adapter used it behind a
+`hasattr` guard that was always false — so that adapter opened a fresh thread
+every single turn. Both now key off `ctx.context_id`, and the docs say plainly
+that `AgentContext` has two fields and no scratch dict.
+
+### Why direct removal (not deprecate-then-remove)
+
+Same pre-1.0 alpha policy as 0.9.0 and 0.14.0: no deprecation step, direct
+removal, bump the minor. Carrying a shim for a feature that never worked would
+be dead code burning maintenance attention.
+
+
 > **Release note (2026-08-07):** `0.16.1` as published to PyPI is cut from this
 > commit and therefore also contains the three sections below that were drafted
 > after the 0.16.1 heading was dated: the concurrent-handler dispatch fix, the

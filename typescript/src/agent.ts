@@ -27,7 +27,7 @@
 
 import { createHash } from "node:crypto";
 import { logger } from "./logger.js";
-import type { InvokeRequest, InvokeResponse, Session } from "./models.js";
+import type { InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
 import type { CapabilitySpec } from "./capabilities.js";
 
 // Types of the sibling modules this class touches lazily. Type-only imports
@@ -44,10 +44,10 @@ type ServerModule = typeof import("./server.js");
 type GjallarApp = Awaited<ReturnType<ServerModule["createGjallarApp"]>>;
 
 /**
- * The `(message, session) -> reply` shape the agent dispatches to. Handlers
+ * The `(message, ctx) -> reply` shape the agent dispatches to. Handlers
  * may be sync or async — callers await the result either way.
  */
-export type InvokeHandler = (message: string, session: Session) => string | Promise<string>;
+export type InvokeHandler = (message: string, ctx: AgentContext) => string | Promise<string>;
 
 /** The parsed-JSON `post` callable used for in-process capability probing. */
 export type ProbePost = (body: Record<string, unknown>) => unknown;
@@ -209,7 +209,7 @@ export class GjallarAgent {
    * Register the main conversation handler (REQUIRED).
    *
    * You won the selection! Handle the user's actual request. This is where
-   * your LLM agent logic goes. Receives `(message, session)` and returns a
+   * your LLM agent logic goes. Receives `(message, ctx)` and returns a
    * string (or a promise of one).
    *
    * Note: Gjallar's self-evaluation calls also flow through this handler
@@ -238,12 +238,12 @@ export class GjallarAgent {
    *
    * Accepts a handler taking an `InvokeRequest` and returning an
    * `InvokeResponse` (or a bare string). Internally translates to the
-   * `(message, session) -> string` shape `invoke` uses so both styles
+   * `(message, ctx) -> string` shape `invoke` uses so both styles
    * coexist.
    */
   onInvoke<F extends (req: InvokeRequest) => unknown>(fn: F): F {
-    const adapter: InvokeHandler = (message, session) => {
-      const req: InvokeRequest = { message, sessionId: session.id };
+    const adapter: InvokeHandler = (message, ctx) => {
+      const req: InvokeRequest = { message, sessionId: ctx.contextId };
       const result = fn(req);
       if (typeof result === "object" && result !== null && "response" in result) {
         return (result as InvokeResponse).response;
@@ -314,11 +314,11 @@ export class GjallarAgent {
    * this method is called, the dispatch has already decided this is a real
    * task.
    */
-  handleInvoke(message: string, session: Session): string | Promise<string> {
+  handleInvoke(message: string, ctx: AgentContext): string | Promise<string> {
     if (!this.invokeHandler) {
       return `Agent ${this.name} received: ${message} (no handler registered)`;
     }
-    return this.invokeHandler(message, session);
+    return this.invokeHandler(message, ctx);
   }
 
   /**
@@ -333,14 +333,14 @@ export class GjallarAgent {
    * `handleInvoke` instead — the default behavior. That fallback means
    * agents without `evalLlm` are unaffected by this code path's existence.
    */
-  handleEvalInvoke(message: string, session: Session): string | Promise<string> {
+  handleEvalInvoke(message: string, ctx: AgentContext): string | Promise<string> {
     if (!this.evalHandler) {
       // Defensive: the server shouldn't call here without first checking.
       // If it does, fall through to the main handler so the agent still
       // produces some response.
-      return this.handleInvoke(message, session);
+      return this.handleInvoke(message, ctx);
     }
-    return this.evalHandler(message, session);
+    return this.evalHandler(message, ctx);
   }
 
   /**

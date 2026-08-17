@@ -20,7 +20,7 @@ def _build_test_agent() -> GjallarAgent:
     agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
 
     @agent.invoke
-    def _invoke(message: str, session) -> str:
+    def _invoke(message: str, ctx) -> str:
         return f"echo: {message}"
 
     return agent
@@ -104,7 +104,7 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
     received_messages: list[str] = []
 
     @agent.invoke
-    def _invoke(message: str, session) -> str:
+    def _invoke(message: str, ctx) -> str:
         # In real life, the agent's LLM would process the prompt and
         # return JSON. For this wire test, we just echo so we can confirm
         # the prompt was delivered to our handler.
@@ -308,7 +308,7 @@ def test_eval_intent_falls_through_to_main_handler_when_no_eval_llm():
     received: list[str] = []
 
     @agent.invoke
-    def main_handler(message: str, session) -> str:
+    def main_handler(message: str, ctx) -> str:
         received.append(message)
         return '{"confidence": 0.5, "can_handle": true}'
 
@@ -376,14 +376,14 @@ def test_eval_llm_supports_async():
 
 
 def test_eval_llm_supports_2_arg_signature_with_session():
-    """eval_llm with (message, session) signature should also work via
+    """eval_llm with (message, ctx) signature should also work via
     the shared _wrap_handler adapter."""
     from gjallar import build_agent
 
     captured: dict = {}
 
-    def evaluator_with_session(message: str, session) -> str:
-        captured["task_id"] = session.task_id
+    def evaluator_with_session(message: str, ctx) -> str:
+        captured["task_id"] = ctx.task_id
         return '{"confidence": 0.6}'
 
     agent = build_agent(
@@ -414,13 +414,13 @@ def test_eval_llm_supports_2_arg_signature_with_session():
         },
     )
     assert r.status_code == 200
-    # Session was passed and the cheap evaluator used it
+    # AgentContext was passed and the cheap evaluator used it
     assert captured.get("task_id") is not None
 
 
 # ---------------------------------------------------------------------------
 # A2A contextId / taskId wiring — regression for the 0.10.0 fix where
-# server.py was reading session ID from params.sessionId instead of the
+# server.py was reading ctx ID from params.sessionId instead of the
 # A2A-standard params.message.contextId. Every call was getting a fresh
 # uuid4 because real A2A clients (including Gjallar's invoker.py) put
 # contextId on the message itself, not on the params envelope.
@@ -431,15 +431,15 @@ def test_session_id_reads_message_context_id_when_present():
     """A2A 1.0: stable conversation identity lives on message.contextId.
 
     Gjallar's invoker sets it there; the SDK dispatcher must pick it up so
-    handlers can use session.id as a stable per-conversation cache key.
+    handlers can use ctx.context_id as a stable per-conversation cache key.
     """
     agent = GjallarAgent(name="Test", capabilities=[{"id": "x"}])
     captured: dict = {}
 
     @agent.invoke
-    def _invoke(message: str, session) -> str:
-        captured["session_id"] = session.id
-        captured["task_id"] = session.task_id
+    def _invoke(message: str, ctx) -> str:
+        captured["context_id"] = ctx.context_id
+        captured["task_id"] = ctx.task_id
         return "ok"
 
     client = _client(agent)
@@ -462,7 +462,7 @@ def test_session_id_reads_message_context_id_when_present():
         },
     )
     assert r.status_code == 200
-    assert captured["session_id"] == "ctx-stable-123"
+    assert captured["context_id"] == "ctx-stable-123"
     assert captured["task_id"] == "task-stable-456"
 
 
@@ -472,8 +472,8 @@ def test_session_id_falls_back_to_params_session_id_when_no_context_id():
     captured: dict = {}
 
     @agent.invoke
-    def _invoke(message: str, session) -> str:
-        captured["session_id"] = session.id
+    def _invoke(message: str, ctx) -> str:
+        captured["context_id"] = ctx.context_id
         return "ok"
 
     client = _client(agent)
@@ -495,21 +495,21 @@ def test_session_id_falls_back_to_params_session_id_when_no_context_id():
         },
     )
     assert r.status_code == 200
-    assert captured["session_id"] == "legacy-sess-xyz"
+    assert captured["context_id"] == "legacy-sess-xyz"
 
 
 def test_session_id_stable_across_turns_with_same_context_id():
     """Two calls with the same message.contextId must produce the same
-    session.id. This is the bug the 0.10.0 fix addresses: previously
+    ctx.context_id. This is the bug the 0.10.0 fix addresses: previously
     every call minted a fresh uuid because the dispatcher read the
-    wrong field, so operators couldn't use session.id as a cache key.
+    wrong field, so operators couldn't use ctx.context_id as a cache key.
     """
     agent = GjallarAgent(name="Test", capabilities=[{"id": "x"}])
     seen: list[str] = []
 
     @agent.invoke
-    def _invoke(message: str, session) -> str:
-        seen.append(session.id)
+    def _invoke(message: str, ctx) -> str:
+        seen.append(ctx.context_id)
         return "ok"
 
     client = _client(agent)

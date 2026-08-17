@@ -222,7 +222,7 @@ export class SignatureGate {
       return;
     }
 
-    const taskId = ctx.session !== null ? ctx.session.taskId : "";
+    const taskId = ctx.agentContext !== null ? ctx.agentContext.taskId : "";
     const res = verifyInvocationProof(proof as Record<string, unknown>, {
       message: ctx.message,
       taskId,

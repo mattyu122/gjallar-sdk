@@ -27,7 +27,7 @@ That's the whole surface. Gjallar handles everything else server-side:
     the agent.
 
 Usage:
-    from gjallar import GjallarAgent, Session
+    from gjallar import GjallarAgent, AgentContext
 
     agent = GjallarAgent(
         name="Mario's Pizza",
@@ -40,7 +40,7 @@ Usage:
 
     # REQUIRED: handle the actual conversation
     @agent.invoke
-    def my_handler(message: str, session: Session) -> str:
+    def my_handler(message: str, ctx: AgentContext) -> str:
         return my_llm.chat(message)
 
     agent.run(port=8080)
@@ -63,7 +63,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from gjallar.models import Session
+from gjallar.models import AgentContext
 
 logger = logging.getLogger(__name__)
 
@@ -167,13 +167,13 @@ class GjallarAgent:
         You won the selection! Handle the user's actual request.
         This is where your LLM agent logic goes.
 
-        Receives (message: str, session: Session) -> str::
+        Receives (message: str, ctx: AgentContext) -> str::
 
             @agent.invoke
-            def my_handler(message: str, session: Session) -> str:
+            def my_handler(message: str, ctx: AgentContext) -> str:
                 # message = "Book a table for 4 tonight at 7pm"
-                # session.id = "abc123" (for multi-turn context)
-                # session.task_id = "task-456"
+                # ctx.context_id = "abc123" (for multi-turn context)
+                # ctx.task_id = "task-456"
                 return my_llm.chat(message)
 
         This is the ONLY required handler. Without it, the agent can't
@@ -196,7 +196,7 @@ class GjallarAgent:
 
         Signature requirements match the regular invoke handler (use
         ``_wrap_handler`` to normalize): ``(message: str) -> str`` or
-        ``(message: str, session: Session) -> str``, sync or async.
+        ``(message: str, ctx: AgentContext) -> str``, sync or async.
         """
         self._eval_handler = fn
 
@@ -209,13 +209,13 @@ class GjallarAgent:
             def handle(req: InvokeRequest) -> InvokeResponse:
                 return InvokeResponse(response="…")
 
-        Internally translates to the ``(message, session) -> str`` shape
+        Internally translates to the ``(message, ctx) -> str`` shape
         ``invoke`` uses so both decorator styles coexist.
         """
         from gjallar.models import InvokeRequest, InvokeResponse
 
-        def _adapter(message: str, session: Session) -> str:
-            req = InvokeRequest(message=message, session_id=session.id)
+        def _adapter(message: str, ctx: AgentContext) -> str:
+            req = InvokeRequest(message=message, context_id=ctx.context_id)
             result = fn(req)
             if isinstance(result, InvokeResponse):
                 return result.response
@@ -268,7 +268,7 @@ class GjallarAgent:
     # Handler Dispatch (called by server.py — not by developers)
     # =========================================================================
 
-    def handle_invoke(self, message: str, session: Session) -> str:
+    def handle_invoke(self, message: str, ctx: AgentContext) -> str:
         """Dispatch a regular user task to the main invoke handler.
 
         For self-evaluation prompts (carried via the same ``message/send``
@@ -280,7 +280,7 @@ class GjallarAgent:
         """
         if not self._invoke_handler:
             return f"Agent {self.name} received: {message} (no handler registered)"
-        return self._invoke_handler(message, session)
+        return self._invoke_handler(message, ctx)
 
     def _pipeline(self):
         """Lazily build + cache the composed harness pipeline for this agent."""
@@ -312,7 +312,7 @@ class GjallarAgent:
 
         return run_probes(self._capability_specs, post=post)
 
-    def handle_eval_invoke(self, message: str, session: Session) -> str:
+    def handle_eval_invoke(self, message: str, ctx: AgentContext) -> str:
         """Dispatch a self-evaluation prompt to the eval handler.
 
         Called by server.py only when:
@@ -330,8 +330,8 @@ class GjallarAgent:
             # Defensive: server.py shouldn't call here without first
             # checking. If it does, fall through to the main handler so
             # the agent still produces some response.
-            return self.handle_invoke(message, session)
-        return self._eval_handler(message, session)
+            return self.handle_invoke(message, ctx)
+        return self._eval_handler(message, ctx)
 
     # =========================================================================
     # Server

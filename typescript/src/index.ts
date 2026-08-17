@@ -28,7 +28,7 @@
  * same as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.16.1";
+export const VERSION = "0.17.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -52,7 +52,7 @@ export type {
 // Capability = wire model (id/name/description/tags); CapabilitySpec = the
 // rich, builder-local primitive that carries behavior + probe (never on the
 // card).
-export type { Capability, InvokeRequest, InvokeResponse, Session } from "./models.js";
+export type { Capability, InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
 
 // Verifiable capabilities
 export {
@@ -77,7 +77,7 @@ export type {
   HarnessConfigInit,
   InputValidator,
   OutputFilter,
-  SessionLike,
+  AgentContextLike,
   SignatureMode,
 } from "./harness/config.js";
 export { HarnessReject } from "./harness/errors.js";

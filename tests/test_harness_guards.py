@@ -14,9 +14,9 @@ from gjallar.harness.guards import (
 )
 
 
-def _ctx(message: str, *, ip: str = "1.2.3.4", session=None) -> GuardContext:
+def _ctx(message: str, *, ip: str = "1.2.3.4", ctx=None) -> GuardContext:
     return GuardContext(
-        message=message, session=session, client_ip=ip, gjallar_meta={}, request_id="r1"
+        message=message, agent_context=ctx, client_ip=ip, gjallar_meta={}, request_id="r1"
     )
 
 
@@ -102,15 +102,15 @@ def test_output_guard_no_cap_passthrough():
 
 
 def test_rate_guard_not_bypassed_by_rotating_context_same_ip():
-    from gjallar.models import Session
+    from gjallar.models import AgentContext
 
     g = RateLimitGuard(HarnessConfig(rate_limit="2/min"), clock=lambda: 0.0)
     # Same IP, a DIFFERENT (attacker-rotatable) contextId each call — must still
     # be limited, because the bucket is keyed on IP, not contextId.
-    g.check(GuardContext("m", Session(id="ctx0"), "7.7.7.7", {}, "r"))
-    g.check(GuardContext("m", Session(id="ctx1"), "7.7.7.7", {}, "r"))
+    g.check(GuardContext("m", AgentContext(context_id="ctx0"), "7.7.7.7", {}, "r"))
+    g.check(GuardContext("m", AgentContext(context_id="ctx1"), "7.7.7.7", {}, "r"))
     with pytest.raises(HarnessReject):
-        g.check(GuardContext("m", Session(id="ctxN"), "7.7.7.7", {}, "r"))
+        g.check(GuardContext("m", AgentContext(context_id="ctxN"), "7.7.7.7", {}, "r"))
 
 
 def test_rate_guard_key_space_is_bounded():

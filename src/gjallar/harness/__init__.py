@@ -91,10 +91,10 @@ class HarnessConfig:
 @dataclass
 class GuardContext:
     """Per-invocation context handed to each guard. ``message`` is mutated in
-    place by ``InputGuard``; ``session`` may be ``None`` for guard unit tests."""
+    place by ``InputGuard``; ``ctx`` may be ``None`` for guard unit tests."""
 
     message: str
-    session: Any
+    agent_context: Any
     client_ip: str
     gjallar_meta: dict
     request_id: str
@@ -103,7 +103,7 @@ class GuardContext:
 def compose(agent, cfg: HarnessConfig):
     """Build the ordered guard pipeline bound to an agent + config.
 
-    Returns an object exposing ``run(message, session, client_ip, gjallar_meta,
+    Returns an object exposing ``run(message, ctx, client_ip, gjallar_meta,
     request_id, is_eval) -> str`` that raises
     :class:`gjallar.harness.errors.HarnessReject` on a guard failure and applies
     graceful fallback if the handler raises.
@@ -124,7 +124,7 @@ def compose(agent, cfg: HarnessConfig):
 
     class _Pipeline:
         def check_cheap(
-            self, *, message, session, client_ip, gjallar_meta, request_id,
+            self, *, message, ctx, client_ip, gjallar_meta, request_id,
         ) -> None:
             """Size + rate guards only — microsecond-cheap, lock-based, and
             safe to call on the event loop.
@@ -134,23 +134,23 @@ def compose(agent, cfg: HarnessConfig):
             these rejects would queue (buffered body and all) behind saturated
             long-running handler slots — the flood the rate limiter exists to
             shed would instead accumulate unboundedly in the limiter's FIFO."""
-            ctx = GuardContext(
+            guard_ctx = GuardContext(
                 message=message,
-                session=session,
+                agent_context=ctx,
                 client_ip=client_ip,
                 gjallar_meta=gjallar_meta,
                 request_id=request_id,
             )
-            size.check(ctx)
-            rate.check(ctx)
+            size.check(guard_ctx)
+            rate.check(guard_ctx)
 
         def run(
-            self, *, message, session, client_ip, gjallar_meta, request_id,
+            self, *, message, ctx, client_ip, gjallar_meta, request_id,
             is_eval, skip_cheap_guards=False,
         ):
-            ctx = GuardContext(
+            guard_ctx = GuardContext(
                 message=message,
-                session=session,
+                agent_context=ctx,
                 client_ip=client_ip,
                 gjallar_meta=gjallar_meta,
                 request_id=request_id,
@@ -165,10 +165,10 @@ def compose(agent, cfg: HarnessConfig):
             # already ran ``check_cheap`` inline (the server) — the rate guard
             # counts each check, so running it twice would double-bill the IP.
             if not skip_cheap_guards:
-                size.check(ctx)
-                rate.check(ctx)
-            sig.check(ctx)
-            ctx.message = inp.apply(ctx)
+                size.check(guard_ctx)
+                rate.check(guard_ctx)
+            sig.check(guard_ctx)
+            guard_ctx.message = inp.apply(guard_ctx)
             # Automatic cross-session memory (L3): when the network granted
             # recall (the customer consented), retrieve the relevant past memory
             # and prepend it so the agent "just knows" — no history.recall() call
@@ -177,13 +177,13 @@ def compose(agent, cfg: HarnessConfig):
             if cfg.auto_recall and not is_eval:
                 from gjallar import history
 
-                block = history.recall_context(ctx.message)
+                block = history.recall_context(guard_ctx.message)
                 if block:
-                    ctx.message = f"{block}\n\n{ctx.message}"
+                    guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
             if is_eval and agent._eval_handler is not None:
-                reply = agent.handle_eval_invoke(ctx.message, session)
+                reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
             else:
-                reply = agent.handle_invoke(ctx.message, session)
+                reply = agent.handle_invoke(guard_ctx.message, ctx)
             return out.apply(reply)
 
     return _Pipeline()

@@ -68,7 +68,7 @@ describe("SDK log sites honor the level", () => {
     const cfg = new HarnessConfig();
     const ctx = {
       message: "hi",
-      session: { id: "s", taskId: "t" },
+      ctx: { contextId: "s", taskId: "t" },
       clientIp: "1.2.3.4",
       gjallarMeta: {},
       requestId: "r1",

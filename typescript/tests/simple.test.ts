@@ -14,8 +14,8 @@ import { buildAgent, defineAgent, resolvePort, serve } from "../src/simple.js";
 
 const syncHandler = (message: string): string => `sync: ${message}`;
 const asyncHandler = async (message: string): Promise<string> => `async: ${message}`;
-const asyncWithSession = async (message: string, session: { id: string }): Promise<string> =>
-  `async+session[${session.id}]: ${message}`;
+const asyncWithSession = async (message: string, ctx: { id: string }): Promise<string> =>
+  `async+ctx[${ctx.contextId}]: ${message}`;
 
 async function withServer(
   agent: GjallarAgent,
@@ -147,12 +147,12 @@ describe("handler adapter — sync vs async, 1-arg vs 2-arg", () => {
     });
   });
 
-  it("passes the session to a 2-arg handler", async () => {
+  it("passes the ctx to a 2-arg handler", async () => {
     const agent = buildAgent({ name: "Test", handler: asyncWithSession });
     await withServer(agent, async (base) => {
       const body = await postA2a(base, "hi");
       const text = body["result"]["artifacts"][0]["parts"][0]["text"] as string;
-      expect(text.startsWith("async+session[")).toBe(true);
+      expect(text.startsWith("async+ctx[")).toBe(true);
       expect(text.endsWith("]: hi")).toBe(true);
     });
   });

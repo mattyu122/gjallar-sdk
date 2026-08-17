@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
-from gjallar.models import Session
+from gjallar.models import AgentContext
 
 # Handler dispatch gets its own CapacityLimiter, NOT anyio's process-global
 # default (40 tokens, shared with everything else Starlette offloads):
@@ -62,7 +62,7 @@ async def _dispatch_through_pipeline(
     pipeline: Any,
     *,
     message: str,
-    session: Session,
+    ctx: AgentContext,
     client_ip: str,
     gjallar_meta: dict,
     request_id: str,
@@ -88,7 +88,7 @@ async def _dispatch_through_pipeline(
     """
     pipeline.check_cheap(
         message=message,
-        session=session,
+        ctx=ctx,
         client_ip=client_ip,
         gjallar_meta=gjallar_meta,
         request_id=request_id,
@@ -97,7 +97,7 @@ async def _dispatch_through_pipeline(
         functools.partial(
             pipeline.run,
             message=message,
-            session=session,
+            ctx=ctx,
             client_ip=client_ip,
             gjallar_meta=gjallar_meta,
             request_id=request_id,
@@ -260,8 +260,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         tests, and simple integrations that don't speak A2A.
         """
         message = str(body.get("message") or "")
-        session = Session(
-            id=str(body.get("session_id") or body.get("sessionId") or uuid4()),
+        ctx = AgentContext(context_id=str(body.get("context_id") or body.get("sessionId") or uuid4()),
             task_id=str(body.get("task_id") or body.get("taskId") or uuid4()),
         )
         request_id = str(uuid4())
@@ -271,7 +270,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             response_text = await _dispatch_through_pipeline(
                 agent._pipeline(),
                 message=message,
-                session=session,
+                ctx=ctx,
                 client_ip=client_ip,
                 gjallar_meta={},
                 request_id=request_id,
@@ -302,7 +301,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
 
         return JSONResponse({
             "response": response_text,
-            "taskId": session.task_id,
+            "taskId": ctx.task_id,
         })
 
     async def _handle_message_send(request: Request, rpc_id: Any, params: dict) -> JSONResponse:
@@ -328,8 +327,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # Gjallar's invoker.py sets it there; older / direct callers may
         # use ``params.sessionId``; if neither is present we mint a UUID.
         # taskId is per-invocation and lives in the same place.
-        session = Session(
-            id=str(
+        ctx = AgentContext(context_id=str(
                 message_data.get("contextId")
                 or params.get("sessionId")
                 or uuid4()
@@ -372,7 +370,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             logger.info(
                 "<== GJALLAR NETWORK invoked this agent | intent=%s | context=%s task=%s "
                 "| invocationProof=%s | msglen=%d",
-                _intent, session.id[:8], session.task_id[:8],
+                _intent, ctx.context_id[:8], ctx.task_id[:8],
                 "present(signed)" if gjallar_meta.get("invocationProof") else "absent",
                 len(text),
             )
@@ -380,7 +378,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             logger.info(
                 "<== A2A invoke (no gjallar metadata; direct/non-network caller) "
                 "| task=%s | msglen=%d",
-                session.task_id[:8], len(text),
+                ctx.task_id[:8], len(text),
             )
         logger.debug("    inbound msg preview: %r", text[:140])
         _t0 = time.perf_counter()
@@ -400,7 +398,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             response_text = await _dispatch_through_pipeline(
                 agent._pipeline(),
                 message=text,
-                session=session,
+                ctx=ctx,
                 client_ip=client_ip,
                 gjallar_meta=gjallar_meta,
                 request_id=request_id,
@@ -455,7 +453,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         logger.info(
             "==> replied to %s | task=%s intent=%s elapsed=%dms len=%d",
             "GJALLAR NETWORK" if gjallar_meta else "caller",
-            session.task_id[:8], _intent,
+            ctx.task_id[:8], _intent,
             int((time.perf_counter() - _t0) * 1000),
             len(response_text),
         )
@@ -464,7 +462,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             "jsonrpc": "2.0",
             "id": rpc_id,
             "result": {
-                "taskId": session.task_id,
+                "taskId": ctx.task_id,
                 "status": {"state": "completed"},
                 "artifacts": [
                     {

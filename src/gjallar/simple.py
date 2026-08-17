@@ -21,10 +21,10 @@ The ``handler`` argument is any sync or async callable.  Supported shapes:
 
     def handler(message: str) -> str: ...
     async def handler(message: str) -> str: ...
-    def handler(message: str, session) -> str: ...
-    async def handler(message: str, session) -> str: ...
+    def handler(message: str, ctx) -> str: ...
+    async def handler(message: str, ctx) -> str: ...
 
-``serve()`` introspects the callable and passes ``session`` only when the
+``serve()`` introspects the callable and passes ``ctx`` only when the
 handler declares it, so both shapes "just work" without extra configuration.
 """
 
@@ -38,7 +38,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from gjallar.agent import GjallarAgent
-from gjallar.models import Session
+from gjallar.models import AgentContext
 
 # A user handler returns either a plain string (sync) or an awaitable of string.
 Handler = Callable[..., str | Awaitable[str]]
@@ -121,8 +121,8 @@ def _run_coroutine_blocking(coro: Awaitable[Any]) -> Any:
     return fut.result()
 
 
-def _wrap_handler(handler: Handler) -> Callable[[str, Session], str]:
-    """Adapt a user handler to the (message, session) -> str shape GjallarAgent wants.
+def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str]:
+    """Adapt a user handler to the (message, ctx) -> str shape GjallarAgent wants.
 
     The user writes the simplest thing that works (``def f(message): ...``)
     and the wrapper fills in the missing bits:
@@ -142,8 +142,8 @@ def _wrap_handler(handler: Handler) -> Callable[[str, Session], str]:
         # the conservative 1-arg shape and let runtime errors surface.
         wants_session = False
 
-    def _adapter(message: str, session: Session) -> str:
-        args: tuple = (message, session) if wants_session else (message,)
+    def _adapter(message: str, ctx: AgentContext) -> str:
+        args: tuple = (message, ctx) if wants_session else (message,)
         if is_async:
             result = _run_coroutine_blocking(cast(Awaitable[str], handler(*args)))
         else:
@@ -195,7 +195,7 @@ def build_agent(
       your main handler — skipping any tool calls, runner setup, or
       expensive context your main handler builds. Same signature as
       ``handler``: ``(message: str) -> str`` (sync or async; second
-      ``session`` arg optional).
+      ``ctx`` arg optional).
 
       **SECURITY — the eval prompt contains untrusted user content.**
       The ``message`` passed to your ``eval_llm`` is built by Gjallar

@@ -25,8 +25,8 @@ async def _async_handler(message: str) -> str:
     return f"async: {message}"
 
 
-async def _async_with_session(message: str, session) -> str:
-    return f"async+session[{session.id}]: {message}"
+async def _async_with_session(message: str, ctx) -> str:
+    return f"async+ctx[{ctx.context_id}]: {message}"
 
 
 def test_build_agent_returns_ahpagent_instance():
@@ -132,7 +132,7 @@ def test_handler_with_session_receives_session():
     client = TestClient(agent.create_app())
     body = _post_a2a(client, "hi")
     text = body["result"]["artifacts"][0]["parts"][0]["text"]
-    assert text.startswith("async+session[")
+    assert text.startswith("async+ctx[")
     assert text.endswith("]: hi")
 
 
@@ -315,9 +315,9 @@ def test_capability_importable_from_top_level():
 def test_invoke_request_importable_from_top_level():
     from gjallar import InvokeRequest
 
-    req = InvokeRequest(message="hi", session_id="s-1")
+    req = InvokeRequest(message="hi", context_id="s-1")
     assert req.message == "hi"
-    assert req.session_id == "s-1"
+    assert req.context_id == "s-1"
 
 
 def test_invoke_response_importable_from_top_level():
@@ -325,7 +325,7 @@ def test_invoke_response_importable_from_top_level():
 
     resp = InvokeResponse(response="ok")
     assert resp.response == "ok"
-    assert resp.session_id == ""
+    assert resp.context_id == ""
 
 
 def test_ahpagent_imports_from_top_level():
@@ -352,9 +352,9 @@ def test_ahpagent_imports_from_top_level():
 
 def test_on_invoke_accepts_legacy_invoke_request_shape():
     """Agents written with the legacy API use InvokeRequest → InvokeResponse.
-    The adapter must translate to the runtime's (message, session) → str shape."""
+    The adapter must translate to the runtime's (message, ctx) → str shape."""
     from gjallar import GjallarAgent, InvokeRequest, InvokeResponse
-    from gjallar.models import Session
+    from gjallar.models import AgentContext
 
     agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
     captured = {}
@@ -362,17 +362,17 @@ def test_on_invoke_accepts_legacy_invoke_request_shape():
     @agent.on_invoke
     def handle(req: InvokeRequest) -> InvokeResponse:
         captured["message"] = req.message
-        captured["session_id"] = req.session_id
-        return InvokeResponse(response=f"echo: {req.message}", session_id=req.session_id)
+        captured["context_id"] = req.context_id
+        return InvokeResponse(response=f"echo: {req.message}", context_id=req.context_id)
 
-    result = agent.handle_invoke("hello world", Session(id="sess-99", task_id="t-1"))
+    result = agent.handle_invoke("hello world", AgentContext(context_id="sess-99", task_id="t-1"))
     assert result == "echo: hello world"
-    assert captured == {"message": "hello world", "session_id": "sess-99"}
+    assert captured == {"message": "hello world", "context_id": "sess-99"}
 
 
 def test_on_invoke_tolerates_plain_string_return():
     from gjallar import GjallarAgent
-    from gjallar.models import Session
+    from gjallar.models import AgentContext
 
     agent = GjallarAgent(name="T", capabilities=[{"id": "x"}])
 
@@ -380,7 +380,7 @@ def test_on_invoke_tolerates_plain_string_return():
     def handle(req):
         return "just a string"
 
-    assert agent.handle_invoke("hi", Session(id="s")) == "just a string"
+    assert agent.handle_invoke("hi", AgentContext(context_id="s")) == "just a string"
 
 
 def test_signing_submodule_exposes_expected_surface():

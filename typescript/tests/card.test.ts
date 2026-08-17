@@ -217,7 +217,7 @@ describe("card vs capability registry (Seam B)", () => {
 describe("handler dispatch", () => {
   it("handleInvoke without a handler returns the fallback message", () => {
     const agent = new GjallarAgent({ name: "Test" });
-    expect(agent.handleInvoke("hi", { id: "", taskId: "" })).toBe(
+    expect(agent.handleInvoke("hi", { contextId: "", taskId: "" })).toBe(
       "Agent Test received: hi (no handler registered)",
     );
   });
@@ -226,14 +226,14 @@ describe("handler dispatch", () => {
     const agent = new GjallarAgent({ name: "Test" });
     const fn = (message: string) => `sync: ${message}`;
     expect(agent.invoke(fn)).toBe(fn);
-    expect(await agent.handleInvoke("hi", { id: "s-1", taskId: "t-1" })).toBe("sync: hi");
+    expect(await agent.handleInvoke("hi", { contextId: "s-1", taskId: "t-1" })).toBe("sync: hi");
   });
 
-  it("async handlers are dispatched with the session", async () => {
+  it("async handlers are dispatched with the ctx", async () => {
     const agent = new GjallarAgent({ name: "Test" });
-    agent.invoke(async (message, session) => `async+session[${session.id}]: ${message}`);
-    expect(await agent.handleInvoke("hi", { id: "abc", taskId: "t" })).toBe(
-      "async+session[abc]: hi",
+    agent.invoke(async (message, ctx) => `async+ctx[${ctx.contextId}]: ${message}`);
+    expect(await agent.handleInvoke("hi", { contextId: "abc", taskId: "t" })).toBe(
+      "async+ctx[abc]: hi",
     );
   });
 
@@ -241,17 +241,17 @@ describe("handler dispatch", () => {
     const agent = new GjallarAgent({ name: "Test" });
     agent.invoke(() => "main");
     agent.registerEvalHandler(() => "cheap eval");
-    expect(await agent.handleEvalInvoke("rate this", { id: "s", taskId: "t" })).toBe(
+    expect(await agent.handleEvalInvoke("rate this", { contextId: "s", taskId: "t" })).toBe(
       "cheap eval",
     );
     // The main handler is untouched.
-    expect(await agent.handleInvoke("task", { id: "s", taskId: "t" })).toBe("main");
+    expect(await agent.handleInvoke("task", { contextId: "s", taskId: "t" })).toBe("main");
   });
 
   it("handleEvalInvoke falls back to the main handler when none registered", async () => {
     const agent = new GjallarAgent({ name: "Test" });
     agent.invoke((message) => `main: ${message}`);
-    expect(await agent.handleEvalInvoke("rate this", { id: "s", taskId: "t" })).toBe(
+    expect(await agent.handleEvalInvoke("rate this", { contextId: "s", taskId: "t" })).toBe(
       "main: rate this",
     );
   });
@@ -260,7 +260,7 @@ describe("handler dispatch", () => {
 // --- onInvoke legacy adapter (test_simple.py) --------------------------------
 
 describe("onInvoke legacy adapter", () => {
-  it("translates InvokeRequest/InvokeResponse to (message, session) -> string", async () => {
+  it("translates InvokeRequest/InvokeResponse to (message, ctx) -> string", async () => {
     const agent = new GjallarAgent({ name: "T", capabilities: [{ id: "x" }] });
     const captured: Record<string, unknown> = {};
 
@@ -270,7 +270,7 @@ describe("onInvoke legacy adapter", () => {
       return { response: `echo: ${req.message}`, sessionId: req.sessionId };
     });
 
-    const result = await agent.handleInvoke("hello world", { id: "sess-99", taskId: "t-1" });
+    const result = await agent.handleInvoke("hello world", { contextId: "sess-99", taskId: "t-1" });
     expect(result).toBe("echo: hello world");
     expect(captured).toEqual({ message: "hello world", sessionId: "sess-99" });
   });
@@ -278,12 +278,12 @@ describe("onInvoke legacy adapter", () => {
   it("tolerates a plain string return", async () => {
     const agent = new GjallarAgent({ name: "T", capabilities: [{ id: "x" }] });
     agent.onInvoke(() => "just a string");
-    expect(await agent.handleInvoke("hi", { id: "s", taskId: "" })).toBe("just a string");
+    expect(await agent.handleInvoke("hi", { contextId: "s", taskId: "" })).toBe("just a string");
   });
 
   it("coerces other return types to string", async () => {
     const agent = new GjallarAgent({ name: "T" });
     agent.onInvoke(() => 42);
-    expect(await agent.handleInvoke("hi", { id: "s", taskId: "" })).toBe("42");
+    expect(await agent.handleInvoke("hi", { contextId: "s", taskId: "" })).toBe("42");
   });
 });

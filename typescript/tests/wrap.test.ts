@@ -309,7 +309,7 @@ describe("renderAdapter", () => {
   it("emits the confirmed call for each framework", () => {
     expect(renderAdapter("mastra", ctx)).toContain("await myAgent.generate(message)");
     expect(renderAdapter("langgraph", ctx)).toContain("await myAgent.invoke(");
-    expect(renderAdapter("langgraph", ctx)).toContain("thread_id: session.id");
+    expect(renderAdapter("langgraph", ctx)).toContain("thread_id: ctx.contextId");
     expect(renderAdapter("langchain", ctx)).toContain("await myAgent.invoke(message)");
     expect(renderAdapter("vercel-ai", ctx)).toContain("await generateText({");
     expect(renderAdapter("openai-agents", ctx)).toContain("await run(myAgent, message)");
@@ -334,11 +334,11 @@ describe("renderAdapter", () => {
   it("annotates types only in the TypeScript variant", () => {
     const js = renderAdapter("langgraph", ctx);
     const ts = renderAdapter("langgraph", { ...ctx, lang: "ts" });
-    expect(js).toContain("async function handler(message, session) {");
+    expect(js).toContain("async function handler(message, ctx) {");
     expect(ts).toContain(
-      "async function handler(message: string, session: Session): Promise<string> {",
+      "async function handler(message: string, ctx: AgentContext): Promise<string> {",
     );
-    expect(ts).toContain('import type { Session } from "gjallar-sdk";');
+    expect(ts).toContain('import type { AgentContext } from "gjallar-sdk";');
     expect(js).not.toContain("import type");
   });
 

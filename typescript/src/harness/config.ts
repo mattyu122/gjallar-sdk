@@ -145,23 +145,23 @@ export class HarnessConfig {
 }
 
 /**
- * Structural stand-in for `models.Session` — the harness only reads `taskId`,
+ * Structural stand-in for `models.AgentContext` — the harness only reads `taskId`,
  * and a structural type avoids a compile-time dependency on models.ts (owned
  * by another module). Python types this field `Any`.
  */
-export interface SessionLike {
-  readonly id: string;
+export interface AgentContextLike {
+  readonly contextId: string;
   readonly taskId: string;
 }
 
 /**
  * Per-invocation context handed to each guard. `message` is reassigned by the
- * pipeline after `InputGuard` (and auto-recall); `session` may be `null` for
+ * pipeline after `InputGuard` (and auto-recall); `ctx` may be `null` for
  * guard unit tests.
  */
 export interface GuardContext {
   message: string;
-  readonly session: SessionLike | null;
+  readonly agentContext: AgentContextLike | null;
   readonly clientIp: string;
   readonly gjallarMeta: Record<string, unknown>;
   readonly requestId: string;

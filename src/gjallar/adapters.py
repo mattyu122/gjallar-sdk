@@ -81,16 +81,16 @@ _runner = Runner(
 )
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Drive the ADK Runner; return the agent's final text response."""
-    # Ensure an ADK session exists for this conversation. Gjallar supplies
-    # a session.id we can reuse so multi-turn state works.
-    adk_session_id = session.id
+    # Ensure an ADK ctx exists for this conversation. Gjallar supplies
+    # a context_id we can reuse so multi-turn state works.
+    adk_session_id = ctx.context_id
     try:
         await _session_service.create_session(
             app_name="{name_slug}",
             user_id="gjallar",
-            session_id=adk_session_id,
+            context_id=adk_session_id,
         )
     except Exception:
         # already exists, that's fine
@@ -100,7 +100,7 @@ async def handler(message: str, session) -> str:
     final_text = ""
     async for event in _runner.run_async(
         user_id="gjallar",
-        session_id=adk_session_id,
+        context_id=adk_session_id,
         new_message=content,
     ):
         if event.is_final_response() and event.content and event.content.parts:
@@ -190,9 +190,9 @@ from gjallar import define_agent
 {agent_import_block}
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Invoke the graph with the user's message; return last AI response."""
-    config = {{"configurable": {{"thread_id": session.id}}}}
+    config = {{"configurable": {{"thread_id": ctx.context_id}}}}
     result = await my_agent.ainvoke(
         {{"messages": [{{"role": "user", "content": message}}]}},
         config=config,
@@ -289,15 +289,20 @@ from openai import AsyncOpenAI
 _client = AsyncOpenAI()
 
 
-async def handler(message: str, session) -> str:
+# One OpenAI thread per Gjallar conversation. AgentContext carries no scratch
+# dict — Gjallar bundles prior turns into `message` instead — so the mapping
+# lives here. A plain dict is fine for a single process; reach for Redis or a
+# table if you run more than one replica.
+_threads: dict[str, str] = {{}}
+
+
+async def handler(message: str, ctx) -> str:
     """Run the assistant on a thread; return the last assistant message."""
-    # Reuse threads across turns in the same Gjallar session for memory.
-    thread_id = session.memory.get("openai_thread_id") if hasattr(session, "memory") else None
+    thread_id = _threads.get(ctx.context_id)
     if not thread_id:
         thread = await _client.beta.threads.create()
         thread_id = thread.id
-        if hasattr(session, "memory"):
-            session.memory["openai_thread_id"] = thread_id
+        _threads[ctx.context_id] = thread_id
 
     await _client.beta.threads.messages.create(
         thread_id=thread_id, role="user", content=message,
@@ -357,7 +362,7 @@ AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
 _client = boto3.client("bedrock-agent-runtime", region_name=AWS_REGION)
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Invoke the Bedrock agent; stitch the streaming completion chunks."""
     # boto3 is synchronous. Run it in a thread so we don't block the
     # asyncio worker loop.
@@ -367,7 +372,7 @@ async def handler(message: str, session) -> str:
         resp = _client.invoke_agent(
             agentId=AGENT_ID,
             agentAliasId=AGENT_ALIAS_ID,
-            sessionId=session.id,
+            sessionId=ctx.context_id,
             inputText=message,
         )
         pieces: list[str] = []
@@ -427,12 +432,14 @@ from gjallar import define_agent
 {agent_import_block}
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     # TODO: replace with your agent invocation.
-    # `message` is the user's text. `session` gives you:
-    #   - session.id       (conversation id, stable across turns)
-    #   - session.task_id  (per-request id)
-    #   - session.memory   (dict-like scratch for multi-turn state)
+    # `message` is the user's text. `ctx` gives you:
+    #   - ctx.context_id  (conversation id, stable across every turn)
+    #   - ctx.task_id     (this one invocation)
+    # That is all it carries. There is no scratch dict: Gjallar bundles the
+    # earlier turns into `message` for you, and anything else you want to keep
+    # per conversation you store yourself, keyed by ctx.context_id.
     return f"You said: {{message}}"
 
 
@@ -473,7 +480,7 @@ from agents import Runner
 {agent_import_block}
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Run the agent on the user's message; return the final output text."""
     result = await Runner.run(my_agent, message)
     return result.final_output or "(no response)"
@@ -517,7 +524,7 @@ from claude_agent_sdk import AssistantMessage, TextBlock, query
 {agent_import_block}
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Stream the one-shot query and collect the assistant's text reply."""
     parts: list[str] = []
     async for msg in query(prompt=message):

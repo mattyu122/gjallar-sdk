@@ -5,14 +5,14 @@
  * operators don't construct A2A envelopes by hand. The SDK does that for them.
  * What stays here is the small set of types operators actually touch:
  *
- *   - `Session` — passed to a session-aware invoke handler.
+ *   - `AgentContext` — passed to a context-aware invoke handler.
  *   - `Capability` / `InvokeRequest` / `InvokeResponse` — the class-based
  *     `GjallarAgent` + `agent.onInvoke` shape. The `serve()` entry point
  *     accepts plain strings instead, so most new code never touches these.
  */
 
 /**
- * Invocation session context passed to the invoke handler.
+ * Invocation context passed to the invoke handler.
  *
  * Only `id` and `taskId` are populated by the SDK dispatcher. Conversation
  * history is bundled INTO the message text by Gjallar (see the
@@ -23,8 +23,8 @@
  * Safe to use as a key for any per-conversation caching you do inside your
  * handler.
  */
-export interface Session {
-  id: string;
+export interface AgentContext {
+  contextId: string;
   taskId: string;
 }
 

@@ -4,7 +4,7 @@
  * handler → Output.
  */
 
-import type { GuardContext, HarnessConfig, SessionLike } from "./config.js";
+import type { GuardContext, HarnessConfig, AgentContextLike } from "./config.js";
 import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "./guards.js";
 import { SignatureGate } from "./signature.js";
 import type { SignatureGateDeps } from "./signature.js";
@@ -18,13 +18,13 @@ import type { SignatureGateDeps } from "./signature.js";
  */
 export interface PipelineAgent {
   readonly evalHandler?: unknown;
-  handleInvoke(message: string, session: SessionLike | null): string | Promise<string>;
-  handleEvalInvoke(message: string, session: SessionLike | null): string | Promise<string>;
+  handleInvoke(message: string, ctx: AgentContextLike | null): string | Promise<string>;
+  handleEvalInvoke(message: string, ctx: AgentContextLike | null): string | Promise<string>;
 }
 
 export interface PipelineCallArgs {
   readonly message: string;
-  readonly session: SessionLike | null;
+  readonly ctx: AgentContextLike | null;
   readonly clientIp: string;
   readonly gjallarMeta: Record<string, unknown>;
   readonly requestId: string;
@@ -76,7 +76,7 @@ export function composePipeline(
 
   const makeCtx = (args: PipelineCallArgs): GuardContext => ({
     message: args.message,
-    session: args.session,
+    agentContext: args.ctx,
     clientIp: args.clientIp,
     gjallarMeta: args.gjallarMeta,
     requestId: args.requestId,
@@ -120,8 +120,8 @@ export function composePipeline(
       }
       const reply =
         args.isEval && agent.evalHandler != null
-          ? await agent.handleEvalInvoke(ctx.message, args.session)
-          : await agent.handleInvoke(ctx.message, args.session);
+          ? await agent.handleEvalInvoke(ctx.message, args.ctx)
+          : await agent.handleInvoke(ctx.message, args.ctx);
       return out.apply(reply);
     },
   };

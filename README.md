@@ -66,14 +66,23 @@ serve(
 )
 ```
 
-Need conversation state? Add a second argument and you'll get a `Session`:
+Need to know which conversation you're in? Add a second argument and you'll get
+an `AgentContext`:
 
 ```python
-async def handler(message: str, session) -> str:
-    session.memory.setdefault("turns", 0)
-    session.memory["turns"] += 1
-    return f"Turn {session.memory['turns']}: {message}"
+_turns: dict[str, int] = {}
+
+
+async def handler(message: str, ctx) -> str:
+    _turns[ctx.context_id] = _turns.get(ctx.context_id, 0) + 1
+    return f"Turn {_turns[ctx.context_id]}: {message}"
 ```
+
+`AgentContext` carries exactly two things: `context_id`, stable across every
+turn of a conversation, and `task_id`, unique to this one invocation. It has no
+scratch dict — Gjallar bundles the earlier turns into `message` for you, so most
+handlers need no state at all. When you do, store it yourself keyed by
+`context_id`, as above.
 
 ## Use any OpenAI-compatible provider
 
@@ -228,7 +237,7 @@ agent = GjallarAgent(
 )
 
 @agent.invoke
-def handle(message: str, session) -> str:
+def handle(message: str, ctx) -> str:
     return "..."
 
 app = agent.create_app()   # FastAPI app you can mount into a parent app

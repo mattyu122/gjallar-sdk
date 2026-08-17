@@ -11,7 +11,7 @@ import { Callback, runWithCallback } from "./history.js";
 import { pyJsonDumps } from "./pyjson.js";
 import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
-import type { Session } from "./models.js";
+import type { AgentContext } from "./models.js";
 import type { GjallarAgent } from "./agent.js";
 import type { HarnessPipeline } from "./harness/pipeline.js";
 
@@ -117,7 +117,7 @@ export function resetHandlerLimiterForTests(): void {
 
 interface DispatchArgs {
   message: string;
-  session: Session;
+  ctx: AgentContext;
   clientIp: string;
   gjallarMeta: Record<string, unknown>;
   requestId: string;
@@ -143,7 +143,7 @@ async function dispatchThroughPipeline(
 ): Promise<string> {
   pipeline.checkCheap({
     message: args.message,
-    session: args.session,
+    ctx: args.ctx,
     clientIp: args.clientIp,
     gjallarMeta: args.gjallarMeta,
     requestId: args.requestId,
@@ -153,7 +153,7 @@ async function dispatchThroughPipeline(
   try {
     return await pipeline.run({
       message: args.message,
-      session: args.session,
+      ctx: args.ctx,
       clientIp: args.clientIp,
       gjallarMeta: args.gjallarMeta,
       requestId: args.requestId,
@@ -452,8 +452,8 @@ async function handleDirectMessage(
 ): Promise<void> {
   const rawMessage = body["message"];
   const message = rawMessage ? String(rawMessage) : "";
-  const session: Session = {
-    id: String(body["session_id"] || body["sessionId"] || randomUUID()),
+  const ctx: AgentContext = {
+    contextId: String(body["session_id"] || body["sessionId"] || randomUUID()),
     taskId: String(body["task_id"] || body["taskId"] || randomUUID()),
   };
   const requestId = randomUUID();
@@ -463,7 +463,7 @@ async function handleDirectMessage(
   try {
     responseText = await dispatchThroughPipeline(await agent.pipeline(), {
       message,
-      session,
+      ctx,
       clientIp,
       gjallarMeta: {},
       requestId,
@@ -492,7 +492,7 @@ async function handleDirectMessage(
 
   sendJson(res, 200, {
     response: responseText,
-    taskId: session.taskId,
+    taskId: ctx.taskId,
   });
 }
 
@@ -500,7 +500,7 @@ async function handleDirectMessage(
 /** The identity + routing facts carried by one `message/send` envelope. */
 interface MessageSendEnvelope {
   text: string;
-  session: Session;
+  ctx: AgentContext;
   gjallarMeta: Record<string, unknown>;
   isEval: boolean;
 }
@@ -545,8 +545,8 @@ export function parseMessageSendEnvelope(
   // invoker sets it there; older / direct callers may use `params.sessionId`;
   // if neither is present we mint a UUID. taskId is per-invocation and lives
   // in the same place.
-  const session: Session = {
-    id: String(messageData["contextId"] || params["sessionId"] || randomUUID()),
+  const ctx: AgentContext = {
+    contextId: String(messageData["contextId"] || params["sessionId"] || randomUUID()),
     taskId: String(messageData["taskId"] || params["taskId"] || randomUUID()),
   };
 
@@ -565,7 +565,7 @@ export function parseMessageSendEnvelope(
 
   return {
     text,
-    session,
+    ctx,
     gjallarMeta,
     isEval: gjallarMeta["intent"] === "self_evaluate",
   };
@@ -585,18 +585,18 @@ export function parseMessageSendEnvelope(
  * opt-in troubleshooting.
  */
 function logProofOfLife(env: MessageSendEnvelope): void {
-  const { text, session, gjallarMeta, isEval } = env;
+  const { text, ctx, gjallarMeta, isEval } = env;
   if (Object.keys(gjallarMeta).length > 0) {
     logger.info(
       `<== GJALLAR NETWORK invoked this agent | intent=${isEval ? "self_evaluate" : "task"} | ` +
-        `context=${session.id.slice(0, 8)} task=${session.taskId.slice(0, 8)} | ` +
+        `context=${ctx.contextId.slice(0, 8)} task=${ctx.taskId.slice(0, 8)} | ` +
         `invocationProof=${gjallarMeta["invocationProof"] ? "present(signed)" : "absent"} | ` +
         `msglen=${text.length}`,
     );
   } else {
     logger.info(
       `<== A2A invoke (no gjallar metadata; direct/non-network caller) | ` +
-        `task=${session.taskId.slice(0, 8)} | msglen=${text.length}`,
+        `task=${ctx.taskId.slice(0, 8)} | msglen=${text.length}`,
     );
   }
   logger.debug(`    inbound msg preview: ${JSON.stringify(text.slice(0, 140))}`);
@@ -661,7 +661,7 @@ async function handleMessageSend(
   params: Record<string, unknown>,
 ): Promise<void> {
   const envelope = parseMessageSendEnvelope(params);
-  const { text, session, gjallarMeta, isEval } = envelope;
+  const { text, ctx, gjallarMeta, isEval } = envelope;
   const intentLabel = isEval ? "self_evaluate" : "task";
   const hasGjallarMeta = Object.keys(gjallarMeta).length > 0;
   logProofOfLife(envelope);
@@ -682,7 +682,7 @@ async function handleMessageSend(
     responseText = await runWithCallback(callback, () =>
       dispatchThroughPipeline(pipeline, {
         message: text,
-        session,
+        ctx,
         clientIp,
         gjallarMeta,
         requestId,
@@ -700,7 +700,7 @@ async function handleMessageSend(
 
   logger.info(
     `==> replied to ${hasGjallarMeta ? "GJALLAR NETWORK" : "caller"} | ` +
-      `task=${session.taskId.slice(0, 8)} intent=${intentLabel} ` +
+      `task=${ctx.taskId.slice(0, 8)} intent=${intentLabel} ` +
       `elapsed=${Math.trunc(performance.now() - t0)}ms len=${responseText.length}`,
   );
   logger.debug(`    reply preview: ${JSON.stringify(responseText.slice(0, 140))}`);
@@ -708,7 +708,7 @@ async function handleMessageSend(
     jsonrpc: "2.0",
     id: rpcId,
     result: {
-      taskId: session.taskId,
+      taskId: ctx.taskId,
       status: { state: "completed" },
       artifacts: [
         {

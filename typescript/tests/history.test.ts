@@ -384,7 +384,7 @@ async function runPipeline(agent: GjallarAgent, message: string, isEval = false)
   const pipeline = await agent.pipeline();
   return pipeline.run({
     message,
-    session: { id: "c", taskId: "t" },
+    ctx: { contextId: "c", taskId: "t" },
     clientIp: "127.0.0.1",
     gjallarMeta: {},
     requestId: "r",

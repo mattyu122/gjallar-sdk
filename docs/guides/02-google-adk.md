@@ -136,13 +136,13 @@ _runner = Runner(
 )
 
 
-async def handler(message: str, session) -> str:
+async def handler(message: str, ctx) -> str:
     """Drive the ADK Runner; return the agent's final text response.
 
-    ``session.id`` is Gjallar's stable conversation identifier — wire it
+    ``ctx.context_id`` is Gjallar's stable conversation identifier — wire it
     into ADK as the session_id so the Runner resumes state across turns.
     """
-    adk_session_id = session.id
+    adk_session_id = ctx.context_id
     try:
         await _session_service.create_session(
             app_name="shibuya-ramen",
@@ -171,7 +171,7 @@ serve(
 )
 ```
 
-The handler takes `(message, session)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `session.id` for you. If you need the raw user preferences, locale, or other Gjallar metadata, declare them on `session` (see the [SDK Reference](../../README.md) for the full `Session` type).
+The handler takes `(message, ctx)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `ctx.context_id` for you. `AgentContext` carries those two fields and nothing else — you cannot add to it. Anything else you want per conversation, keep in your own store keyed by `ctx.context_id`.
 
 ---
 
@@ -278,7 +278,7 @@ endpoint.
 
 ## Multi-turn conversations
 
-The adapter forwards Gjallar's `session.id` to the ADK session service,
+The adapter forwards Gjallar's `ctx.context_id` to the ADK session service,
 so multi-turn state works out of the box. If you need persistence across
 replicas (multiple Fly machines, say), swap `InMemorySessionService` for
 `VertexAiSessionService` or `DatabaseSessionService` from

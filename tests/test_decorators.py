@@ -25,7 +25,7 @@ def test_at_agent_invoke_does_not_warn():
         warnings.simplefilter("error", DeprecationWarning)
 
         @agent.invoke
-        def my_handler(message, session):
+        def my_handler(message, ctx):
             return "ok"
 
 
@@ -33,7 +33,7 @@ def test_at_agent_on_invoke_legacy_shape_still_works():
     """@agent.on_invoke supports the (InvokeRequest) -> InvokeResponse
     signature for older agents. Still alive in 0.8.0 because it's a
     distinct shape, not a deprecation of a server-side concept."""
-    from gjallar.models import InvokeRequest, InvokeResponse, Session
+    from gjallar.models import InvokeRequest, InvokeResponse, AgentContext
 
     agent = GjallarAgent(name="Test")
 
@@ -41,7 +41,7 @@ def test_at_agent_on_invoke_legacy_shape_still_works():
     def my_handler(req: InvokeRequest) -> InvokeResponse:
         return InvokeResponse(response=f"got: {req.message}")
 
-    result = agent.handle_invoke("hello", Session(id="s1", task_id="t1"))
+    result = agent.handle_invoke("hello", AgentContext(context_id="s1", task_id="t1"))
     assert result == "got: hello"
 
 

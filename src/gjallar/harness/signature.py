@@ -183,7 +183,7 @@ class SignatureGate:
                 ctx,
             )
 
-        task_id = ctx.session.task_id if ctx.session is not None else ""
+        task_id = ctx.agent_context.task_id if ctx.agent_context is not None else ""
         res = verify_invocation_proof(
             proof,
             message=ctx.message,
