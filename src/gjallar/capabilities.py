@@ -90,41 +90,24 @@ class Assertion:
 
 
 @dataclass(frozen=True)
-class RubricDimension:
-    """One scored dimension of an LLM-judged probe. ``threshold`` is the minimum
-    score (0..1) for this dimension to pass."""
-
-    name: str
-    criterion: str
-    threshold: float = 1.0
-
-
-@dataclass(frozen=True)
-class Rubric:
-    """A defined, reproducible scoring rubric for fuzzy capabilities (lecture-11).
-
-    The judge returns ``{dimension_name: score}``; the harness applies the
-    thresholds (worker/checker separation — the judge does not decide pass/fail).
-    Passes iff EVERY dimension scores at or above its threshold.
-    """
-
-    dimensions: list[RubricDimension]
-    judge: Callable[[str], dict] | None = None  # None → caller supplies agent handler
-
-    def passes(self, scores: dict[str, float]) -> bool:
-        return all(scores.get(d.name, 0.0) >= d.threshold for d in self.dimensions)
-
-
-@dataclass(frozen=True)
 class Probe:
     """A verification probe: send ``example_input`` to the live agent and assert
     on the reply. ``Probe.contains(...)`` etc. are inline shortcuts for the
     matching :class:`Assertion` factory.
+
+    Assertions are deterministic on purpose. ``Rubric``/``RubricDimension`` and a
+    ``judge`` field used to live here, promising LLM-scored fuzzy grading with
+    worker/checker separation; nothing ever read them, so ``gjallar publish``
+    would print "probes: N/N capabilities passing" for a capability whose entire
+    fuzzy grading had silently not happened. Removed in 0.17.0 rather than
+    wired: an operator-authored rubric graded by an operator-supplied judge is a
+    self-graded exam, worth nothing to anyone else, and the trustworthy version
+    of that idea — questions the network writes and scores itself — now lives
+    server-side. Keep local probes deterministic and offline.
     """
 
     example_input: str
     expect: Assertion
-    judge: Rubric | None = None
 
     contains = staticmethod(Assertion.contains)
     regex = staticmethod(Assertion.regex)

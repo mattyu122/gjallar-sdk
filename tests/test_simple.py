@@ -471,7 +471,7 @@ def test_build_agent_rejects_removed_on_evaluate_kwarg():
 def test_public_exports_present():
     import gjallar
 
-    for name in ("Capability", "CapabilitySpec", "Probe", "Assertion", "Rubric", "HarnessConfig"):
+    for name in ("Capability", "CapabilitySpec", "Probe", "Assertion", "HarnessConfig"):
         assert hasattr(gjallar, name), name
 
 

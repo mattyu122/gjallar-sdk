@@ -20,7 +20,7 @@ import socket
 import time
 import webbrowser
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlencode
@@ -56,6 +56,12 @@ class AuthError(Exception):
 # ---------------------------------------------------------------------------
 # Filesystem helpers
 # ---------------------------------------------------------------------------
+
+
+# Non-interactive credential. Set by CI, containers, and anywhere a browser
+# cannot open; takes precedence over the credentials file written by
+# ``gjallar login``.
+TOKEN_ENV = "GJALLAR_API_TOKEN"
 
 
 def _credentials_dir() -> Path:
@@ -119,12 +125,30 @@ def _host_hint() -> str:
 
 
 def load_token() -> AuthToken | None:
-    """Read the persisted token, or None if absent / malformed.
+    """Read the caller's credentials, or None if absent / malformed.
+
+    ``GJALLAR_API_TOKEN`` wins over the credentials file. Every command that
+    needs an account has to work somewhere no browser can open — CI, a
+    container, an SSH session — and the device-code flow cannot run there. The
+    env token is deliberately non-refreshable (empty ``refresh_token``, far
+    expiry): whatever issued it owns its lifetime, and silently rotating a
+    credential the environment injected would be wrong. ``refresh_if_needed``
+    short-circuits on it.
 
     Does NOT verify expiry — that's the caller's responsibility
     (``refresh_if_needed`` handles it transparently). The server is the
     final arbiter of whether a token is still valid.
     """
+    env_token = (os.environ.get(TOKEN_ENV) or "").strip()
+    if env_token:
+        return AuthToken(
+            access_token=env_token,
+            refresh_token="",
+            expires_at=datetime.max.replace(tzinfo=UTC),
+            account_id="env",
+            email=None,
+        )
+
     path = _credentials_path()
     if not path.is_file():
         return None
@@ -331,6 +355,9 @@ def refresh_if_needed(token: AuthToken) -> AuthToken:
     ``AuthError("unauthorized", ...)`` if the server says the refresh token
     is no longer valid (user revoked, server rotation policy, etc.).
     """
+    if not token.refresh_token:
+        # Env-injected credential — whatever issued it owns its lifetime.
+        return token
     expires_ts = token.expires_at.timestamp()
     if expires_ts - time.time() > REFRESH_LEAD_S:
         return token

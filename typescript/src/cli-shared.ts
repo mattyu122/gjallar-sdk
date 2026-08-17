@@ -85,10 +85,11 @@ export async function postJson(
   url: string,
   body: Record<string, unknown>,
   timeoutMs: number,
+  extraHeaders?: Record<string, string>,
 ): Promise<Response> {
   return fetch(url, {
     method: "POST",
-    headers: JSON_HEADERS,
+    headers: { ...JSON_HEADERS, ...(extraHeaders ?? {}) },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });

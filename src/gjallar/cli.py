@@ -259,7 +259,7 @@ def _should_use_hosted_analyzer(args: argparse.Namespace) -> bool:
         "user knows what they want, skip LLM").
 
     Whether the user is actually logged in is handled by
-    ``_ensure_login_for_wrap`` — when this function returns True and no
+    ``_ensure_login`` — when this function returns True and no
     token is on disk, the wrap command triggers an interactive
     device-code login rather than silently degrading to manual prompts.
     """
@@ -501,8 +501,9 @@ def _try_auto_generate(
     """
     if not _should_use_hosted_analyzer(args):
         return None
-    if not _ensure_login_for_wrap():
-        return 1
+    # No login check here: ``cmd_wrap`` gates the whole command up front, so by
+    # the time this runs the caller is authenticated. Re-checking would prompt
+    # twice on a first run.
     candidate, failure_reason = _try_hosted_analyzer(
         framework, sdk_version=_SDK_VERSION,
     )
@@ -602,8 +603,8 @@ def _print_login_failure_next_steps() -> None:
     print(f"     {_DIM}or pass `--no-llm` / `--name ...` to skip auto-generate.{_RESET}")
 
 
-def _ensure_login_for_wrap() -> bool:
-    """Ensure a valid auth token is present before the hosted analyzer runs.
+def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
+    """Ensure a valid credential is present before an account-gated command runs.
 
     Returns True when the caller is safe to proceed (token loaded, refreshed,
     or freshly minted via device_login). Returns False only when the user
@@ -644,11 +645,22 @@ def _ensure_login_for_wrap() -> bool:
 
     # No valid token on disk. Run the device-code flow inline so the user
     # doesn't have to bounce between `gjallar login` and `gjallar wrap`.
+    # Never start a browser handshake nobody can complete. Without this a
+    # pipeline, a container, or a test runner blocks on device-code polling
+    # until it times out, and the operator sees a hang instead of the one line
+    # that would fix it.
+    if not sys.stdin.isatty():
+        print()
+        print(_err(f"`{command_hint}` needs an account, and this is not an interactive terminal."))
+        print(f"     set {_auth.TOKEN_ENV}, or run `gjallar login` on a machine with a browser.")
+        return False
+
     print()
-    print(_hint(f"{_BOLD}AI auto-generate needs you to log in.{_RESET}"))
-    print(f"     {_DIM}One-time browser handshake — future wraps reuse the saved token.{_RESET}")
+    print(_hint(f"{_BOLD}{why or f'`{command_hint}` needs you to log in.'}{_RESET}"))
+    print(f"     {_DIM}One-time browser handshake — future runs reuse the saved token.{_RESET}")
+    print(f"     {_DIM}No browser (CI, container)? Set {_auth.TOKEN_ENV} instead.{_RESET}")
     try:
-        token = _auth.device_login(command_hint="gjallar wrap")
+        token = _auth.device_login(command_hint=command_hint)
     except _auth.AuthError as exc:
         suffix = f": {exc.detail}" if exc.detail else ""
         print(_err(f"login failed: {exc.reason}{suffix}"))
@@ -889,6 +901,15 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     exactly as they were.
     """
     print("\n  gjallar wrap — adapter for an existing agent\n")
+
+    # Account gate. This used to fire only on the hosted-analyzer path, so
+    # `wrap --no-llm` (or any run with explicit metadata flags) skipped it
+    # entirely — the toolchain was half open, half closed depending on a flag.
+    # `wrap` produces the adapter that gets deployed into the network, so it is
+    # gated as a whole. `gjallar init`, which only scaffolds an empty project,
+    # stays open.
+    if not _ensure_login("gjallar wrap"):
+        return 1
 
     # First-run telemetry opt-in. Silent for users who've already decided
     # (either via a saved config or an explicit GJALLAR_TELEMETRY env var).

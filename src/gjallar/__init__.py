@@ -27,7 +27,7 @@ __version__ = "0.16.1"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
-from gjallar.capabilities import Action, Assertion, CapabilitySpec, Probe, Rubric
+from gjallar.capabilities import Action, Assertion, CapabilitySpec, Probe
 from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
@@ -58,7 +58,6 @@ __all__ = [
     "Action",
     "Probe",
     "Assertion",
-    "Rubric",
     # Security/reliability harness (iteration 1) — secure defaults + escape hatches
     "HarnessConfig",
     # Protocol models (used by class-based GjallarAgent agents)

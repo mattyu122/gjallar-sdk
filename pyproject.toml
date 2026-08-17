@@ -71,6 +71,9 @@ packages = ["src/gjallar"]
 # code (the operator-facing `test_agent` probe helper), not a pytest module.
 # Without this, pytest collects it by filename and errors on a missing fixture.
 testpaths = ["tests"]
+markers = [
+    "auth_gate: exercises the real account gate instead of the signed-in default",
+]
 
 [tool.ruff]
 line-length = 100

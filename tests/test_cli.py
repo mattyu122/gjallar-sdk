@@ -1251,6 +1251,7 @@ def test_cmd_wrap_hosted_when_token_present(tmp_path, monkeypatch):
     assert "AutoWrote" in written
 
 
+@pytest.mark.auth_gate
 def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
     """No token + auto-generate intent → device_login fires inline,
     then the wrap continues with the freshly-issued token.
@@ -1288,12 +1289,14 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
     assert len(login_calls) == 1, "device_login should have been called exactly once"
     assert login_calls[0]["command_hint"] == "gjallar wrap"
     # Banner shown — confirms the auth guard's explanatory print fired.
-    assert "AI auto-generate needs you to log in" in out
+    # The gate now covers the whole command, not just auto-generate.
+    assert "`gjallar wrap` needs you to log in" in out
     # And the wrap actually wrote the file via the analyzer path.
     written = (tmp_path / "gjallar_deploy.py").read_text()
     assert "AutoWrote" in written
 
 
+@pytest.mark.auth_gate
 def test_cmd_wrap_no_token_login_failure_returns_1(tmp_path, monkeypatch, capsys):
     """If device_login raises AuthError, ``cmd_wrap`` exits 1 cleanly
     rather than falling back to manual prompts. The user explicitly
@@ -1358,6 +1361,7 @@ def test_cmd_wrap_no_token_with_explicit_name_skips_login(tmp_path, monkeypatch)
     assert "ExplicitName" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
+@pytest.mark.auth_gate
 def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
     tmp_path, monkeypatch, capsys,
 ):
@@ -1393,6 +1397,7 @@ def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
     assert "uvicorn app.main:app --reload" in out
 
 
+@pytest.mark.auth_gate
 def test_cmd_wrap_network_error_suppresses_dev_hint_when_override_set(
     tmp_path, monkeypatch, capsys,
 ):
@@ -1445,6 +1450,7 @@ def test_cmd_wrap_file_exists_short_circuits_before_login(
     assert (tmp_path / "gjallar_deploy.py").read_text() == "# pre-existing — keep me\n"
 
 
+@pytest.mark.auth_gate
 def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     """A saved token whose refresh comes back ``unauthorized`` triggers
     re-login automatically — the user shouldn't have to manually delete

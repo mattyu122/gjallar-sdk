@@ -1,9 +1,17 @@
 /**
  * `gjallar publish` — gate on verified probes, then register the agent-app
- * via the public `POST /api/v1/registry/apply` endpoint (no auth): the server
- * fetches the agent's card from the URL and verifies it server-side. The SDK
- * probes run FIRST so a published agent is one whose actions actually passed
- * — the harness owns that gate, the developer does not self-assert it.
+ * via `POST /api/v1/registry/apply`, which REQUIRES AUTHENTICATION: the server
+ * fetches a card from a URL you name and, where the capability audit is
+ * enabled, sends generated invocations to the agent it names, so an
+ * application has to be attributable to an account. Credentials come from
+ * `gjallar login` (the device-code flow in `auth.ts`), NOT from an environment
+ * variable — that flow already persists a refresh token and renews it
+ * transparently, so a developer never pastes or re-pastes a bearer string. The
+ * registration is filed under that account's verified email, not the `--email`
+ * you pass (which the server treats as advisory).
+ *
+ * The SDK probes run FIRST so a published agent is one whose actions actually
+ * passed — the harness owns that gate, the developer does not self-assert it.
  * Port of the Python SDK's `_publish_cmd.py`.
  */
 
@@ -12,6 +20,7 @@ import type { ProbePost, ProbeableSpec } from "../probes.js";
 import { CapabilityState } from "../capabilities.js";
 import { cmdVerify, resolveSpecs } from "./verify.js";
 import { postJson, print, stripTrailingSlashes } from "../cli-shared.js";
+import { loadToken, refreshIfNeeded } from "../auth.js";
 
 // ===========================================================================
 // gjallar publish
@@ -30,13 +39,38 @@ export interface PublishHttpResponse {
 
 export type PublishHttpPost = (
   url: string,
-  opts: { json: Record<string, unknown> },
+  opts: { json: Record<string, unknown>; headers: Record<string, string> },
 ) => PublishHttpResponse | Promise<PublishHttpResponse>;
+
+const NO_TOKEN_HELP = `  publish needs you to be signed in.
+
+  Registering makes the server fetch a URL you chose and call the agent it
+  names, so applications must belong to an account:
+
+      gjallar login
+
+  Everything before this step (\`gjallar verify --probes\`) works signed out.`;
+
+/**
+ * Bearer header for the registry, or null when not signed in. Refreshes a
+ * near-expiry token in place — a developer who logged in last week should not
+ * have publish fail on them.
+ */
+async function authHeaders(): Promise<Record<string, string> | null> {
+  const stored = loadToken();
+  if (stored === null) return null;
+  try {
+    const fresh = await refreshIfNeeded(stored);
+    return { Authorization: `Bearer ${fresh.accessToken}` };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Probe-gate then register. `probePost` runs a probe against the live agent;
- * `httpPost(url, {json})` posts to the registry. Both are injected so this is
- * unit-testable without a network.
+ * `httpPost(url, {json, headers})` posts to the registry. Both are injected so
+ * this is unit-testable without a network.
  */
 export async function publish(opts: {
   base: string;
@@ -45,6 +79,8 @@ export async function publish(opts: {
   specs: Record<string, ProbeableSpec>;
   probePost: ProbePost;
   httpPost: PublishHttpPost;
+  /** Injected in tests; defaults to the real `gjallar login` credentials. */
+  loadAuthHeaders?: () => Promise<Record<string, string> | null>;
 }): Promise<number> {
   const base = stripTrailingSlashes(opts.base);
   const report = await runProbes(opts.specs, { post: opts.probePost });
@@ -63,7 +99,22 @@ export async function publish(opts: {
     contact_email: opts.contactEmail,
     business_name: opts.businessName,
   };
-  const resp = await opts.httpPost(`${apiBase()}/api/v1/registry/apply`, { json: payload });
+  const headers = await (opts.loadAuthHeaders ?? authHeaders)();
+  if (headers === null) {
+    print(NO_TOKEN_HELP);
+    return 1;
+  }
+  const resp = await opts.httpPost(`${apiBase()}/api/v1/registry/apply`, {
+    json: payload,
+    headers,
+  });
+  if (resp.statusCode === 401 || resp.statusCode === 403) {
+    print(
+      `  publish refused: HTTP ${resp.statusCode} — the registry rejected your ` +
+        "credentials. Run `gjallar login` and try again.",
+    );
+    return 1;
+  }
   if (resp.statusCode !== 200 && resp.statusCode !== 201) {
     print(`  publish failed: HTTP ${resp.statusCode}`);
     return 1;
@@ -99,8 +150,8 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
     return (await r.json()) as unknown;
   };
 
-  const httpPost: PublishHttpPost = async (url, { json }) => {
-    const r = await postJson(url, json, 30_000);
+  const httpPost: PublishHttpPost = async (url, { json, headers }) => {
+    const r = await postJson(url, json, 30_000, headers);
     return { statusCode: r.status, json: () => r.json() };
   };
 

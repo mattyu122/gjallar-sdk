@@ -173,7 +173,31 @@ function isoWithOffset(date: Date): string {
  * Does NOT verify expiry — that's the caller's job (`refreshIfNeeded` handles
  * it transparently). The server is the final arbiter of validity.
  */
+/**
+ * Non-interactive credential. Set by CI, containers, and anywhere a browser
+ * cannot open; takes precedence over the file written by `gjallar login`.
+ */
+export const TOKEN_ENV = "GJALLAR_API_TOKEN";
+
+/**
+ * Read the caller's credentials, or null if absent / malformed.
+ *
+ * `GJALLAR_API_TOKEN` wins over the credentials file: every account-gated
+ * command has to work somewhere the device-code flow cannot run. The env token
+ * is deliberately non-refreshable (empty `refreshToken`) — whatever issued it
+ * owns its lifetime, and `refreshIfNeeded` short-circuits on it.
+ */
 export function loadToken(): AuthToken | null {
+  const envToken = (process.env[TOKEN_ENV] ?? "").trim();
+  if (envToken) {
+    return {
+      accessToken: envToken,
+      refreshToken: "",
+      expiresAt: new Date(8_640_000_000_000_000),
+      accountId: "env",
+      email: null,
+    };
+  }
   const path = credentialsPath();
   if (!isFile(path)) return null;
   let raw: unknown;
@@ -591,6 +615,8 @@ export async function deviceLogin(options: DeviceLoginOptions = {}): Promise<Aut
  * refresh token is no longer valid (user revoked, rotation policy, …).
  */
 export async function refreshIfNeeded(token: AuthToken): Promise<AuthToken> {
+  // Env-injected credential — whatever issued it owns its lifetime.
+  if (!token.refreshToken) return token;
   const expiresTs = token.expiresAt.getTime() / 1000;
   if (expiresTs - Date.now() / 1000 > REFRESH_LEAD_S) return token;
 

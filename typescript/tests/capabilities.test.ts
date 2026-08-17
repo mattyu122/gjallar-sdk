@@ -11,8 +11,6 @@ import {
   CapabilitySpec,
   CapabilityState,
   Probe,
-  Rubric,
-  RubricDimension,
   normalizeCapabilities,
 } from "../src/capabilities.js";
 
@@ -92,7 +90,7 @@ describe("Assertion", () => {
   });
 });
 
-// --- Probe + Rubric ----------------------------------------------------------
+// --- Probe ----------------------------------------------------------
 
 describe("Probe", () => {
   it("supports inline assertion constructors", () => {
@@ -108,28 +106,6 @@ describe("Probe", () => {
     expect(Probe.regex("\\d").kind).toBe("regex");
     expect(Probe.predicate(() => true).kind).toBe("predicate");
     expect(Probe.jsonSchema({}).kind).toBe("json_schema");
-  });
-});
-
-describe("Rubric", () => {
-  it("fails if any dimension is below threshold", () => {
-    const r = new Rubric({
-      dimensions: [
-        new RubricDimension({ name: "relevance", criterion: "answers booking", threshold: 0.8 }),
-        new RubricDimension({ name: "politeness", criterion: "is polite", threshold: 0.5 }),
-      ],
-    });
-    expect(r.passes({ relevance: 0.9, politeness: 0.9 })).toBe(true);
-    expect(r.passes({ relevance: 0.7, politeness: 0.9 })).toBe(false);
-  });
-
-  it("defaults threshold to 1.0 and missing scores to 0.0", () => {
-    const r = new Rubric({
-      dimensions: [new RubricDimension({ name: "quality", criterion: "is good" })],
-    });
-    expect(r.passes({ quality: 1.0 })).toBe(true);
-    expect(r.passes({ quality: 0.99 })).toBe(false);
-    expect(r.passes({})).toBe(false);
   });
 });
 

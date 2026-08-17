@@ -11,8 +11,6 @@ from gjallar.capabilities import (
     CapabilitySpec,
     CapabilityState,
     Probe,
-    Rubric,
-    RubricDimension,
     normalize_capabilities,
 )
 
@@ -41,22 +39,13 @@ def test_assertion_regex_and_predicate_and_schema():
     assert Assertion.json_schema({"type": "object", "required": ["id"]}).check('{"x": 1}')[0] is False
 
 
-# --- Task 2: Probe + Rubric --------------------------------------------------
+# --- Task 2: Probe --------------------------------------------------
 
 
 def test_probe_inline_assertion_constructors():
     p = Probe(example_input="Book a table for 2 at 7pm", expect=Probe.contains("confirm"))
     assert p.expect.check("Confirmed!")[0] is True
     assert p.example_input.startswith("Book")
-
-
-def test_rubric_fails_if_any_dimension_below_threshold():
-    r = Rubric(dimensions=[
-        RubricDimension(name="relevance", criterion="answers booking", threshold=0.8),
-        RubricDimension(name="politeness", criterion="is polite", threshold=0.5),
-    ])
-    assert r.passes({"relevance": 0.9, "politeness": 0.9}) is True
-    assert r.passes({"relevance": 0.7, "politeness": 0.9}) is False
 
 
 # --- Task 3: normalization ---------------------------------------------------

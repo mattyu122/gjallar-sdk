@@ -61,8 +61,21 @@ def _origin(url: str) -> str:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Probe a running agent against the unified Gjallar contract."""
+    """Probe a running agent against the unified Gjallar contract.
+
+    Account-gated. Everything this command does is local — it talks to the
+    agent you are running, on the host you named — so the gate is a product
+    decision about who may use the toolchain, not a technical necessity.
+    Two consequences worth knowing: it cannot run fully offline, and CI must
+    supply ``GJALLAR_API_TOKEN`` since no pipeline can complete a device-code
+    browser handshake. ``gjallar init`` stays open.
+    """
     import httpx
+
+    from gjallar.cli import _ensure_login
+
+    if not _ensure_login("gjallar verify"):
+        return 1
 
     base = args.url.rstrip("/")
     print(f"\n  gjallar verify · {base}")

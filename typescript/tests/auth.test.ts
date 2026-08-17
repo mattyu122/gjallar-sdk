@@ -30,6 +30,12 @@ import type { AuthToken, DeviceLoginOptions } from "../src/auth.js";
 import { cmdLogin, cmdLogout } from "../src/commands/login.js";
 import type { AuthPort } from "../src/commands/login.js";
 
+// This file tests the credentials FILE. The suite-wide setup signs every
+// test in via GJALLAR_API_TOKEN, which would shadow the file entirely.
+beforeEach(() => {
+  delete process.env["GJALLAR_API_TOKEN"];
+});
+
 // --- harness -----------------------------------------------------------------
 
 let configHome: string;

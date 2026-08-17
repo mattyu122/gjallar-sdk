@@ -9,6 +9,7 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { ensureLogin } from "../account-gate.js";
 import { CapabilityState } from "../capabilities.js";
 import { runProbes, writeReport } from "../probes.js";
 import type { ProbePost, ProbeableSpec } from "../probes.js";
@@ -279,6 +280,10 @@ function printAgentNotRunningHint(
 
 /** Probe a running agent against the unified Gjallar contract. */
 export async function cmdVerify(args: VerifyArgs): Promise<number> {
+  // Account-gated even though everything below is local — see account-gate.ts
+  // for what that costs (no fully-offline runs; CI needs GJALLAR_API_TOKEN).
+  if (!(await ensureLogin("gjallar verify"))) return 1;
+
   const base = stripTrailingSlashes(args.url);
   print(`\n  gjallar verify · ${base}`);
   print("  ───────────────────────────────────────────────");

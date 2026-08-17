@@ -61,8 +61,6 @@ export {
   CapabilitySpec,
   CapabilityState,
   Probe,
-  Rubric,
-  RubricDimension,
   normalizeCapabilities,
 } from "./capabilities.js";
 export type {

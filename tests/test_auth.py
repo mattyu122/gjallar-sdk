@@ -455,3 +455,73 @@ def test_logout_with_none_token_just_deletes(tmp_path, monkeypatch):
     auth.logout(None)
     assert called[0] is False
     assert not cred_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# Non-interactive credential (CI, containers, SSH without a browser)
+# ---------------------------------------------------------------------------
+
+
+def test_env_token_wins_over_the_credentials_file(tmp_path, monkeypatch):
+    """wrap / verify / publish are account-gated, so every one of them has to
+    work where a device-code browser handshake cannot happen."""
+    from gjallar import auth
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "gjallar").mkdir()
+    (tmp_path / "gjallar" / "credentials.json").write_text(
+        '{"access_token": "from-file", "refresh_token": "r",'
+        ' "expires_at": "2099-01-01T00:00:00+00:00", "account_id": "a"}'
+    )
+    monkeypatch.setenv(auth.TOKEN_ENV, "from-env")
+
+    token = auth.load_token()
+    assert token is not None
+    assert token.access_token == "from-env"
+
+
+def test_env_token_is_never_refreshed(monkeypatch):
+    """Whatever injected the credential owns its lifetime — silently rotating
+    it would be wrong, and there is no refresh token to rotate with."""
+    from gjallar import auth
+
+    monkeypatch.setenv(auth.TOKEN_ENV, "from-env")
+    token = auth.load_token()
+    assert token is not None
+    assert token.refresh_token == ""
+    assert auth.refresh_if_needed(token) is token
+
+
+def test_blank_env_token_falls_through_to_the_file(tmp_path, monkeypatch):
+    """An exported-but-empty variable is a common CI accident; it must not
+    read as 'signed in with an empty token'."""
+    from gjallar import auth
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv(auth.TOKEN_ENV, "   ")
+    assert auth.load_token() is None
+
+
+@pytest.mark.auth_gate
+def test_gate_refuses_without_a_terminal_instead_of_hanging(monkeypatch, capsys):
+    """The gate must never open a browser handshake nobody can complete.
+
+    Regression: without this check a pipeline blocks on device-code polling
+    until it times out, and the operator sees a hang rather than the one line
+    that fixes it.
+    """
+    from gjallar import auth, cli
+
+    monkeypatch.delenv(auth.TOKEN_ENV, raising=False)
+    monkeypatch.setattr(auth, "load_token", lambda: None)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False, raising=False)
+
+    def _explode(**kw):
+        raise AssertionError("device_login must not run without a terminal")
+
+    monkeypatch.setattr(auth, "device_login", _explode)
+
+    assert cli._ensure_login("gjallar verify") is False
+    out = capsys.readouterr().out
+    assert "not an interactive terminal" in out
+    assert auth.TOKEN_ENV in out

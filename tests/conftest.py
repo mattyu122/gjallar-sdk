@@ -20,3 +20,26 @@ def _isolate_telemetry_config(tmp_path_factory, monkeypatch):
     cfg_root = tmp_path_factory.mktemp("xdg_config")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_root))
     monkeypatch.setenv("GJALLAR_TELEMETRY", "off")
+
+
+@pytest.fixture(autouse=True)
+def _assume_signed_in(monkeypatch, request):
+    """Treat every test as signed in unless it is about the account gate.
+
+    ``wrap`` / ``verify`` / ``publish`` are account-gated, but almost every
+    test here is about what those commands DO, not about who may run them.
+    Without this the gate reaches ``device_login`` and — in the tests that
+    deliberately simulate a TTY, like ``test_cmd_wrap_tty_prompt_overwrite_yes``
+    — blocks on device-code polling until the whole suite times out.
+
+    Mark a test ``@pytest.mark.auth_gate`` to opt out and exercise the real gate.
+    """
+    if request.node.get_closest_marker("auth_gate"):
+        # These tests exercise the INTERACTIVE login flow, which the gate
+        # refuses to start without a terminal. pytest captures stdin, so
+        # simulate one; the non-TTY refusal has its own test that undoes this.
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True, raising=False)
+        return
+    from gjallar import cli
+
+    monkeypatch.setattr(cli, "_ensure_login", lambda *a, **k: True)

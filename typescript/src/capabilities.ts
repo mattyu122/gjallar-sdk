@@ -121,60 +121,27 @@ export class Assertion {
 }
 
 /**
- * One scored dimension of an LLM-judged probe. `threshold` is the minimum
- * score (0..1) for this dimension to pass.
- */
-export class RubricDimension {
-  readonly name: string;
-  readonly criterion: string;
-  readonly threshold: number;
-
-  constructor(opts: { name: string; criterion: string; threshold?: number }) {
-    this.name = opts.name;
-    this.criterion = opts.criterion;
-    this.threshold = opts.threshold ?? 1.0;
-  }
-}
-
-/**
- * A defined, reproducible scoring rubric for fuzzy capabilities.
- *
- * The judge returns `{dimensionName: score}`; the harness applies the
- * thresholds (worker/checker separation — the judge does not decide
- * pass/fail). Passes iff EVERY dimension scores at or above its threshold.
- */
-export class Rubric {
-  readonly dimensions: RubricDimension[];
-  /** `null` → caller supplies agent handler. */
-  readonly judge: ((reply: string) => Record<string, number>) | null;
-
-  constructor(opts: {
-    dimensions: RubricDimension[];
-    judge?: ((reply: string) => Record<string, number>) | null;
-  }) {
-    this.dimensions = opts.dimensions;
-    this.judge = opts.judge ?? null;
-  }
-
-  passes(scores: Record<string, number>): boolean {
-    return this.dimensions.every((d) => (scores[d.name] ?? 0.0) >= d.threshold);
-  }
-}
-
-/**
  * A verification probe: send `exampleInput` to the live agent and assert on
  * the reply. `Probe.contains(...)` etc. are inline shortcuts for the matching
  * `Assertion` factory.
+ *
+ * Assertions are deterministic on purpose. `Rubric`/`RubricDimension` and a
+ * `judge` field used to live here, promising LLM-scored fuzzy grading with
+ * worker/checker separation; nothing ever read them, so `gjallar publish` would
+ * print "probes: N/N capabilities passing" for a capability whose entire fuzzy
+ * grading had silently not happened. Removed in 0.17.0 rather than wired: an
+ * operator-authored rubric graded by an operator-supplied judge is a self-graded
+ * exam, worth nothing to anyone else, and the trustworthy version of that idea —
+ * questions the network writes and scores itself — now lives server-side.
+ * Keep local probes deterministic and offline.
  */
 export class Probe {
   readonly exampleInput: string;
   readonly expect: Assertion;
-  readonly judge: Rubric | null;
 
-  constructor(opts: { exampleInput: string; expect: Assertion; judge?: Rubric | null }) {
+  constructor(opts: { exampleInput: string; expect: Assertion }) {
     this.exampleInput = opts.exampleInput;
     this.expect = opts.expect;
-    this.judge = opts.judge ?? null;
   }
 
   static contains = Assertion.contains;

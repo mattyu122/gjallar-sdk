@@ -39,6 +39,7 @@ import {
   isSupportedFramework,
   renderAdapter,
 } from "../adapters.js";
+import { ensureLogin } from "../account-gate.js";
 import type { FrameworkId } from "../adapters.js";
 import {
   detectFrameworks,
@@ -356,6 +357,11 @@ export async function cmdWrap(args: WrapArgs = {}): Promise<number> {
   print();
   print("  gjallar wrap — adapter for an existing agent");
   print();
+
+  // `wrap` produces the adapter that gets deployed into the network, so it is
+  // account-gated as a whole. `gjallar init`, which only scaffolds an empty
+  // project, stays open. See account-gate.ts.
+  if (!(await ensureLogin("gjallar wrap"))) return 1;
 
   const framework = resolveFramework(args, root);
   if (typeof framework === "number") return framework;

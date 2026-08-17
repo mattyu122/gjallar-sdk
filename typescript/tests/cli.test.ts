@@ -3,7 +3,7 @@
  * publish) and locks the `gjallar verify` check table + hints.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -99,21 +99,23 @@ describe("publish", () => {
 
   it("registers when probes pass (exact payload, GJALLAR_API_BASE honored)", async () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
-    const posted: Array<[string, Record<string, unknown>]> = [];
+    const posted: Array<[string, Record<string, unknown>, Record<string, string>]> = [];
     const rc = await publish({
       base: "https://bella.example.com/",
       contactEmail: "a@b.com",
       businessName: "Bella",
       specs: bookSpecs(),
       probePost: passingPost,
-      httpPost: (url, { json }) => {
-        posted.push([url, json]);
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
+      httpPost: (url, { json, headers }) => {
+        posted.push([url, json, headers]);
         return new Resp();
       },
     });
     expect(rc).toBe(0);
-    const [url, body] = posted[0]!;
+    const [url, body, headers] = posted[0]!;
     expect(url).toBe("https://api.gjallar.test/api/v1/registry/apply");
+    expect(headers).toEqual({ Authorization: "Bearer tok-123" });
     expect(body).toEqual({
       agent_card_url: "https://bella.example.com/.well-known/gjallar.json",
       contact_email: "a@b.com",
@@ -122,13 +124,36 @@ describe("publish", () => {
     expect(stdout()).toContain("published — registration reg-1 (pending).");
   });
 
-  it("returns 1 on an HTTP error from the registry", async () => {
+  it("refuses without a token and never reaches the network", async () => {
+    // /registry/apply requires auth; an unauthenticated request would just
+    // burn a round-trip to be told so.
+    const posted: string[] = [];
     const rc = await publish({
       base: "https://bella.example.com",
       contactEmail: "a@b.com",
       businessName: "Bella",
       specs: bookSpecs(),
       probePost: passingPost,
+      loadAuthHeaders: async () => null,   // not signed in
+      httpPost: (url) => {
+        posted.push(url);
+        return new Resp();
+      },
+    });
+    expect(rc).toBe(1);
+    expect(posted).toEqual([]);
+  });
+
+  it("returns 1 on an HTTP error from the registry", async () => {
+    // Needs a token, or this returns 1 at the token gate and never reaches
+    // the HTTP branch it is named for.
+    const rc = await publish({
+      base: "https://bella.example.com",
+      contactEmail: "a@b.com",
+      businessName: "Bella",
+      specs: bookSpecs(),
+      probePost: passingPost,
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
       httpPost: () => new Resp(500),
     });
     expect(rc).toBe(1);
@@ -200,7 +225,27 @@ describe("cmdPublish", () => {
     );
 
     vi.stubEnv("GJALLAR_API_BASE", "http://api.internal");
+    // Real credentials on disk, redirected via XDG_CONFIG_HOME, so this
+    // exercises the genuine `gjallar login` path rather than an injection.
+    // The suite-wide env credential would shadow the file, so drop it here.
+    vi.stubEnv("GJALLAR_API_TOKEN", "");
+    const cfgDir = mkdtempSync(join(tmpdir(), "gjallar-cfg-"));
+    tmpDirs.push(cfgDir);
+    mkdirSync(join(cfgDir, "gjallar"), { recursive: true });
+    writeFileSync(
+      join(cfgDir, "gjallar", "credentials.json"),
+      JSON.stringify({
+        access_token: "tok-e2e",
+        refresh_token: "refresh-e2e",
+        // Beyond REFRESH_LEAD_S (24h), so no refresh round-trip fires.
+        expires_at: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
+        account_id: "acct-1",
+        email: "a@b.com",
+      }),
+    );
+    vi.stubEnv("XDG_CONFIG_HOME", cfgDir);
     const registryBodies: Array<Record<string, unknown>> = [];
+    const registryAuth: Array<string | undefined> = [];
     vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "http://localhost:8080/a2a") {
@@ -215,6 +260,9 @@ describe("cmdPublish", () => {
       }
       if (url === "http://api.internal/api/v1/registry/apply") {
         registryBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        registryAuth.push(
+          (init?.headers as Record<string, string> | undefined)?.["Authorization"],
+        );
         return new Response(JSON.stringify({ id: "reg-7", status: "pending" }), {
           status: 201,
           headers: { "content-type": "application/json" },
@@ -237,6 +285,8 @@ describe("cmdPublish", () => {
         business_name: "Bella",
       },
     ]);
+    // The token must actually reach the wire, not just the type signature.
+    expect(registryAuth).toEqual(["Bearer tok-e2e"]);
     expect(stdout()).toContain("published — registration reg-7 (pending).");
   });
 
