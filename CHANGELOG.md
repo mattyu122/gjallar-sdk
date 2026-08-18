@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.18.0 — recall as a native LLM tool, in every provider's envelope (2026-08-18)
+
+`history.recall()` could always search what this customer said in earlier
+conversations, and the harness auto-injects it each turn. What was missing was
+the precise mode: letting the developer's OWN model decide when a lookup is
+worth doing and what to ask. That requires wiring recall up as a native tool —
+and every vendor wraps tools in its own JSON envelope, which is exactly where
+developers stalled.
+
+New in both languages: `history.recall_tool(target)` (Python) /
+`recallTool(target)` (TypeScript). The tool — name, description, parameter
+schema — is defined once; `target` picks the envelope. It accepts a provider
+name or a model name:
+
+    tools = [history.recall_tool("deepseek")]         # provider
+    tools = [history.recall_tool("claude-opus-5")]   # model name
+    tools = [history.recall_tool()]                   # default: OpenAI envelope
+
+Providers collapse into four envelope families, which is why one small registry
+covers ~36 names: the OpenAI shape (DeepSeek, Qwen, Groq, Kimi/Moonshot,
+MiniMax, Meta Llama, Mistral, xAI, Zhipu, Ollama, and every OpenAI-compatible
+host), Anthropic's `input_schema` shape, Gemini's `function_declarations`, and
+Bedrock Converse's `toolSpec`. Mapping mistakes WITHIN the OpenAI family are
+harmless — the envelope is identical — so the registry only has to defend three
+boundaries, and it defends the nastiest one explicitly: Bedrock model ids embed
+the original vendor's name ("anthropic.claude-…"), and are routed to the
+Bedrock envelope before vendor-prefix sniffing can misroute them.
+
+`recall_tool_function()` / `recallToolFunction()` returns the tool as a plain
+callable — schema and execution in one — for frameworks that ingest functions
+directly (LangChain, CrewAI, Google ADK, Anthropic's tool runner). It never
+raises in normal operation: outside an invocation, or without customer consent,
+it returns a sentence the model can act on instead of an exception the
+developer has to route.
+
+Unknown names fail loudly at definition time with the full provider list and
+the escape hatch ("if your provider is OpenAI-compatible, use 'openai'") —
+a wrong envelope otherwise fails later at the vendor as an opaque 400.
+
+Providers are also importable as an enum — `from gjallar import model` /
+`import { model } from "gjallar-sdk"` — so the IDE lists every provider and a
+typo fails at the call site instead of at request time. A test pins the enum,
+the registry, and the two languages' registries all equal.
+
+Three corrections that came out of verifying every envelope against official
+vendor docs rather than memory: the TypeScript Gemini envelope now emits
+camelCase `functionDeclarations` (the JS @google/genai SDK's request converter
+silently DROPS snake_case keys — the tool would never have reached the model);
+OpenAI's Responses API gets its own flattened family, because the nested Chat
+Completions shape 400s there; and the Bedrock model-id router now covers the
+current vendor roster (qwen., minimax., writer., …) plus GovCloud's hyphenated
+"us-gov." prefix, where previously such ids fell through to the wrong envelope
+or an error. TS `resolveFormat` also stopped using `in` on object literals, so
+a target of "toString" is now an unknown provider rather than a crash.
+
+The auto-recall default is unchanged. This is the opt-in precision path.
+
+
 ## 0.17.0 — `Session` becomes `AgentContext`, `Rubric` removed, toolchain gated (2026-08-17)
 
 Three breaking changes, all in the same direction: say what things actually are.

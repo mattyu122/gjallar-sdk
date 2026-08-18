@@ -23,7 +23,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
@@ -31,13 +31,14 @@ from gjallar.capabilities import Action, Assertion, CapabilitySpec, Probe
 from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
+    AgentContext,
     Capability,
     InvokeRequest,
     InvokeResponse,
-    AgentContext,
 )
 from gjallar.simple import Handler, build_agent, define_agent, serve
 from gjallar.test_client import test_agent
+from gjallar.tool_formats import Model, model
 
 __all__ = [
     # Simple API — start here
@@ -56,6 +57,8 @@ __all__ = [
     "Capability",
     "CapabilitySpec",
     "Action",
+    "Model",
+    "model",
     "Probe",
     "Assertion",
     # Security/reliability harness (iteration 1) — secure defaults + escape hatches

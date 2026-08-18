@@ -65,7 +65,7 @@ pip install gjallar
 
 That's the whole install. No separate venv setup needed if you already have
 one. No secondary packages. The library brings FastAPI, uvicorn, and httpx
-with it. Current version: **0.17.0**.
+with it. Current version: **0.18.0**.
 
 
 ### 2. Scaffold
@@ -149,6 +149,38 @@ two fields: `ctx.context_id` (the A2A `contextId`, stable across every turn) and
 `ctx.task_id`. There is no `ctx.memory` — Gjallar bundles conversation
 history into the message text before it reaches you, so handlers stay
 stateless. Use `ctx.context_id` as a key for any caching of your own.
+
+### Cross-conversation memory as a tool (0.18.0)
+
+When a customer has consented, Gjallar already recalls their past
+conversations automatically each turn. If you want your own model to decide
+*when* a lookup is worth doing and *what* to ask, wire recall up as a native
+tool — `recall_tool` emits the right JSON envelope for whichever LLM you use,
+picked by provider or model name:
+
+```python
+from gjallar import history, model
+
+tools = [history.recall_tool(model.deepseek)]    # enum — IDE lists every provider
+tools = [history.recall_tool("claude-opus-5")]  # a model name works too
+tools = [history.recall_tool()]                  # default: OpenAI Chat Completions
+                                                 # envelope (DeepSeek, Qwen, Groq,
+                                                 # Kimi, MiniMax, Ollama … all use it)
+tools = [history.recall_tool(model.responses)]   # OpenAI's Responses API flattens
+                                                 # the shape — this variant matches it
+```
+
+Five envelope families cover every provider: OpenAI Chat Completions, OpenAI Responses (flattened), Anthropic, Gemini,
+and Bedrock Converse — including the trap where a Bedrock model id like
+`anthropic.claude-3-5-sonnet-…` must get Bedrock's envelope, not Anthropic's.
+Unknown names fail at definition time with the full provider list.
+
+When the model calls the tool, execute it with
+`history.recall_tool_function()` — a plain callable that bundles schema and
+execution, which LangChain / CrewAI / Google ADK / Anthropic's tool runner can
+also ingest directly. It never raises: without consent or outside an
+invocation it returns a sentence the model can act on. TypeScript:
+`recallTool(...)` / `recallToolFunction()` from `gjallar-sdk`.
 
 ---
 

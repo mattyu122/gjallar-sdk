@@ -1,0 +1,200 @@
+"""Tests for the multi-provider recall tool.
+
+What actually matters here is not "the dicts look right" — it is the three
+boundaries an envelope mistake silently crosses (anthropic / gemini / bedrock),
+the single-source-of-truth property (one description, four envelopes, zero
+drift), and the load-bearing sentences of the description itself, which are
+what make a model call the tool at the right times.
+"""
+
+from gjallar.tool_formats import (
+    PARAMETERS_SCHEMA,
+    PROVIDER_FORMATS,
+    TOOL_DESCRIPTION,
+    TOOL_NAME,
+    Model,
+    recall_tool,
+    recall_tool_function,
+    resolve_format,
+)
+
+
+class TestEnvelopeShapes:
+    def test_openai_envelope(self):
+        t = recall_tool("openai")
+        assert t["type"] == "function"
+        assert t["function"]["name"] == TOOL_NAME
+        assert t["function"]["parameters"] is PARAMETERS_SCHEMA
+
+    def test_anthropic_envelope(self):
+        t = recall_tool("anthropic")
+        assert t["input_schema"] is PARAMETERS_SCHEMA
+        assert "type" not in t, "OpenAI's wrapper key would 400 at Anthropic"
+
+    def test_gemini_envelope(self):
+        t = recall_tool("gemini")
+        decls = t["function_declarations"]
+        assert len(decls) == 1 and decls[0]["parameters"] is PARAMETERS_SCHEMA
+
+    def test_bedrock_envelope(self):
+        t = recall_tool("bedrock")
+        assert t["toolSpec"]["inputSchema"]["json"] is PARAMETERS_SCHEMA
+
+    def test_openai_responses_envelope_is_flattened(self):
+        """OpenAI's Responses API rejects the nested Chat Completions shape
+        ("Missing required parameter: 'tools[0].name'") — the flattened family
+        exists precisely so that 400 never happens."""
+        t = recall_tool("responses")
+        assert t["name"] == TOOL_NAME and t["parameters"] is PARAMETERS_SCHEMA
+        assert "function" not in t
+
+    def test_default_is_openai(self):
+        """The default serves the majority: DeepSeek, Qwen, Groq ... all speak it."""
+        assert recall_tool() == recall_tool("openai")
+
+
+class TestSingleSourceOfTruth:
+    """One tool, four envelopes — the content must be THE SAME OBJECT."""
+
+    def test_every_envelope_shares_name_and_description(self):
+        extracted = {
+            "openai": lambda t: (t["function"]["name"], t["function"]["description"]),
+            "anthropic": lambda t: (t["name"], t["description"]),
+            "gemini": lambda t: (
+                t["function_declarations"][0]["name"],
+                t["function_declarations"][0]["description"],
+            ),
+            "bedrock": lambda t: (t["toolSpec"]["name"], t["toolSpec"]["description"]),
+        }
+        for family, get in extracted.items():
+            name, desc = get(recall_tool(family))
+            assert name == TOOL_NAME, family
+            assert desc == TOOL_DESCRIPTION, family
+
+    def test_description_keeps_its_load_bearing_sentences(self):
+        """The negative guidance is what stops wasted calls; losing it in a
+        rewrite would silently degrade every agent using the tool."""
+        assert "Do NOT use it" in TOOL_DESCRIPTION
+        assert "CURRENT conversation" in TOOL_DESCRIPTION
+        # And the empty-result case, so models don't apologise for missing memory.
+        assert "may be empty" in TOOL_DESCRIPTION
+
+
+class TestProviderResolution:
+    def test_every_registered_provider_resolves(self):
+        for provider in PROVIDER_FORMATS:
+            assert resolve_format(provider) in (
+                "openai", "openai-responses", "anthropic", "gemini", "bedrock",
+            )
+
+    def test_user_named_providers_land_where_expected(self):
+        """The providers from the original request, by name."""
+        for p in ("deepseek", "openai", "qwen", "groq", "minimax", "kimi", "meta"):
+            assert resolve_format(p) == "openai", p
+        assert resolve_format("claude") == "anthropic"
+        assert resolve_format("gemini") == "gemini"
+
+    def test_model_names_resolve_too(self):
+        cases = {
+            "deepseek-chat": "openai",
+            "gpt-4o": "openai",
+            "qwen-max": "openai",
+            "moonshot-v1-8k": "openai",
+            "kimi-k2": "openai",
+            "abab6.5s-chat": "openai",          # MiniMax's series name
+            "llama-3.3-70b-versatile": "openai",
+            "grok-2": "openai",
+            "claude-opus-5": "anthropic",
+            "gemini-2.0-flash": "gemini",
+        }
+        for model, family in cases.items():
+            assert resolve_format(model) == family, model
+
+    def test_case_insensitive(self):
+        assert resolve_format("DeepSeek") == "openai"
+        assert resolve_format("Claude") == "anthropic"
+
+    def test_bedrock_model_ids_beat_vendor_prefix_sniffing(self):
+        """THE trap: Bedrock ids embed the original vendor's name. Routing
+        'anthropic.claude-...' to the Anthropic envelope would 400 at Bedrock."""
+        for mid in (
+            "anthropic.claude-3-5-sonnet-20240620-v1:0",
+            "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+            "meta.llama3-2-90b-instruct-v1:0",
+            "us.deepseek.r1-v1:0",
+            # Vendors AWS onboarded after the first roster — these previously
+            # fell through to vendor-prefix sniffing (qwen. → openai envelope,
+            # which Converse rejects) or raised outright.
+            "qwen.qwen3-32b-v1:0",
+            "minimax.m1-v1:0",
+            "writer.palmyra-x5-v1:0",
+            # GovCloud's hyphenated geo prefix.
+            "us-gov.anthropic.claude-3-5-sonnet-20240620-v1:0",
+        ):
+            assert resolve_format(mid) == "bedrock", mid
+
+    def test_unknown_target_fails_loudly_with_advice(self):
+        """A wrong envelope fails LATER at the vendor as an opaque 400; an
+        unknown name must fail HERE with the escape hatch spelled out."""
+        try:
+            resolve_format("totally-unknown-llm")
+        except ValueError as e:
+            assert "openai" in str(e).lower()
+            assert "deepseek" in str(e)
+        else:
+            raise AssertionError("expected ValueError")
+
+
+class TestExecutableFunction:
+    def test_shape_frameworks_introspect(self):
+        fn = recall_tool_function()
+        assert fn.__name__ == TOOL_NAME
+        assert fn.__doc__ and "current conversation" in fn.__doc__
+        import inspect
+        assert list(inspect.signature(fn).parameters) == ["query"]
+
+    def test_degrades_to_a_sentence_outside_a_handler(self):
+        """Frameworks call tools far from our error handling: outside an
+        invocation the function must return model-actionable text, not raise."""
+        out = recall_tool_function()("seating preference")
+        assert isinstance(out, str) and "not available" in out
+
+    def test_recall_failure_returns_text_not_exception(self, monkeypatch):
+        from gjallar import history
+
+        monkeypatch.setattr(history, "recall_available", lambda: True)
+        def boom(q, **kw): raise RuntimeError("recall endpoint down")
+        monkeypatch.setattr(history, "recall", boom)
+        out = recall_tool_function()("anything")
+        assert "failed" in out and "current conversation" in out
+
+
+class TestHistoryNamespace:
+    def test_reexported_where_developers_already_look(self):
+        from gjallar import history
+        assert history.recall_tool is recall_tool
+        assert history.recall_tool_function is recall_tool_function
+
+
+class TestModelEnum:
+    """The importable face of the registry: gjallar.model.deepseek etc."""
+
+    def test_enum_and_registry_can_never_drift(self):
+        assert {m.value for m in Model} == set(PROVIDER_FORMATS)
+
+    def test_enum_members_feed_recall_tool_directly(self):
+        from gjallar.tool_formats import model
+
+        assert recall_tool(model.deepseek)["type"] == "function"
+        assert "input_schema" in recall_tool(model.claude)
+        assert "functionDeclarations" not in recall_tool(model.gemini)  # py stays snake
+
+    def test_hyphenated_keys_get_underscore_members(self):
+        assert Model.azure_openai.value == "azure-openai"
+        assert Model.openai_responses.value == "openai-responses"
+
+    def test_top_level_import_surface(self):
+        import gjallar
+
+        assert gjallar.model is Model
+        assert gjallar.model.kimi == "kimi"

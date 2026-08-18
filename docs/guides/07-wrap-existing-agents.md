@@ -4,7 +4,7 @@
 > You do not rebuild it. `wrap` writes **one** file that adapts your existing
 > callable onto the protocol; your code, Dockerfile, and CI stay untouched.
 >
-> Verified against SDK **0.17.0**. Every command below was run end to end.
+> Verified against SDK **0.18.0**. Every command below was run end to end.
 
 **Time:** ~20 minutes to a discoverable agent.
 

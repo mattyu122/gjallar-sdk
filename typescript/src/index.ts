@@ -28,7 +28,7 @@
  * same as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.17.0";
+export const VERSION = "0.18.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -121,3 +121,11 @@ export type { GjallarApp, GjallarLogLevel } from "./server.js";
 
 // Conversation-history pull — history.fetch() / history.recall()
 export * as history from "./history.js";
+export {
+  PROVIDER_FORMATS,
+  model,
+  recallTool,
+  recallToolFunction,
+  resolveFormat,
+} from "./toolFormats.js";
+export type { ModelName } from "./toolFormats.js";

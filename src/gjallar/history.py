@@ -337,3 +337,15 @@ def recall_context(query: str, *, k: int = 5) -> str:
         logger.warning("auto-recall skipped — recall lookup failed: %r", exc)
         return ""
     return format_recall(recollection)
+
+
+# Re-exported here because this is the namespace developers already know from
+# recall()/format_recall(); the implementation lives in tool_formats.py to keep
+# each module within the size budget. The F401 suppressions are the point:
+# these imports ARE the public API of this namespace, not leftovers — ruff's
+# autofix once deleted them and took history.recall_tool down with it.
+from gjallar.tool_formats import (  # noqa: E402
+    PROVIDER_FORMATS,  # noqa: F401
+    recall_tool,  # noqa: F401
+    recall_tool_function,  # noqa: F401
+)

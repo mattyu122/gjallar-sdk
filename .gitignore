@@ -32,3 +32,4 @@ htmlcov/
 
 # gjallar probe evidence (runtime output of `gjallar verify --probes`)
 /.gjallar/
+typescript/tsconfig.tsbuildinfo
