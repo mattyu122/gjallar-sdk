@@ -33,7 +33,7 @@ import httpx
 # BOTH the API client AND telemetry pointing at production with one
 # env-var flip. Without it, both stay on localhost.
 _DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
-_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallar.io/api/v1/sdk/telemetry"
+_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallarai.com/api/v1/sdk/telemetry"
 
 # Backward-compat alias for callers that imported the old name.
 TELEMETRY_ENDPOINT_DEFAULT = _DEVELOPMENT_TELEMETRY_ENDPOINT

@@ -294,7 +294,7 @@ function typeName(v: unknown): string {
  * present. The registry embeds each capability as "name. description. tags",
  * so a field dropped here is not a cosmetic loss — it is semantic signal the
  * capability never gets, and the agent goes unfound for requests it could have
- * served. `tags` was silently dropped in every branch until 0.10 even though
+ * served. `tags` was silently dropped in every branch until 0.19.0 even though
  * the wire model and the server schema both declared it, which is exactly the
  * kind of gap a structural field diff cannot catch.
  */

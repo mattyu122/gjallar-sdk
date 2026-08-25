@@ -126,8 +126,11 @@ gjallar wrap \
 `--dry-run` renders the adapter and reports where it would go, without
 writing the file.
 
-> **`wrap` reads nothing.** It renders a template from the values you supply.
-> Up to 0.9.x it uploaded a slice of your project to a hosted analyzer; that
+> **`wrap` sends nothing anywhere and calls no model.** It renders a template
+> from the values you supply. When you do not pass `--framework` it reads your
+> dependency manifests and up to 200 local `.py` files to detect your framework
+> — locally; nothing leaves the machine. Pass `--framework` to skip even that.
+> Through 0.18.0 it uploaded a slice of your project to a hosted analyzer; that
 > is removed. If you want something to read the repo and draft these values,
 > use a coding agent running locally — see the prompt at
 > <https://gjallar.io/docs>.

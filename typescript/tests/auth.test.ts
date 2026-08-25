@@ -136,7 +136,7 @@ describe("apiBase", () => {
   it("honors GJALLAR_ENV=production", () => {
     vi.stubEnv("GJALLAR_API_BASE", "");
     vi.stubEnv("GJALLAR_ENV", "PRODUCTION");
-    expect(apiBase()).toBe("https://api.gjallar.io");
+    expect(apiBase()).toBe("https://api.gjallarai.com");
   });
 
   it("lets GJALLAR_API_BASE win and strips trailing slashes", () => {
@@ -560,13 +560,13 @@ describe("cmdLogin", () => {
     await cmdLogin({
       print: out.print,
       auth: fakeAuth({
-        apiBase: () => "https://api.gjallar.io",
+        apiBase: () => "https://api.gjallarai.com",
         deviceLogin: async () => {
           throw new AuthError("network-error", "dns failure");
         },
       }),
     });
-    expect(out.text()).toContain("tried: https://api.gjallar.io");
+    expect(out.text()).toContain("tried: https://api.gjallarai.com");
     expect(out.text()).not.toContain("uvicorn");
   });
 

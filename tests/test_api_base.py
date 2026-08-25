@@ -20,13 +20,13 @@ from gjallar._api_base import (
 
 def test_api_base_defaults_to_localhost_pre_pmf(monkeypatch):
     """0.9.1+: ``DEFAULT_API_BASE`` is ``http://localhost:8000`` while
-    Gjallar is pre-PMF and the production deployment at
-    ``api.gjallar.io`` doesn't exist yet.
+    Gjallar is pre-PMF, even though production now exists at
+    ``api.gjallarai.com``.
 
-    Anti-regression: do NOT flip this back to ``https://api.gjallar.io``
-    until the production backend is actually deployed and DNS-resolvable
-    at that subdomain. Otherwise every ``gjallar wrap`` invocation
-    silently fails with NXDOMAIN / connection refused.
+    Anti-regression: do NOT make production the default. Reaching it stays
+    opt-in via ``GJALLAR_ENV=production`` or an explicit
+    ``GJALLAR_API_BASE``, so a fresh install keeps working offline against
+    a local backend instead of failing against a remote one.
     """
     monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
     assert _api_base() == DEFAULT_API_BASE

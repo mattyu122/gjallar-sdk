@@ -281,8 +281,10 @@ prompt and the real task through the same `message/send` method; the
 
 ## What `wrap` writes
 
-`gjallar wrap` renders one adapter file and stops. It reads no source of
-yours, calls no model, and sends nothing anywhere. Metadata comes from the
+`gjallar wrap` renders one adapter file and stops. It calls no model and sends
+nothing anywhere. Without `--framework` it reads your dependency manifests and
+up to 200 local `.py` files to detect your framework, locally. Metadata comes
+from the
 flags you pass, or from three prompts when you pass none:
 
 ```bash
@@ -299,7 +301,7 @@ things that must be true rather than plausible, and `publish` refuses an
 agent whose probes do not pass, so a guess there fails later rather than
 never.
 
-**Earlier versions did more than this.** Up to 0.9.x, `wrap` uploaded a
+**Earlier versions did more than this.** Through 0.18.0, `wrap` uploaded a
 budgeted slice of your project to a hosted endpoint and wrote back the
 name, description, capabilities and import line an LLM proposed for it.
 That is gone, for two reasons:

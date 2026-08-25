@@ -73,8 +73,9 @@ gjallar spec      print the protocol spec
 ```
 
 **`wrap` and `verify` require a login; `init`, `dev` and `spec` do not.**
-For `wrap` this is attribution, not authorisation — it makes no request of
-its own, reads none of your source and uploads nothing. `publish` posts to a
+For `wrap` this is attribution, not authorisation — it uploads nothing and
+calls no model. Framework detection reads your manifests and up to 200 local
+`.py` files on your machine. `publish` posts to a
 public endpoint where the server fetches and verifies your card itself.
 
 ---

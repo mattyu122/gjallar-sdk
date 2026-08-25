@@ -41,7 +41,7 @@ export const HTTP_TIMEOUT_S = 10.0;
 export const SLOW_DOWN_INCREMENT_S = 5.0;
 
 const DEVELOPMENT_API_BASE = "http://localhost:8000";
-const PRODUCTION_API_BASE = "https://api.gjallar.io";
+const PRODUCTION_API_BASE = "https://api.gjallarai.com";
 
 /** Persisted access + refresh pair for one CLI session. */
 export interface AuthToken {

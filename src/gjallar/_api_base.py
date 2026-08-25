@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import os
 
-# Localhost-first while Gjallar is pre-PMF and the production deployment
-# at ``api.gjallar.io`` doesn't exist yet.
+# Localhost-first while Gjallar is pre-PMF. The production backend IS
+# deployed and DNS-resolvable at ``api.gjallarai.com``; the default still
+# stays localhost so a fresh install works with no env-var contortions.
 #
 # Resolution order (highest priority first; see ``_api_base()``):
 #   1. ``GJALLAR_API_BASE`` env var — explicit URL override, wins all.
@@ -26,12 +27,12 @@ import os
 #   3. ``GJALLAR_ENV`` anything else (development, staging, blank) —
 #      falls through to ``DEVELOPMENT_API_BASE`` below.
 #
-# When production deploys: update ``PRODUCTION_API_BASE`` to the real
-# URL. Operators who set ``GJALLAR_ENV=production`` then get the right
-# URL automatically; operators who don't keep developing against
-# localhost (which is the goal — see CHANGELOG 0.9.1 + 0.9.2).
+# The default deliberately stays ``DEVELOPMENT_API_BASE``: operators who
+# set ``GJALLAR_ENV=production`` reach production, operators who don't
+# keep developing against localhost (which is the goal — see CHANGELOG
+# 0.9.1 + 0.9.2).
 DEVELOPMENT_API_BASE = "http://localhost:8000"
-PRODUCTION_API_BASE = "https://api.gjallar.io"   # FUTURE — not yet deployed
+PRODUCTION_API_BASE = "https://api.gjallarai.com"
 
 # Backward-compat alias for tests + downstream callers that imported
 # the old name before 0.9.2.

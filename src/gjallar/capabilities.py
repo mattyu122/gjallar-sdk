@@ -118,7 +118,7 @@ class Probe:
 class CapabilitySpec:
     """A capability's verification metadata: the probe, plus the card copy.
 
-    Dropped in 0.10: a ``behavior`` string that restated in English what the
+    Dropped in 0.19.0: a ``behavior`` string that restated in English what the
     probe already asserts. It reached nothing — not the card, not the wire,
     not the probe output — and nothing checked it against the probe it
     described, so it could drift silently. The probe is the statement of what
@@ -195,7 +195,7 @@ def normalize_capabilities(items) -> tuple[list[dict], dict[str, CapabilitySpec]
     ``"name. description. tags"``, so a field dropped here is not a cosmetic
     loss — it is semantic signal the capability never gets, and the agent goes
     unfound for requests it could have served. ``tags`` was silently dropped in
-    all five branches until 0.10 even though both the wire model and the
+    all five branches until 0.19.0 even though both the wire model and the
     server's schema declared it, which is exactly the kind of gap a structural
     ``model_fields`` diff cannot catch.
     """

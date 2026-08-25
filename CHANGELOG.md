@@ -1,6 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 — `wrap` drops the hosted analyzer; `behavior` removed from `CapabilitySpec` and `Action` (2026-08-25)
+
+### `GJALLAR_ENV=production` now reaches a backend that exists
+
+Both SDKs hardcoded `https://api.gjallar.io` as the production API base. That
+host has never resolved. Anyone who set `GJALLAR_ENV=production` — the
+documented way to target production — got NXDOMAIN, and the only way through
+was to know the real URL and pass `GJALLAR_API_BASE` explicitly.
+
+It now points at `https://api.gjallarai.com`, which is deployed and serving.
+Changed in three places that each carried their own copy: `_api_base.py`,
+`telemetry.py` (whose endpoint is deliberately separate) and TypeScript's
+`auth.ts`.
+
+The default is unchanged and still `http://localhost:8000`. Production stays
+opt-in, so a fresh install keeps working against a local backend.
+
+### Breaking: `behavior` removed from `CapabilitySpec` and `Action` (both languages)
+
+Both classes carried a `behavior` string that restated in English what the
+probe already asserts. It reached nothing — not the card, not the wire, not
+the probe output — and nothing checked it against the probe it described, so
+it could drift silently. It is gone from Python (`gjallar.CapabilitySpec`,
+`gjallar.Action`) and from TypeScript (`CapabilitySpec`, `Action` in
+`gjallar-sdk`).
+
+Migration: move the sentence into `description`, which IS embedded and
+searchable, and delete the kwarg.
+
+    # before
+    Action(id="reservations", behavior="Book a table", probe=...)
+    # after
+    Action(id="reservations", description="Book a table for a party size and
+           time, and confirm it back.", tags=("booking", "table"), probe=...)
+
+Python raises `TypeError: __init__() got an unexpected keyword argument
+'behavior'`; TypeScript fails to compile on the excess property. Both classes
+gained `tags`, and capability `tags` now actually reach the agent card —
+`normalize_capabilities` previously dropped them in every branch.
+
+Also removed in this release: `gjallar wrap --review` (there is no proposal to
+review) and the internal `gjallar.analyzer` module. `gjallar wrap --no-llm` is
+still accepted and now does nothing, so older scripts do not hard-fail.
+
+Field order on both dataclasses changed with the removal. Every shipped
+example uses keyword arguments; positional construction was never documented
+and is not supported.
 
 ### Python `wrap` now scaffolds a live probed Action (TypeScript parity)
 

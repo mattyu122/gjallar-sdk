@@ -13,7 +13,7 @@
  *   2. framework resolution — `--framework` beats auto-detection beats `custom`
  *   3. out-path conflict check BEFORE any other work (fail fast)
  *   4. metadata collection (flags → package.json → prompts in a TTY).
- *      Python converged on this in 0.10 when its hosted analyzer — which
+ *      Python converged on this in 0.19.0 when its hosted analyzer — which
  *      uploaded project context to an LLM to propose these — was removed.
  *   5. render + atomic write + the wrap → verify --probes → publish banner
  *
