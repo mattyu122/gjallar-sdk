@@ -12,15 +12,13 @@
  *      "cd into one of these" list, not a framework guess
  *   2. framework resolution — `--framework` beats auto-detection beats `custom`
  *   3. out-path conflict check BEFORE any other work (fail fast)
- *   4. metadata collection (flags → package.json → prompts in a TTY)
+ *   4. metadata collection (flags → package.json → prompts in a TTY).
+ *      Python converged on this in 0.10 when its hosted analyzer — which
+ *      uploaded project context to an LLM to propose these — was removed.
  *   5. render + atomic write + the wrap → verify --probes → publish banner
  *
  * Deviations from Python, all deliberate:
  *
- *   - **No hosted analyzer.** Python's wrap uploads project context to an
- *     authenticated LLM endpoint to propose name/description/capabilities.
- *     Here metadata comes from flags, `package.json`, or an interactive
- *     prompt — no auth, no network, no upload of the operator's source.
  *   - **No dependency file is edited.** Python appends to `requirements.txt`
  *     when one exists. Hand-editing `package.json` means inventing a semver
  *     range and desynchronising the lockfile, so we print the exact install

@@ -16,7 +16,8 @@ from gjallar import claude   # the brain is any handler; or wrap a framework age
 
 book = Action(
     id="book_reservation",
-    behavior="Book a table for N people at a time; reply with a confirmation code.",
+    description="Book a table for N people at a time; reply with a confirmation code.",
+    tags=("booking", "table", "reservation"),
     probe=Probe(example_input="Book a table for 2 tonight at 7pm",
                 expect=Probe.contains("confirm")),   # verification (0.14.0)
     price=Price(per_call="$0.05"),                    # declared price (metadata)
@@ -32,9 +33,10 @@ agent = define_agent(
 agent.run()
 ```
 
-- `Action` extends the rich `CapabilitySpec` (behavior + probe) with `price` and
-  `scopes`. It is builder-local: `behavior`/`probe` never touch the card; only
-  `price`/`scopes` are advertised so the network can list and price the action.
+- `Action` extends the rich `CapabilitySpec` (the probe) with `price` and
+  `scopes`. The probe never touches the card; `description`, `tags`, `price`
+  and `scopes` are advertised so the network can find, list and price the
+  action.
 - `define_agent(brain=...)` is the runtime-agnostic entry. `brain` is just a
   handler today (your function, `claude()`, `openai()`, or any callable).
 - The wire `Capability` model is unchanged (`id`/`name`/`description`/`tags`).

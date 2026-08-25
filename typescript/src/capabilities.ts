@@ -2,10 +2,9 @@
  * Verifiable-capability primitive — the SDK-local "feature list as harness
  * primitive".
  *
- * A capability carries three inseparable things: a behavior contract (what
- * "done" means), a verification probe (how to prove it), and a gated state.
- * The probe and behavior are the *builder's* harness — internal verification
- * metadata — so they are **never serialized into the agent card** (see
+ * A capability carries two things: a verification probe (how to prove it)
+ * and a gated state. The probe is the *builder's* harness — internal
+ * verification metadata — so it is **never serialized into the agent card** (see
  * `normalizeCapabilities`). Only the harness (the probe runner), never the
  * declarer, may move a capability to `PASSING`.
  */
@@ -156,26 +155,30 @@ export class Probe {
  */
 export class CapabilitySpec {
   readonly id: string;
-  readonly behavior: string;
   readonly probe: Probe | null;
   /**
-   * Human-readable card copy. Unlike `behavior` (builder-local, describes
-   * what the probe verifies), this IS emitted onto the wire card — it feeds
+   * Human-readable card copy, emitted onto the wire card — it feeds
    * the registry's capability embedding, so declaring a probe must never
    * cost an agent its description.
    */
   readonly description: string;
+  /**
+   * Also embedded. The registry builds each capability's vector from
+   * "name. description. tags", so these are search terms, not labels — the
+   * words a customer would use that the description might not contain.
+   */
+  readonly tags: readonly string[];
 
   constructor(opts: {
     id: string;
-    behavior?: string;
     probe?: Probe | null;
     description?: string;
+    tags?: readonly string[];
   }) {
     this.id = opts.id;
-    this.behavior = opts.behavior ?? "";
     this.probe = opts.probe ?? null;
     this.description = opts.description ?? "";
+    this.tags = [...(opts.tags ?? [])];
   }
 
   /** Static (pre-run) state: no probe → can never be proven. */
@@ -186,40 +189,40 @@ export class CapabilitySpec {
 
 /**
  * A capability grown into an app 'intent': the `CapabilitySpec` verification
- * surface (behavior + probe) plus packaging metadata (`scopes`). The rich,
+ * surface (the probe) plus packaging metadata (`scopes`). The rich,
  * builder-local primitive — these never go on the wire `Capability` model.
  *
  * `description` and `scopes` ARE emitted onto the card (the description feeds
  * the registry's capability embedding; scopes surface the permissions an
- * action needs); `behavior` / `probe` stay registry-only.
+ * action needs); `probe` stays registry-only.
  * Pricing is intentionally NOT modeled — agents prove usage first; a
  * settlement/pricing layer (AP2/x402) is a later, separate increment.
  */
 export class Action {
   readonly id: string;
-  readonly behavior: string;
   readonly probe: Probe | null;
   readonly scopes: readonly string[];
   /**
-   * Card copy. Distinct from `behavior`: behavior describes what the probe
-   * verifies (builder-local), description is what the network shows and
-   * embeds. Without this, attaching a probe silently downgraded a capability
+   * Card copy — what the network shows and embeds. Without this,
+   * attaching a probe silently downgraded a capability
    * from {id, name, description} to {id, name} and hurt discoverability.
    */
   readonly description: string;
+  /** Embedded alongside description — see `CapabilitySpec.tags`. */
+  readonly tags: readonly string[];
 
   constructor(opts: {
     id: string;
-    behavior?: string;
     probe?: Probe | null;
     scopes?: readonly string[];
     description?: string;
+    tags?: readonly string[];
   }) {
     this.id = opts.id;
-    this.behavior = opts.behavior ?? "";
     this.probe = opts.probe ?? null;
     this.scopes = [...(opts.scopes ?? [])];
     this.description = opts.description ?? "";
+    this.tags = [...(opts.tags ?? [])];
   }
 
   get state(): CapabilityState {
@@ -236,6 +239,8 @@ export type CardCapability = {
   id: string;
   name: string;
   description?: string;
+  /** Embedded alongside description — see `normalizeCapabilities`. */
+  tags?: string[];
   scopes?: string[];
 };
 
@@ -280,9 +285,18 @@ function typeName(v: unknown): string {
  * Split declared capabilities into `[cardDicts, specRegistry]`.
  *
  * Accepts `string | dict | CapabilitySpec | Action | Capability`. The card
- * list keeps the existing `{id, name, description?}` shape; `behavior` and
- * `probe` go ONLY into the registry so the wire card is byte-unchanged
- * (Seam B). The registry is keyed by capability id.
+ * list keeps the `{id, name, description?, tags?}` shape; `probe` goes
+ * ONLY into the registry so the wire card stays a subset of the
+ * server's `GjallarCapability` (Seam B). The registry is keyed by capability
+ * id.
+ *
+ * EVERY branch below must carry `description` and `tags` through when they are
+ * present. The registry embeds each capability as "name. description. tags",
+ * so a field dropped here is not a cosmetic loss — it is semantic signal the
+ * capability never gets, and the agent goes unfound for requests it could have
+ * served. `tags` was silently dropped in every branch until 0.10 even though
+ * the wire model and the server schema both declared it, which is exactly the
+ * kind of gap a structural field diff cannot catch.
  */
 export function normalizeCapabilities(
   items?: readonly CapabilityInput[] | null,
@@ -291,21 +305,25 @@ export function normalizeCapabilities(
   const registry: Record<string, CapabilitySpec> = {};
   for (const c of items ?? []) {
     if (typeof c === "string") {
+      // A bare string embeds as its title-cased id and nothing else.
       card.push({ id: c, name: title(c) });
       continue;
     }
     if (c instanceof Action) {
-      // Action = CapabilitySpec + scopes. description/scopes ARE emitted
-      // onto the card; behavior/probe stay registry-only.
+      // Action = CapabilitySpec + scopes. description/tags/scopes ARE emitted
+      // onto the card; probe stays registry-only.
       const entry: CardCapability = { id: c.id, name: title(c.id) };
       if (c.description) {
         entry.description = c.description;
+      }
+      if (c.tags.length > 0) {
+        entry.tags = [...c.tags];
       }
       if (c.scopes.length > 0) {
         entry.scopes = [...c.scopes];
       }
       card.push(entry);
-      if (c.probe !== null || c.behavior) {
+      if (c.probe !== null) {
         registry[c.id] = c; // Action is probe-compatible (.probe)
       }
       continue;
@@ -315,8 +333,11 @@ export function normalizeCapabilities(
       if (c.description) {
         entry.description = c.description;
       }
+      if (c.tags.length > 0) {
+        entry.tags = [...c.tags];
+      }
       card.push(entry);
-      if (c.probe !== null || c.behavior) {
+      if (c.probe !== null) {
         registry[c.id] = c;
       }
       continue;
@@ -325,7 +346,7 @@ export function normalizeCapabilities(
     // (Python distinguishes a pydantic Capability model from a dict; in TS
     // the wire model IS a plain object, so the dict rules apply: an explicit
     // `name` key is kept verbatim, a missing one falls back to the title-cased
-    // id. It carries no builder-local behavior/probe, so it only ever becomes
+    // id. It carries no builder-local probe, so it only ever becomes
     // a card entry, never a registry spec.)
     if (typeof c === "object" && c !== null && !Array.isArray(c)) {
       const obj = c as Record<string, unknown>;
@@ -339,6 +360,10 @@ export function normalizeCapabilities(
       };
       if (obj["description"]) {
         entry.description = obj["description"] as string;
+      }
+      const objTags = obj["tags"];
+      if (Array.isArray(objTags) && objTags.length > 0) {
+        entry.tags = objTags.map(String);
       }
       card.push(entry);
       continue;

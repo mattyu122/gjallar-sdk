@@ -139,8 +139,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     # an empty directory — there's no code yet to ground real values, so
     # asking the user to invent them at scaffold time produces rushed
     # guesswork. Better: ship the TODOs and let the operator fill them in
-    # by hand later, OR run ``gjallar wrap`` once the handler logic is
-    # written (the analyzer can read real code).
+    # by hand later, OR let a coding agent draft them once the handler
+    # logic is written (see the prompt in the published docs).
     #
     # When the operator DOES pass a flag (scripted / CI use), honor it.
     description = args.description if args.description else TODO_DESCRIPTION

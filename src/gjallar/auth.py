@@ -27,6 +27,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from gjallar._api_base import _api_base as _resolve_api_base
+
 DEFAULT_POLL_INTERVAL_S: Final = 2.0
 DEFAULT_DEVICE_TTL_S: Final = 600       # server gives 10 min
 REFRESH_LEAD_S: Final = 24 * 3600       # refresh if <1 day from expiry
@@ -77,10 +79,11 @@ def _credentials_path() -> Path:
 def _api_base() -> str:
     """Resolve the Gjallar API base URL.
 
-    Defaults to production, override via GJALLAR_API_BASE.
+    Thin re-export so existing callers and tests that patch
+    ``gjallar.auth._api_base`` keep working; the resolution order lives in
+    ``gjallar._api_base``.
     """
-    from gjallar.analyzer import _api_base as _resolve
-    return _resolve()
+    return _resolve_api_base()
 
 
 def _with_code_query(verification_uri: str, user_code: str) -> str:

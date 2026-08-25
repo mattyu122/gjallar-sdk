@@ -500,8 +500,7 @@ def test_define_agent_wires_actions_public_url_and_brain():
     agent = define_agent(
         name="Bella",
         public_url="https://bella.example.com",
-        actions=[Action(id="menu", behavior="b",
-                        probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        actions=[Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok")))],
         brain=lambda m: "ok",
     )
     assert agent._harness_config.public_url == "https://bella.example.com"

@@ -224,7 +224,7 @@ def build_agent(
     handler (or ``eval_llm`` if you pass one).
     """
     # Split declared capabilities into the card-shape list (unchanged wire) and
-    # the builder-local verification registry (behavior + probe). The registry
+    # the builder-local verification registry (the probe). The registry
     # is never serialized into the card — see capabilities.normalize_capabilities.
     from gjallar.capabilities import normalize_capabilities
 

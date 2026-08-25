@@ -15,7 +15,7 @@ Verify protocol shape AND behavior:
 
 Each capability carries a Probe — `verify --probes` sends the example input to
 the live agent and checks the reply, so "it does what it claims" is a command
-you run, not a hope. NOTE: behavior/probe are builder-local — they are NOT sent
+you run, not a hope. NOTE: the probe is builder-local — it is NOT sent
 to the network in your card.
 """
 
@@ -53,7 +53,8 @@ agent = build_agent(
     capabilities=[
         CapabilitySpec(
             id="menu",
-            behavior="Answer menu questions about dishes offered.",
+            description="Answer questions about the dishes we serve, ingredients and daily specials.",
+            tags=("menu", "pasta", "pizza", "specials"),
             probe=Probe(example_input="What's on the menu?", expect=Probe.contains("pasta")),
         ),
         # An Action: "agent as app" — a declared, verified, scoped intent.
@@ -61,13 +62,15 @@ agent = build_agent(
         # deliberately not modeled yet (agents prove they work before they bill).
         Action(
             id="reservations",
-            behavior="Book a table given party size + time; reply with a confirmation.",
+            description="Book a table for a given party size and time, and confirm it back.",
+            tags=("booking", "table", "reservation"),
             probe=Probe(example_input="Book a table for 2 tonight", expect=Probe.contains("confirm")),
             scopes=("calendar:write",),
         ),
         CapabilitySpec(
             id="operating_hours",
-            behavior="Answer questions about opening hours.",
+            description="Say when we are open, including weekends and holidays.",
+            tags=("hours", "open", "closed"),
             probe=Probe(example_input="What are your hours?", expect=Probe.contains("open")),
         ),
     ],

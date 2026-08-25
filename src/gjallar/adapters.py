@@ -32,11 +32,68 @@ Frameworks supported:
 from __future__ import annotations
 
 
-# Design note (0.8.0a4): the wrap templates ONLY emit the 5 required
-# kwargs (name, description, industry, capabilities, handler). The full
-# ``serve()`` signature accepts ~10 more (tags, location, languages,
-# pricing_model, version, provider, eval_llm, ...), but we deliberately
-# don't surface them in the generated ``gjallar_deploy.py``.
+# ---------------------------------------------------------------------------
+# Action + Probe scaffold — parity with the TypeScript build
+# ---------------------------------------------------------------------------
+
+_PLACEHOLDER_CAPABILITY = "your_capability_id"
+
+
+def render_actions_literal(capabilities) -> str:
+    """Render the ``actions = [...]`` statement for a wrap template.
+
+    Ported from the TypeScript build's ``renderActions`` (adapters.ts), which
+    shipped this shape from day one; Python carried a commented example
+    instead. The first capability is promoted to a live probed ``Action``
+    whose TODO values are deliberately unsatisfiable: once the import TODO is
+    completed, an otherwise-unedited scaffold FAILS ``gjallar verify
+    --probes``, and ``publish`` refuses either way — where bare strings used
+    to sail to "no capability probes declared" with exit 0. (Before the
+    import is fixed, verify's auto-discovery cannot load the module at all
+    and still reports no probes; the gate that always holds is publish.)
+    Remaining capabilities stay routable strings with a nudge to grow them
+    the same way.
+
+    Ids are ``repr()``-rendered so an adversarial value stays an inert
+    literal, matching how the rest of the template is rendered.
+    """
+    ids = list(capabilities) or [_PLACEHOLDER_CAPABILITY]
+    first, rest = ids[0], ids[1:]
+    desc_todo = f"TODO: what {first} does, in your customer's words"
+    lines = [
+        "# TODO (2 of 2): fill in the first Action below. `description` and",
+        "# `tags` decide whether you get found; the probe is what makes the",
+        "# claim checkable — `gjallar verify --probes` runs it against your",
+        "# live agent, and `publish` refuses an agent whose probes fail. The",
+        "# TODO values fail on purpose until you replace them.",
+        "actions = [",
+        "    Action(",
+        f"        id={first!r},",
+        f"        description={desc_todo!r},  # 1-2 sentences, e.g. \"Book, change or cancel a table\"",
+        "        tags=(\"TODO: a search term\", \"TODO: another\"),  # 3-6 terms a customer would type, e.g. \"booking\", \"table\"",
+        "        probe=Probe(",
+        "            example_input=\"TODO: an example user message\",  # a message a real user would send, e.g. \"Book for 2 at 7pm\"",
+        "            expect=Probe.contains(\"TODO: text the reply must contain\"),  # the least that proves it worked, e.g. \"confirm\"",
+        "        ),",
+        "    ),",
+    ]
+    lines += [
+        f"    {rid!r},  # TODO: grow into an Action like the one above to make it provable"
+        for rid in rest
+    ]
+    lines.append("]")
+    return "\n".join(lines)
+
+
+# Design note (0.8.0a4, amended for wrap parity): the wrap templates emit
+# only the required kwargs — name, description, industry, actions, brain —
+# plus the ``actions = [...]`` statement ``render_actions_literal`` builds.
+# The full signature accepts ~10 more (agent-level tags, location,
+# languages, pricing_model, version, provider, eval_llm, ...), and we
+# deliberately don't surface those in the generated ``gjallar_deploy.py``.
+# The one exception is per-capability ``Action(tags=...)`` on the promoted
+# first capability: the registry reads capability tags from the card the
+# agent serves, so deploy time is the only time they can be set.
 #
 # Reasoning: rich card metadata is collected at REGISTRATION time via
 # the Gjallar console UI (App Store-style pre-review flow), not at
@@ -61,7 +118,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
@@ -108,18 +165,13 @@ async def handler(message: str, ctx) -> str:
     return final_text or "(no response)"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -149,23 +201,18 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=my_agent,
 )
 
@@ -185,7 +232,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
@@ -208,18 +255,13 @@ async def handler(message: str, ctx) -> str:
     return content or "(no response)"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -238,7 +280,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
@@ -250,18 +292,13 @@ async def handler(message: str) -> str:
     return getattr(result, "raw", None) or str(result)
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -281,7 +318,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 from openai import AsyncOpenAI
 
 {agent_import_block}
@@ -320,18 +357,13 @@ async def handler(message: str, ctx) -> str:
     return "".join(parts) or "(no response)"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -351,7 +383,7 @@ from __future__ import annotations
 import os
 
 import boto3
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
@@ -385,18 +417,13 @@ async def handler(message: str, ctx) -> str:
     return await asyncio.to_thread(_invoke_sync)
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -427,7 +454,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 
 {agent_import_block}
 
@@ -440,21 +467,20 @@ async def handler(message: str, ctx) -> str:
     # That is all it carries. There is no scratch dict: Gjallar bundles the
     # earlier turns into `message` for you, and anything else you want to keep
     # per conversation you store yourself, keyed by ctx.context_id.
+    #
+    # Two lines, whatever your framework:
+    #     result = await my_agent.run(message)
+    #     return result.text or "(no response)"
     return f"You said: {{message}}"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -474,7 +500,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 from agents import Runner
 
 {agent_import_block}
@@ -486,18 +512,13 @@ async def handler(message: str, ctx) -> str:
     return result.final_output or "(no response)"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 
@@ -518,7 +539,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import define_agent
+from gjallar import Action, Probe, define_agent
 from claude_agent_sdk import AssistantMessage, TextBlock, query
 
 {agent_import_block}
@@ -535,18 +556,13 @@ async def handler(message: str, ctx) -> str:
     return "".join(parts) or "(no response)"
 
 
-# Make a capability provable so `gjallar verify --probes` proves it before you
-# publish. Declare it as an Action with a probe:
-#   from gjallar import Action, Probe
-#   actions = [Action(id="reservations", behavior="Book a table",
-#                     probe=Probe(example_input="Book for 2 at 7pm",
-#                                 expect=Probe.contains("confirm")))]
+{actions_block}
 agent = define_agent(
     name={name},
     description={description},
     industry={industry},
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions={capabilities},
+    actions=actions,
     brain=handler,
 )
 

@@ -20,7 +20,11 @@ import ast
 
 import pytest
 
-from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+from gjallar.adapters import (
+    ADAPTER_TEMPLATES,
+    SUPPORTED_FRAMEWORKS,
+    render_actions_literal,
+)
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
@@ -31,7 +35,7 @@ def test_template_has_required_placeholders(framework):
         "{name}",
         "{description}",
         "{industry}",
-        "{capabilities}",
+        "{actions_block}",
         "{agent_import_block}",
     ]
     for placeholder in required:
@@ -73,7 +77,7 @@ def test_template_renders_to_valid_python(framework):
             "Japanese omakase restaurant.\nMulti-line. With \"quotes\" and 'apostrophes'."
         ),
         industry=repr("restaurant"),
-        capabilities=repr(
+        actions_block=render_actions_literal(
             [
                 "takes reservations",
                 "looks up menu and pricing",
@@ -107,7 +111,7 @@ def test_template_serve_kwargs_match_runtime_signature(framework):
         name_slug="test-agent",
         description=repr("Test."),
         industry=repr("general"),
-        capabilities=repr(["a", "b"]),
+        actions_block=render_actions_literal(["a", "b"]),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
     )
     tree = ast.parse(rendered)
@@ -157,6 +161,18 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     wrap templates without a strong product reason (e.g., a kwarg that
     MUST be set at deploy time, not registration time). See the design
     note at the top of ``adapters.py``.
+
+    ONE documented exception, and it is exactly the "strong product reason"
+    the paragraph above anticipates: per-capability ``Action(tags=...)``.
+    Agent-level ``tags`` are listing metadata an operator can fill in later
+    in the console. Capability tags are not — the registry embeds each
+    capability as "name. description. tags" and builds that string from the
+    card the agent itself serves (``registration.py`` reads
+    ``card_data["capabilities"]`` and nothing else), so a capability tag
+    that is not in the deploy file does not exist anywhere. Deploy time is
+    the only time. The check below therefore bans ``tags`` as a
+    define_agent() keyword and bans commented tags= lines outright, while
+    the promoted first Action carries its live ``tags=`` legally.
     """
     template, _, _ = ADAPTER_TEMPLATES[framework]
     rendered = template.format(
@@ -164,27 +180,66 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
         name_slug="agent",
         description=repr("desc"),
         industry=repr("general"),
-        capabilities=repr(["a"]),
+        actions_block=render_actions_literal(["a"]),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
     )
     # None of the optional kwargs should appear (commented OR uncommented)
     # in the rendered template body. We check both forms to catch a
     # future "let's just comment them out" regression.
-    optional_kwargs = (
-        "tags=", "location=", "languages=",
+    agent_level_kwargs = (
+        "location=", "languages=",
         "pricing_model=", "provider=", "version=", "eval_llm=",
     )
     # Strip the docstring (it legitimately mentions these names in prose).
     # Templates start with a ``"""docstring"""`` block; anything after
     # the closing triple-quote is code we care about.
     body = rendered.split('"""', 2)[-1]
-    for kw in optional_kwargs:
+    for kw in agent_level_kwargs:
         assert kw not in body, (
             f"Wrap template for {framework} leaked optional kwarg {kw!r} "
             f"into the rendered body. Rich metadata belongs in the "
             f"console UI at registration time, not in the deploy file. "
             f"See design note in adapters.py."
         )
+
+    # ``tags=`` is banned as an agent-level kwarg but REQUIRED on the promoted
+    # per-capability ``Action`` — the registry embeds "name. description. tags"
+    # from the card the agent serves, so capability tags exist only if they are
+    # in this file. The first capability renders as a LIVE Action (TS-wrap
+    # parity), so a blanket "no tags= anywhere" scan is wrong. Two rules
+    # replace it:
+    #   1. the define_agent(...) call itself takes no ``tags`` keyword
+    #      (agent-level tags are console-time metadata), and
+    #   2. no COMMENTED tags= line may sit anywhere — the old guard existed
+    #      to catch a "let's just comment them out" smuggle that a later
+    #      contributor uncomments, and ast.parse cannot see comments, so
+    #      that half stays a line scan.
+    tree = ast.parse(rendered)
+    define_agent_calls = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        kwargs = {kw.arg for kw in node.keywords if kw.arg}
+        if node.func.id == "define_agent":
+            define_agent_calls += 1
+            assert "tags" not in kwargs, (
+                f"Wrap template for {framework} put tags= in the live "
+                f"define_agent() call. Agent-level tags are console-time "
+                f"metadata."
+            )
+    # Fail closed: if the call shape ever changes (renamed import, attribute
+    # call), this guard must break loudly rather than pass vacuously.
+    assert define_agent_calls >= 1, (
+        f"Wrap template for {framework} has no top-level define_agent(...) "
+        f"Name call — the tags guard did not actually run."
+    )
+    for line in body.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("#") and "tags=" in stripped:
+            raise AssertionError(
+                f"Wrap template for {framework} carries a commented tags= "
+                f"line — a smuggle waiting to be uncommented: {line!r}"
+            )
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
@@ -203,9 +258,86 @@ def test_template_handles_adversarial_strings(framework):
         name_slug="adversarial",
         description=repr('triple-"""quoted\nstring\\\\with backslashes'),
         industry=repr("normal"),
-        capabilities=repr(["benign cap"]),
+        actions_block=render_actions_literal(
+            ["benign cap", 'evil"); import os; ("']
+        ),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
     )
     # Should parse cleanly without executing any injected code.
     parsed = ast.parse(rendered)
     assert parsed is not None
+
+
+# ---------------------------------------------------------------------------
+# First-capability promotion — parity with the TypeScript build
+# ---------------------------------------------------------------------------
+
+
+def test_render_actions_literal_promotes_first_capability():
+    """The first id becomes a live probed ``Action``; the rest stay strings.
+
+    Parity with TS ``renderActions``: the TODO values are deliberately
+    unsatisfiable, so once the import TODO is completed an otherwise-unedited
+    scaffold FAILS ``verify --probes``, and ``publish`` refuses either way —
+    instead of the old silent "no capability probes declared" with exit 0.
+    """
+    block = render_actions_literal(["reservations", "menu"])
+    assert "TODO (2 of 2)" in block
+    assert "Action(" in block
+    assert "id='reservations'" in block or 'id="reservations"' in block
+    assert "Probe.contains" in block
+    assert "TODO: text the reply must contain" in block
+    # The un-promoted capability survives as a bare string with its own nudge.
+    assert "'menu'" in block and "grow into an Action" in block
+    # The block must be valid as a module-level statement.
+    ast.parse(block)
+
+
+def test_render_actions_literal_executes_to_a_live_probed_action():
+    """EXECUTE the block against the real Action/Probe — do not just parse it.
+
+    String-presence checks pass even when the whole Action is commented back
+    out (every marker string survives inside a comment), and ``ast.parse``
+    cannot see a stale kwarg — the repo's own history has one: the old
+    commented example carried ``behavior=``, dropped in 0.10, and nothing
+    noticed because nothing executed it. This test is the guard for both:
+    a regression to the commented form leaves ``actions`` without a live
+    Action, and a kwarg rename on Action/Probe raises right here instead of
+    at import time in every operator's generated file.
+    """
+    from gjallar import Action, Probe
+
+    namespace: dict = {"Action": Action, "Probe": Probe}
+    exec(render_actions_literal(["reservations", "menu"]), namespace)
+
+    actions = namespace["actions"]
+    assert isinstance(actions[0], Action), (
+        "first capability did not execute to a live Action — regressed to "
+        "the commented-example form?"
+    )
+    assert actions[0].id == "reservations"
+    assert actions[0].probe is not None, "promoted Action lost its probe"
+    assert actions[1] == "menu"
+
+
+def test_render_actions_literal_empty_uses_placeholder():
+    """No declared capabilities still yields one probed Action to edit."""
+    block = render_actions_literal([])
+    assert "your_capability_id" in block
+    ast.parse(block)
+
+
+def test_render_actions_literal_survives_adversarial_ids():
+    """Ids are repr()-rendered, so hostile strings stay inert literals."""
+    block = render_actions_literal(['evil"); import os; ("', "ok_id"])
+    ast.parse(block)
+
+
+@pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
+def test_template_imports_action_and_probe(framework):
+    """The live promoted Action needs its names imported in every template."""
+    template, _, _ = ADAPTER_TEMPLATES[framework]
+    assert "from gjallar import Action, Probe, define_agent" in template, (
+        f"Template for {framework} does not import Action/Probe for the "
+        f"promoted first capability."
+    )

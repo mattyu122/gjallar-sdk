@@ -166,7 +166,6 @@ describe("card vs capability registry (Seam B)", () => {
     const rich = buildTestAgent("Bella", [
       new CapabilitySpec({
         id: "reservations",
-        behavior: "book a table",
         probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
       }),
     ]).getCard("https://x.com");
@@ -178,7 +177,6 @@ describe("card vs capability registry (Seam B)", () => {
     const agent = buildTestAgent("Bella", [
       new CapabilitySpec({
         id: "reservations",
-        behavior: "book",
         probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
       }),
     ]);
@@ -189,7 +187,6 @@ describe("card vs capability registry (Seam B)", () => {
     const agent = buildTestAgent("Bella", [
       new Action({
         id: "book",
-        behavior: "b",
         probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
         scopes: ["calendar:write"],
       }),
@@ -204,7 +201,6 @@ describe("card vs capability registry (Seam B)", () => {
     const specOnly = buildTestAgent("B", [
       new Action({
         id: "menu",
-        behavior: "b",
         probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
       }),
     ]).getCard("https://x.com");

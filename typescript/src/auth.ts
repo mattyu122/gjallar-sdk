@@ -95,7 +95,7 @@ const defaultSleep = (ms: number): Promise<void> =>
 
 /**
  * Resolve the Gjallar API base URL — same resolution order as Python's
- * `analyzer._api_base()`:
+ * `gjallar._api_base._api_base()`:
  *   1. `GJALLAR_API_BASE` — explicit override, wins everything.
  *   2. `GJALLAR_ENV=production` — shortcut to the production URL.
  *   3. Default — `http://localhost:8000` (localhost-first, pre-PMF).

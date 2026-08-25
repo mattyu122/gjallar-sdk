@@ -15,8 +15,8 @@ overridable**.
 ## Verifiable capabilities
 
 A capability used to be a routing label (`"reservations"`). Now it can carry a
-**behavior contract** and a **probe** — an example input plus an assertion on the
-reply — so "it does what it claims" becomes a command you run.
+**probe** — an example input plus an assertion on the reply — so "it does what
+it claims" becomes a command you run.
 
 ```python
 from gjallar import serve, claude, CapabilitySpec, Probe
@@ -27,13 +27,16 @@ serve(
     capabilities=[
         CapabilitySpec(
             id="reservations",
-            behavior="Book a table given party size + time; reply with a confirmation.",
+            description="Book a table for a party size and time, and confirm it back.",
+            tags=("booking", "table", "reservation"),
             probe=Probe(
                 example_input="Book a table for 2 tonight at 7pm",
                 expect=Probe.contains("confirm"),
             ),
         ),
-        CapabilitySpec(id="menu", behavior="Answer menu questions",
+        CapabilitySpec(id="menu",
+                       description="Answer questions about dishes, ingredients and specials.",
+                       tags=("menu", "vegan", "dishes"),
                        probe=Probe(example_input="Do you have vegan pizza?",
                                    expect=Probe.contains("vegan"))),
     ],
@@ -48,11 +51,11 @@ threshold).
 
 > **Two types, on purpose.** `Capability` is the wire model (`id`/`name`/
 > `description`/`tags`) that goes on your card. `CapabilitySpec` is the rich
-> builder-local primitive that adds `behavior` + `probe`. Declare verifiable
+> builder-local primitive that adds a `probe`. Declare verifiable
 > capabilities with `CapabilitySpec`; `serve()` accepts strings, dicts,
 > `Capability`, and `CapabilitySpec` interchangeably.
 >
-> **Builder-local:** `behavior` and `probe` are **never** sent to the network in
+> **Builder-local:** the `probe` is **never** sent to the network in
 > your card. They live only on `CapabilitySpec` — the network only ever sees
 > `{id, name}`. This is enforced: the wire `Capability` model literally cannot
 > carry them, so they cannot leak.

@@ -29,7 +29,6 @@ function bookingSpecs(): Record<string, CapabilitySpec> {
   return {
     reservations: new CapabilitySpec({
       id: "reservations",
-      behavior: "book",
       probe: new Probe({ exampleInput: "book for 2", expect: Probe.contains("confirm") }),
     }),
   };
@@ -91,7 +90,7 @@ describe("runProbes", () => {
   });
 
   it("marks a spec without a probe UNVERIFIABLE and never posts", async () => {
-    const specs = { menu: new CapabilitySpec({ id: "menu", behavior: "answer" }) };
+    const specs = { menu: new CapabilitySpec({ id: "menu" }) };
     let posted = 0;
     const report = await runProbes(specs, {
       post: () => {

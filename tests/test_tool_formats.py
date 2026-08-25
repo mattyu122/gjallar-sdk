@@ -5,7 +5,17 @@ boundaries an envelope mistake silently crosses (anthropic / gemini / bedrock),
 the single-source-of-truth property (one description, four envelopes, zero
 drift), and the load-bearing sentences of the description itself, which are
 what make a model call the tool at the right times.
+
+The last class is the cross-build gate: it reads the TypeScript twin's SOURCE
+and pins the tool name, description, parameter schema, and provider registry
+equal across the two builds. Of those, only the registry had any cross-build
+check at all before, and only in the TypeScript suite — the one CI skips when
+the change is Python-only.
 """
+
+import json
+import pathlib
+import re
 
 from gjallar.tool_formats import (
     PARAMETERS_SCHEMA,
@@ -198,3 +208,127 @@ class TestModelEnum:
 
         assert gjallar.model is Model
         assert gjallar.model.kimi == "kimi"
+
+
+# =============================================================================
+# Cross-build parity — the tool content is ONE definition with two spellings
+# =============================================================================
+
+_TS_TWIN = pathlib.Path(__file__).resolve().parent.parent / "typescript" / "src" / "toolFormats.ts"
+
+
+def _ts_source() -> str:
+    assert _TS_TWIN.is_file(), f"TypeScript twin missing at {_TS_TWIN}"
+    return _TS_TWIN.read_text(encoding="utf-8")
+
+
+def _ts_joined_string(src: str, name: str) -> str:
+    """Join a TypeScript ``"a" + "b"`` run into the string it evaluates to.
+
+    Terminates on ``";`` rather than on a bare semicolon: the descriptions hold
+    apostrophes and even an internal semicolon ("...memory; answer normally..."),
+    but never a double quote, so quote-then-semicolon ends the run unambiguously.
+    A miss raises instead of returning "" — a silent empty extraction is the one
+    way this check could go green while proving nothing.
+    """
+    m = re.search(rf'\b{name} =([\s\S]*?";)', src)
+    assert m, f"{name} not found in toolFormats.ts"
+    parts = re.findall(r'"([^"]*)"', m.group(1))
+    assert parts, f"{name} matched but held no string literals"
+    return "".join(parts)
+
+
+def _ts_parameters_schema(src: str) -> dict:
+    """Normalise the TypeScript object literal into the JSON it describes."""
+    m = re.search(r"export const PARAMETERS_SCHEMA = (\{[\s\S]*?\n\}) as const;", src)
+    assert m, "PARAMETERS_SCHEMA not found in toolFormats.ts"
+    block = m.group(1)
+    # TS permits the trailing comma JSON forbids.
+    block = re.sub(r",(\s*[}\]])", r"\1", block)
+    # Bare keys -> quoted, BEFORE the description is substituted in, so free
+    # prose is never rewritten. The lookbehind leaves an already-quoted key alone.
+    block = re.sub(r'(?<!")\b(\w+):', r'"\1":', block)
+    block = block.replace(
+        "QUERY_DESCRIPTION", json.dumps(_ts_joined_string(src, "QUERY_DESCRIPTION"))
+    )
+    # json.loads raising IS the guard: a mis-extraction fails loudly rather than
+    # comparing two things that happen to both be empty.
+    return json.loads(block)
+
+
+def _ts_provider_formats(src: str) -> dict[str, str]:
+    """Scan the TypeScript registry literal into the mapping it declares.
+
+    Deliberately not a JSON round-trip like :func:`_ts_parameters_schema`: this
+    literal is flat ``str -> str`` with no structure worth preserving, but it
+    holds three things JSON rejects — bare keys (``openai:``) sitting beside
+    quoted ones (``"azure-openai":``), several pairs to a line, and interleaved
+    ``//`` comments. Normalising all that into JSON would take three rewrites
+    to recover a mapping one pass of pair-matching reads directly.
+
+    Comments are dropped before the scan so a future ``// note: "openai"`` can
+    never be counted as an entry. Stripping to end-of-line is safe *here*
+    precisely because every key and value in this registry is a bare provider
+    slug — no ``//`` can occur inside one.
+    """
+    m = re.search(r"export const PROVIDER_FORMATS[^{]*\{([\s\S]*?)\n\};", src)
+    assert m, "PROVIDER_FORMATS not found in toolFormats.ts"
+    block = re.sub(r"//.*", "", m.group(1))
+    return dict(re.findall(r'"?([\w.-]+)"?:\s*"([\w-]+)"', block))
+
+
+class TestCrossBuildParity:
+    """One tool, two languages — the model must see the SAME tool from both.
+
+    This module's docstring promises the TypeScript twin stays in step and that
+    "tests pin the invariants"; for the registry that was true, for the tool
+    itself it was not. Each suite asserted only against its OWN constants, so a
+    rename on either side left both suites green and shipped two different wire
+    names to the two SDKs.
+
+    Direction is deliberate. The mirror of this class lives in the TypeScript
+    suite, but CI runs `npm test` only when `typescript/**` changes — a
+    Python-only rename never triggers it. pytest runs on every push and PR with
+    no path filter, so THIS side is what catches drift introduced from Python.
+    """
+
+    def test_tool_name_is_the_same_literal_in_both_builds(self):
+        """The wire name developers branch on, and the name frameworks register
+        when they ingest ``recall_tool_function()`` / ``recallToolFunction()``."""
+        m = re.search(r'export const TOOL_NAME = "([^"]+)"', _ts_source())
+        assert m, "TOOL_NAME not found in toolFormats.ts"
+        assert m.group(1) == TOOL_NAME
+
+    def test_tool_description_is_the_same_prose_in_both_builds(self):
+        """The description is the load-bearing part — it decides when a model
+        calls the tool. Each suite pins three phrases of its own copy; only this
+        pins the two copies to each other, so a reword that keeps those phrases
+        can no longer diverge silently."""
+        assert _ts_joined_string(_ts_source(), "TOOL_DESCRIPTION") == TOOL_DESCRIPTION
+
+    def test_parameter_schema_is_the_same_json_in_both_builds(self):
+        """Envelopes legitimately differ (Python emits snake_case
+        ``function_declarations`` for the Python google-genai SDK, TypeScript
+        emits camelCase for the JS one), so whole-envelope equality would be the
+        WRONG invariant. What both builds must hand the model identically is the
+        schema embedded inside every envelope."""
+        assert _ts_parameters_schema(_ts_source()) == PARAMETERS_SCHEMA
+
+    def test_registry_maps_every_provider_the_same_way_in_both_builds(self):
+        """Which envelope each provider gets — the lookup ``resolve_format()``
+        consults before it ever falls back to sniffing a model name. A provider
+        added, dropped, or remapped on one side alone ships an SDK that sends
+        the wrong JSON shape, and the provider answers that with a 400.
+
+        The class note above applies with full force here. The TypeScript suite
+        has carried this same check for a while, but ``.gitlab-ci.yml`` gates
+        ``npm:test`` on ``changes: [typescript/**/*, .gitlab-ci.yml]``, so the
+        one commit shape it cannot see is exactly the one that touches only
+        ``tool_formats.py``.
+        """
+        ts_registry = _ts_provider_formats(_ts_source())
+        # Names the failure. A scan that silently matched nothing (or half the
+        # block) would otherwise surface as a wall-of-keys diff indistinguishable
+        # from real drift; this reports the scan itself as the broken thing.
+        assert len(ts_registry) > 30, f"extraction found only {len(ts_registry)} entries"
+        assert ts_registry == PROVIDER_FORMATS

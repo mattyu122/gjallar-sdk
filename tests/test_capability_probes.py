@@ -57,7 +57,6 @@ def test_normalize_mixes_str_dict_and_spec():
         {"id": "hours", "name": "Hours"},
         CapabilitySpec(
             id="reservations",
-            behavior="book a table",
             probe=Probe(example_input="book for 2", expect=Probe.contains("confirm")),
         ),
     ])
@@ -95,7 +94,6 @@ def _agent_and_client(reply: str):
         capabilities=[
             CapabilitySpec(
                 id="reservations",
-                behavior="book",
                 probe=Probe(example_input="book for 2", expect=Probe.contains("confirm")),
             )
         ],
@@ -131,7 +129,7 @@ def test_run_probes_unverifiable_when_no_probe():
     agent = build_agent(name="B", capabilities=["menu"], handler=lambda m: "x",
                         signature_mode="open")
     # plain-string capability → no probe → not in registry; declare one without a probe
-    agent._capability_specs["menu"] = CapabilitySpec(id="menu", behavior="answer")
+    agent._capability_specs["menu"] = CapabilitySpec(id="menu")
     report = run_probes(agent._capability_specs, post=lambda body: {})
     assert report.results[0].state == CapabilityState.UNVERIFIABLE
 

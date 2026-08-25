@@ -35,8 +35,15 @@ Anthropic's tool runner) skip envelopes entirely:
 
 The description below is the load-bearing part — it is what makes the model
 call the tool at the right moments and, just as importantly, NOT call it for
-things already visible in the current conversation. Keep it in sync with the
-TypeScript twin (typescript/src/toolFormats.ts); tests pin the invariants.
+things already visible in the current conversation.
+
+TOOL_NAME, TOOL_DESCRIPTION, and PARAMETERS_SCHEMA are pinned byte-for-byte
+against the TypeScript twin (typescript/src/toolFormats.ts) by
+TestCrossBuildParity in tests/test_tool_formats.py, which reads that file's
+source. Editing any of the three here means editing it there in the same
+commit. The ENVELOPES are deliberately NOT pinned: the two google-genai SDKs
+disagree about casing, so this module emits function_declarations where the
+twin emits functionDeclarations.
 """
 
 from __future__ import annotations

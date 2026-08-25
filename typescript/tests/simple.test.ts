@@ -328,7 +328,6 @@ describe("defineAgent", () => {
       actions: [
         new Action({
           id: "menu",
-          behavior: "b",
           probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
         }),
       ],

@@ -61,7 +61,7 @@ class Capability(BaseModel):
     as Seam-B contract #1, a structural ``model_fields`` diff — see
     ``scripts/check_sdk_schema.py``). Do NOT add builder-local fields here.
 
-    For a *verifiable* capability (behavior contract + probe), declare a
+    For a *verifiable* capability (one carrying a probe), declare a
     :class:`gjallar.capabilities.CapabilitySpec` instead — that carries the
     builder-local metadata and never touches the card. ``serve()`` accepts plain
     strings, dicts, ``Capability``, and ``CapabilitySpec`` interchangeably.

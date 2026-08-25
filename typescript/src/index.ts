@@ -50,7 +50,7 @@ export type {
 
 // Protocol models (used by class-based GjallarAgent agents).
 // Capability = wire model (id/name/description/tags); CapabilitySpec = the
-// rich, builder-local primitive that carries behavior + probe (never on the
+// rich primitive that carries the probe (never on the
 // card).
 export type { Capability, InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
 

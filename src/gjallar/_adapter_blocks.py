@@ -1,10 +1,11 @@
 """Per-framework adapter-template fallback blocks.
 
-When the hosted analyzer can't identify a concrete import line for the
-user's existing agent (multi-agent project, ambiguous module layout,
-private import path the LLM couldn't see), we drop one of these blocks
-into the rendered ``gjallar_deploy.py`` so the user has a clear
-"replace this" anchor with a working example.
+``wrap`` does not try to work out where the operator's agent lives — it
+drops one of these blocks into the rendered ``gjallar_deploy.py`` so the
+user has a clear "replace this" anchor with a working example for their
+framework. Guessing the import was what the hosted analyzer used to do;
+a wrong guess reads as a working line and fails at import time, which is
+worse than a TODO that cannot be mistaken for finished.
 
 Extracted from ``cli.py`` so the wrap-rendering machinery's text fixtures
 live next to the framework registry rather than inside the CLI flow.
@@ -36,9 +37,9 @@ from __future__ import annotations
 # The cost (shadowing) is worse than the benefit (package-prefixed
 # imports), so we don't take it.
 #
-# If the analyzer LLM ever outputs a package-prefixed import line for an
-# agent in a monorepo, fix it at the analyzer (rewrite to sibling style
-# during render). DO NOT bring back parent-injection here.
+# DO NOT bring back parent-injection here: if a package-prefixed import
+# is ever needed for an agent in a monorepo, rewrite it to sibling style
+# during render instead.
 _IMPORT_BOOTSTRAP = (
     "# Run-anywhere import bootstrap: make sibling imports (e.g.,\n"
     "# ``from agent import handler``) resolve whether this file is\n"
@@ -57,55 +58,47 @@ _IMPORT_BOOTSTRAP = (
 )
 
 
-# When the analyzer returns agent_import_line=None (multi-agent project,
-# ambiguous, or LLM couldn't identify), we fall back to the per-framework
-# TODO + example + YOUR_MODULE placeholder block that ships in every
-# template.
+# Every render uses one of these: the per-framework TODO + example +
+# YOUR_MODULE placeholder block that ships in every template.
 _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
     "google-adk": (
-        "# TODO (1 of 1): point this import at your existing ADK agent.\n"
+        "# TODO (1 of 2): point this import at your existing ADK agent.\n"
         "# Example:\n"
         "#     from app.agents.menu_agent import root_agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
     "google-adk-handler": (
-        "# TODO (1 of 1): point this import at your existing handler callable.\n"
+        "# TODO (1 of 2): point this import at your existing handler callable.\n"
         "# Example:\n"
         "#     from agent import handler as my_agent\n"
         "from YOUR_MODULE import YOUR_HANDLER as my_agent  # noqa"
     ),
     "langgraph": (
-        "# TODO (1 of 1): point this import at your compiled LangGraph workflow.\n"
+        "# TODO (1 of 2): point this import at your compiled LangGraph workflow.\n"
         "# Example:\n"
         "#     from app.graph import workflow as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
     "crewai": (
-        "# TODO (1 of 1): point this import at your CrewAI Crew instance.\n"
+        "# TODO (1 of 2): point this import at your CrewAI Crew instance.\n"
         "# Example:\n"
         "#     from app.crew import support_crew as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
     "openai-assistants": (
-        "# TODO (1 of 1): point this import at your OpenAI Assistant ID lookup.\n"
+        "# TODO (1 of 2): point this import at your OpenAI Assistant ID lookup.\n"
         "# Example:\n"
         "#     from app.assistant import assistant_id as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
     "bedrock": (
-        "# TODO (1 of 1): point this import at your Bedrock AgentCore config.\n"
+        "# TODO (1 of 2): point this import at your Bedrock AgentCore config.\n"
         "# Example:\n"
         "#     from app.config import bedrock_agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
-    "http": (
-        "# TODO (1 of 1): point this at your existing HTTP endpoint base URL.\n"
-        "# Example:\n"
-        "#     from os import environ; my_agent = environ['AGENT_BASE_URL']\n"
-        "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
-    ),
     "custom": (
-        "# TODO (1 of 1): point this import at your existing agent.\n"
+        "# TODO (1 of 2): point this import at your existing agent.\n"
         "# Example:\n"
         "#     from app.my_agent import agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
@@ -113,21 +106,19 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
 }
 
 
-def _render_agent_import_block(framework: str, llm_import_line: str | None) -> str:
+def _render_agent_import_block(framework: str) -> str:
     """Resolve the {agent_import_block} placeholder for the adapter template.
 
     Always prepends ``_IMPORT_BOOTSTRAP`` so the operator's existing-agent
-    import resolves regardless of cwd / launch style.
+    import resolves regardless of cwd / launch style, then emits the
+    per-framework TODO + example + placeholder block.
 
-    If the analyzer LLM detected a concrete import line, use it (single line
-    + ``# noqa`` to silence the F401 linter warning about unused-looking
-    import). Otherwise fall back to the per-framework TODO + example +
-    placeholder block so the user knows what to fill in.
+    This used to take an optional import line proposed by the hosted
+    analyzer and inline it instead of the TODO. Nothing proposes one now,
+    so the parameter is gone rather than left as an argument no caller can
+    fill.
     """
-    if llm_import_line and llm_import_line.strip():
-        body = f"{llm_import_line.strip()}  # noqa"
-    else:
-        body = _AGENT_IMPORT_FALLBACK_BLOCKS.get(
-            framework, _AGENT_IMPORT_FALLBACK_BLOCKS["custom"]
-        )
+    body = _AGENT_IMPORT_FALLBACK_BLOCKS.get(
+        framework, _AGENT_IMPORT_FALLBACK_BLOCKS["custom"]
+    )
     return f"{_IMPORT_BOOTSTRAP}\n{body}"

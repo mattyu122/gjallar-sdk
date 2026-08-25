@@ -190,7 +190,7 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   }
 
   // Split declared capabilities into the card-shape list (unchanged wire)
-  // and the builder-local verification registry (behavior + probe). The
+  // and the builder-local verification registry (the probe). The
   // registry is never serialized into the card — see normalizeCapabilities.
   const [normalizedCaps, capabilitySpecs] = normalizeCapabilities(opts.capabilities);
 

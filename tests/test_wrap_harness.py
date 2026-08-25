@@ -8,7 +8,7 @@ import tempfile
 
 import pytest
 
-from gjallar.adapters import ADAPTER_TEMPLATES
+from gjallar.adapters import ADAPTER_TEMPLATES, render_actions_literal
 
 
 def _render(framework: str) -> str:
@@ -18,7 +18,7 @@ def _render(framework: str) -> str:
         name_slug="bella",
         description=repr("An agent"),
         industry=repr("restaurant"),
-        capabilities=repr(["reservations", "menu"]),
+        actions_block=render_actions_literal(["reservations", "menu"]),
         agent_import_block="# TODO: import your agent\nmy_agent = None",
     )
 

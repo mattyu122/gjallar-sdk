@@ -1,9 +1,8 @@
 """Terminal color + line-formatter helpers for the CLI surface.
 
-Extracted from ``cli.py`` so multiple CLI submodules (e.g.
-``_proposal_editor``) can share the ANSI codes + formatter helpers
-without re-importing the entire ``cli`` module (which would invite
-circular imports as the file grows).
+Extracted from ``cli.py`` so multiple CLI submodules can share the ANSI
+codes + formatter helpers without re-importing the entire ``cli`` module
+(which would invite circular imports as the file grows).
 
 Zero external dependencies — ANSI codes work on every modern terminal
 (macOS, Linux, Windows Terminal, iTerm2). When stdout isn't a TTY (piped

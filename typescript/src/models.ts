@@ -36,7 +36,7 @@ export interface AgentContext {
  * Seam-B contract #1 — see `scripts/check_sdk_schema.py`). Do NOT add
  * builder-local fields here.
  *
- * For a *verifiable* capability (behavior contract + probe), declare a
+ * For a *verifiable* capability (one carrying a probe), declare a
  * `CapabilitySpec` (see `capabilities.ts`) instead — that carries the
  * builder-local metadata and never touches the card. The simple API accepts
  * plain strings, dicts, `Capability`, and `CapabilitySpec` interchangeably.

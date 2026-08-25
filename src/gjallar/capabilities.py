@@ -1,12 +1,11 @@
 """Verifiable-capability primitive — the SDK-local "feature list as harness
 primitive" (lecture-08).
 
-A capability carries three inseparable things: a behavior contract (what "done"
-means), a verification probe (how to prove it), and a gated state. The probe and
-behavior are the *builder's* harness — internal verification metadata — so they
-are **never serialized into the agent card** (see ``normalize_capabilities``).
-Only the harness (the probe runner), never the declarer, may move a capability
-to ``PASSING``.
+A capability carries two things: a verification probe (how to prove it) and a
+gated state. The probe is the *builder's* harness — internal verification
+metadata — so it is **never serialized into the agent card** (see
+``normalize_capabilities``). Only the harness (the probe runner), never the
+declarer, may move a capability to ``PASSING``.
 """
 
 from __future__ import annotations
@@ -117,17 +116,25 @@ class Probe:
 
 @dataclass(frozen=True)
 class CapabilitySpec:
-    """A capability's builder-local verification metadata. Lives in the agent's
-    spec registry, never in the card."""
+    """A capability's verification metadata: the probe, plus the card copy.
+
+    Dropped in 0.10: a ``behavior`` string that restated in English what the
+    probe already asserts. It reached nothing — not the card, not the wire,
+    not the probe output — and nothing checked it against the probe it
+    described, so it could drift silently. The probe is the statement of what
+    is proven; it is executable and cannot drift from itself.
+    """
 
     id: str
-    behavior: str = ""
     probe: Probe | None = None
-    # Human-readable card copy. Unlike ``behavior`` (builder-local, describes
-    # what the probe verifies), this IS emitted onto the wire card — it feeds
-    # the registry's capability embedding, so declaring a probe must never
-    # cost an agent its description.
+    # Human-readable card copy, emitted onto the wire card. It feeds the
+    # registry's capability embedding, so declaring a probe must never cost
+    # an agent its description.
     description: str = ""
+    # Also embedded. The registry builds each capability's vector from
+    # "name. description. tags", so these are search terms, not labels —
+    # the words a customer would use that the description might not contain.
+    tags: tuple[str, ...] = ()
 
     @property
     def state(self) -> CapabilityState:
@@ -141,26 +148,27 @@ class CapabilitySpec:
 
 @dataclass(frozen=True)
 class Action:
-    """A capability grown into an app 'intent': the ``CapabilitySpec`` verification
-    surface (behavior + probe) plus packaging metadata (``scopes``). The rich,
-    builder-local primitive — these never go on the wire ``Capability`` model.
+    """A capability grown into an app 'intent': the ``CapabilitySpec``
+    verification surface (the probe) plus packaging metadata (``scopes``).
 
-    ``description`` and ``scopes`` ARE emitted onto the card (the description
-    feeds the registry's capability embedding; scopes surface the permissions
-    an action needs); ``behavior``/``probe`` stay registry-only.
+    ``description``, ``tags`` and ``scopes`` ARE emitted onto the card. The
+    registry embeds each capability as "name. description. tags", so those two
+    are the entire semantic signal this capability carries on the network;
+    scopes surface the permissions an action needs. ``probe`` stays
+    registry-only.
     Pricing is intentionally NOT modeled yet — agents prove usage first; a
     settlement/pricing layer (AP2/x402) is a later, separate increment.
     """
 
     id: str
-    behavior: str = ""
     probe: Probe | None = None
     scopes: tuple[str, ...] = ()
-    # Card copy. Distinct from ``behavior``: behavior describes what the probe
-    # verifies (builder-local), description is what the network shows and
-    # embeds. Without this, attaching a probe silently downgraded a capability
-    # from {id, name, description} to {id, name} and hurt discoverability.
+    # Card copy — what the network shows and embeds. Without this, attaching
+    # a probe silently downgraded a capability from {id, name, description}
+    # to {id, name} and hurt discoverability.
     description: str = ""
+    # Embedded alongside description — see the class docstring.
+    tags: tuple[str, ...] = ()
 
     @property
     def state(self) -> CapabilityState:
@@ -177,44 +185,61 @@ def normalize_capabilities(items) -> tuple[list[dict], dict[str, CapabilitySpec]
     """Split declared capabilities into ``(card_dicts, spec_registry)``.
 
     Accepts ``str | dict | CapabilitySpec | Capability`` (pydantic). The card
-    list keeps the existing ``{id, name, description?}`` shape; ``behavior`` and
-    ``probe`` go ONLY into the registry so the wire card is byte-unchanged
-    (Seam B). The registry is keyed by capability id.
+    list keeps the ``{id, name, description?, tags?}`` shape; ``probe`` goes
+    ONLY into the registry so the wire card stays a subset of the
+    server's ``GjallarCapability`` (Seam B). The registry is keyed by
+    capability id.
+
+    EVERY branch below must carry ``description`` and ``tags`` through when
+    they are present. The registry embeds each capability as
+    ``"name. description. tags"``, so a field dropped here is not a cosmetic
+    loss — it is semantic signal the capability never gets, and the agent goes
+    unfound for requests it could have served. ``tags`` was silently dropped in
+    all five branches until 0.10 even though both the wire model and the
+    server's schema declared it, which is exactly the kind of gap a structural
+    ``model_fields`` diff cannot catch.
     """
     card: list[dict] = []
     registry: dict = {}
     for c in items or []:
         if isinstance(c, str):
+            # A bare string embeds as its title-cased id and nothing else.
             card.append({"id": c, "name": _title(c)})
             continue
         if isinstance(c, Action):
-            # Action = CapabilitySpec + scopes. description/scopes ARE emitted
-            # onto the card; behavior/probe stay registry-only.
+            # Action = CapabilitySpec + scopes. description/tags/scopes ARE
+            # emitted onto the card; probe stays registry-only.
             entry: dict = {"id": c.id, "name": _title(c.id)}
             if c.description:
                 entry["description"] = c.description
+            if c.tags:
+                entry["tags"] = list(c.tags)
             if c.scopes:
                 entry["scopes"] = list(c.scopes)
             card.append(entry)
-            if c.probe is not None or c.behavior:
+            if c.probe is not None:
                 registry[c.id] = c  # Action is probe-compatible (.probe)
             continue
         if isinstance(c, CapabilitySpec):
             entry = {"id": c.id, "name": _title(c.id)}
             if c.description:
                 entry["description"] = c.description
+            if c.tags:
+                entry["tags"] = list(c.tags)
             card.append(entry)
-            if c.probe is not None or c.behavior:
+            if c.probe is not None:
                 registry[c.id] = c
             continue
         # pydantic Capability (the WIRE model) — duck-typed via model_fields to
         # avoid an import cycle with models.py. It carries no builder-local
-        # behavior/probe, so it only ever becomes a card entry, never a registry
+        # probe, so it only ever becomes a card entry, never a registry
         # spec. (Rich/verifiable declarations use CapabilitySpec, handled above.)
         if hasattr(c, "model_fields") and hasattr(c, "id"):
             entry = {"id": c.id, "name": getattr(c, "name", "") or _title(c.id)}
             if getattr(c, "description", ""):
                 entry["description"] = c.description
+            if getattr(c, "tags", None):
+                entry["tags"] = list(c.tags)
             card.append(entry)
             continue
         if isinstance(c, dict):
@@ -223,6 +248,8 @@ def normalize_capabilities(items) -> tuple[list[dict], dict[str, CapabilitySpec]
             entry = {"id": c["id"], "name": c.get("name", _title(c["id"]))}
             if c.get("description"):
                 entry["description"] = c["description"]
+            if c.get("tags"):
+                entry["tags"] = list(c["tags"])
             card.append(entry)
             continue
         raise TypeError(

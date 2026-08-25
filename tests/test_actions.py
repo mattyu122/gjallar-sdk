@@ -20,7 +20,6 @@ from gjallar.capabilities import (
 def test_action_is_capabilityspec_compatible():
     a = Action(
         id="book",
-        behavior="book a table",
         probe=Probe(example_input="book for 2", expect=Probe.contains("confirm")),
         scopes=("calendar:write",),
     )
@@ -44,15 +43,14 @@ def test_action_has_no_price_attribute():
 def test_action_emits_scopes_into_card_and_registry():
     card, registry = normalize_capabilities([
         Action(
-            id="book", behavior="book a table",
-            probe=Probe(example_input="book", expect=Probe.contains("ok")),
+            id="book", probe=Probe(example_input="book", expect=Probe.contains("ok")),
             scopes=("calendar:write",),
         ),
         "menu",  # plain capability: no scopes
     ])
     book = next(c for c in card if c["id"] == "book")
     assert book["scopes"] == ["calendar:write"]
-    assert "behavior" not in book and "probe" not in book
+    assert "probe" not in book
     assert "price" not in book  # pricing removed — never on the card
 
     menu = next(c for c in card if c["id"] == "menu")
@@ -63,7 +61,6 @@ def test_action_emits_scopes_into_card_and_registry():
 
 def test_action_without_scopes_emits_clean_card_entry():
     card, _ = normalize_capabilities([
-        Action(id="menu", behavior="b",
-               probe=Probe(example_input="x", expect=Probe.contains("ok"))),
+        Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok"))),
     ])
     assert card == [{"id": "menu", "name": "Menu"}]  # no empty scopes/price keys

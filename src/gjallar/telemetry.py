@@ -23,14 +23,14 @@ from uuid import UUID, uuid4
 
 import httpx
 
-# Telemetry endpoint resolution mirrors ``analyzer._api_base()`` so
+# Telemetry endpoint resolution mirrors ``_api_base._api_base()`` so
 # both subsystems point at the same environment per-invocation:
 #   1. ``GJALLAR_TELEMETRY_ENDPOINT`` — explicit URL override
 #   2. ``GJALLAR_ENV=production`` — production shortcut
 #   3. Default — localhost (pre-PMF; see CHANGELOG 0.9.1 + 0.9.2)
 #
 # Operators who set ``GJALLAR_ENV=production`` in their shell get
-# BOTH the analyzer AND telemetry pointing at production with one
+# BOTH the API client AND telemetry pointing at production with one
 # env-var flip. Without it, both stay on localhost.
 _DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
 _PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallar.io/api/v1/sdk/telemetry"
@@ -42,7 +42,7 @@ HTTP_TIMEOUT_S = 2.0
 
 def _resolve_telemetry_endpoint() -> str:
     """Resolve the telemetry endpoint using the same rules as
-    ``analyzer._api_base()`` for symmetry. See module docstring."""
+    ``gjallar._api_base._api_base()`` for symmetry. See module docstring."""
     explicit = os.environ.get("GJALLAR_TELEMETRY_ENDPOINT")
     if explicit:
         return explicit

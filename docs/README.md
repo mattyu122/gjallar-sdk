@@ -72,11 +72,10 @@ gjallar publish   probe-gated registration onto the network
 gjallar spec      print the protocol spec
 ```
 
-**Login is only required for AI auto-generate during `wrap`** — the hosted
-analyzer that reads your repo and proposes name / description / capabilities.
-Everything else (`init`, `dev`, `verify`, `publish`) needs no auth; `publish`
-posts to a public endpoint where the server fetches and verifies your card
-itself. Pass `--no-llm` to `wrap` to stay fully offline.
+**`wrap` and `verify` require a login; `init`, `dev` and `spec` do not.**
+For `wrap` this is attribution, not authorisation — it makes no request of
+its own, reads none of your source and uploads nothing. `publish` posts to a
+public endpoint where the server fetches and verifies your card itself.
 
 ---
 

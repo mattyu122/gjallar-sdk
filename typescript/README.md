@@ -201,8 +201,7 @@ const app = await agent.createApp(); // { handler, listen } — node:http Reques
 
 Wire-aligned with Python `gjallar` 0.16.1. The Python-ecosystem features
 (`gjallar wrap` framework templates, `init`/`dev`/`spec` scaffolding, the
-bundled LLM provider helpers, the project analyzer) are not part of this
-port; `defineAgent({ brain })` is the wrap pattern for JS frameworks.
+bundled LLM provider helpers) are not part of this port; `defineAgent({ brain })` is the wrap pattern for JS frameworks.
 
 ## License
 

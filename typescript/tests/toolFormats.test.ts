@@ -1,8 +1,13 @@
 /**
  * Twin of tests/test_tool_formats.py — same invariants, same boundaries,
- * same single-source-of-truth property. The cross-language check at the
- * bottom reads the PYTHON module off disk and pins both registries equal,
- * so the two languages cannot drift without a red build.
+ * same single-source-of-truth property. The cross-language block at the
+ * bottom reads the PYTHON module off disk and pins the registry AND the
+ * three values that reach the model — tool name, description, parameter
+ * schema — so the two languages cannot drift without a red build.
+ *
+ * Its mirror lives in the Python suite and is the load-bearing half: CI runs
+ * `npm test` only when `typescript/**` changes, so a Python-only rename never
+ * reaches this file. pytest has no such path filter.
  */
 
 import { describe, expect, it } from "vitest";
@@ -173,10 +178,67 @@ describe("model namespace", () => {
 });
 
 describe("cross-language parity", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const PY = readFileSync(join(here, "../../src/gjallar/tool_formats.py"), "utf-8");
+
+  /**
+   * Join a Python implicit-concatenation block into the string it evaluates to:
+   *
+   *     NAME = (
+   *         "part one "
+   *         "part two"
+   *     )
+   *
+   * These literals contain apostrophes but never a double quote, so scanning
+   * for `"..."` runs is exact. A miss throws rather than returning "" — a
+   * silent empty extraction would be the one way this check could go green
+   * while proving nothing.
+   */
+  const pyJoinedString = (name: string): string => {
+    const block = PY.match(new RegExp(String.raw`^${name} = \(([\s\S]*?)\n\)`, "m"))?.[1];
+    if (block === undefined) throw new Error(`${name} not found in tool_formats.py`);
+    const parts = [...block.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+    if (parts.length === 0) throw new Error(`${name} matched but held no string literals`);
+    return parts.join("");
+  };
+
+  it("tool name is the same literal in both builds", () => {
+    // The wire name developers branch on, and the name frameworks register
+    // when they ingest recallToolFunction() / recall_tool_function(). A
+    // one-sided rename would ship two different tools under one documented name.
+    const pyName = PY.match(/^TOOL_NAME = "([^"]+)"/m)?.[1];
+    expect(pyName, "TOOL_NAME not found in tool_formats.py").toBeDefined();
+    expect(pyName).toBe(TOOL_NAME);
+  });
+
+  it("tool description is the same prose in both builds", () => {
+    // tool_formats.py calls this "the load-bearing part" — it is what makes a
+    // model call the tool at the right moments and skip it for things already
+    // in the current conversation. Each suite separately asserts its own copy
+    // keeps three phrases; only this pins the two copies to each other.
+    expect(pyJoinedString("TOOL_DESCRIPTION")).toBe(TOOL_DESCRIPTION);
+  });
+
+  it("parameter schema is the same JSON in both builds", () => {
+    // The envelopes legitimately differ (Python emits snake_case
+    // function_declarations for the Python google-genai SDK, TypeScript emits
+    // camelCase for the JS one), so whole-envelope equality is the WRONG
+    // invariant. What both builds must hand the model identically is the
+    // schema embedded inside every envelope.
+    const block = PY.match(/^PARAMETERS_SCHEMA: dict\[str, Any\] = (\{[\s\S]*?\n\})/m)?.[1];
+    if (block === undefined) throw new Error("PARAMETERS_SCHEMA not found in tool_formats.py");
+    const json = block
+      // Python permits the trailing comma JSON forbids. Stripped BEFORE the
+      // description is substituted in, so free prose is never rewritten.
+      .replace(/,(\s*[}\]])/g, "$1")
+      .replace("_QUERY_DESCRIPTION", JSON.stringify(pyJoinedString("_QUERY_DESCRIPTION")));
+    // JSON.parse throwing IS the guard here: a mis-extraction fails the test
+    // loudly instead of comparing two things that happen to both be empty.
+    expect(JSON.parse(json)).toEqual(PARAMETERS_SCHEMA);
+  });
+
   it("registry equals the Python module's, key for key", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const py = readFileSync(join(here, "../../src/gjallar/tool_formats.py"), "utf-8");
-    const block = py.match(/PROVIDER_FORMATS: dict\[str, str\] = \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const block = PY.match(/PROVIDER_FORMATS: dict\[str, str\] = \{([\s\S]*?)\n\}/)?.[1] ?? "";
     const pyReg: Record<string, string> = {};
     for (const m of block.matchAll(/"([\w.-]+)":\s*"([\w-]+)"/g)) pyReg[m[1]!] = m[2]!;
     expect(Object.keys(pyReg).length).toBeGreaterThan(30); // the regex actually matched

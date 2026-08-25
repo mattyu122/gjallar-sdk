@@ -127,7 +127,6 @@ describe("Action", () => {
   it("is CapabilitySpec-compatible (probe + state) and carries scopes", () => {
     const a = new Action({
       id: "book",
-      behavior: "book a table",
       probe: new Probe({ exampleInput: "book for 2", expect: Probe.contains("confirm") }),
       scopes: ["calendar:write"],
     });
@@ -155,7 +154,6 @@ describe("normalizeCapabilities", () => {
       { id: "hours", name: "Hours" },
       new CapabilitySpec({
         id: "reservations",
-        behavior: "book a table",
         probe: new Probe({ exampleInput: "book for 2", expect: Probe.contains("confirm") }),
       }),
     ]);
@@ -190,19 +188,54 @@ describe("normalizeCapabilities", () => {
     expect(normalizeCapabilities([])).toEqual([[], {}]);
   });
 
-  it("keeps dict name verbatim, titles a missing one, and drops non-card keys", () => {
+  it("keeps dict name verbatim, titles a missing one, and carries tags through", () => {
     const [card] = normalizeCapabilities([
       { id: "x", name: "X", description: "thing" },
       { id: "table_service" },
-      // Wire-Capability-shaped input: tags are NOT part of the normalized
-      // card entry (Python drops them too).
+      // Wire-Capability-shaped input. `tags` MUST survive: the registry
+      // embeds each capability as "name. description. tags", so dropping
+      // them silently costs the agent a third of its search signal. This
+      // assertion asserted the opposite until 0.10, citing the matching
+      // Python bug as justification.
       { id: "hours", description: "opening hours", tags: ["info"] },
     ]);
     expect(card).toEqual([
       { id: "x", name: "X", description: "thing" },
       { id: "table_service", name: "Table Service" },
-      { id: "hours", name: "Hours", description: "opening hours" },
+      { id: "hours", name: "Hours", description: "opening hours", tags: ["info"] },
     ]);
+  });
+
+  it("carries tags onto the card from an Action and a CapabilitySpec", () => {
+    const [card, registry] = normalizeCapabilities([
+      new Action({
+        id: "reservations",
+        description: "Book, change or cancel a table.",
+        tags: ["restaurant", "booking"],
+        probe: new Probe({ exampleInput: "book", expect: Probe.contains("confirm") }),
+      }),
+      new CapabilitySpec({ id: "menu", description: "Today's menu.", tags: ["food"] }),
+    ]);
+    expect(card).toEqual([
+      {
+        id: "reservations",
+        name: "Reservations",
+        description: "Book, change or cancel a table.",
+        tags: ["restaurant", "booking"],
+      },
+      { id: "menu", name: "Menu", description: "Today's menu.", tags: ["food"] },
+    ]);
+    // The probe stays builder-local — never on the card. A probe is also
+    // now the ONLY way into the registry: until 0.10 a `behavior` string
+    // with no probe was enough, which let a capability past publish's
+    // first gate only to fail later as unverifiable.
+    expect(card.some((c) => "probe" in c)).toBe(false);
+    expect(Object.keys(registry)).toContain("reservations");
+  });
+
+  it("omits tags entirely when none are declared", () => {
+    const [card] = normalizeCapabilities([new Action({ id: "x", description: "d" })]);
+    expect(card).toEqual([{ id: "x", name: "X", description: "d" }]);
   });
 
   it("omits empty-string descriptions from dict entries", () => {
@@ -210,11 +243,10 @@ describe("normalizeCapabilities", () => {
     expect(card).toEqual([{ id: "x", name: "X" }]);
   });
 
-  it("emits CapabilitySpec description onto the card, never behavior/probe", () => {
+  it("emits CapabilitySpec description onto the card, never the probe", () => {
     const [card, registry] = normalizeCapabilities([
       new CapabilitySpec({
         id: "reservations",
-        behavior: "book a table",
         description: "Books tables at the restaurant",
         probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
       }),
@@ -229,7 +261,7 @@ describe("normalizeCapabilities", () => {
     expect(Object.keys(registry)).toEqual(["reservations"]);
   });
 
-  it("registers a spec only when it carries behavior or a probe", () => {
+  it("registers a spec only when it carries a probe", () => {
     const [card, registry] = normalizeCapabilities([
       new CapabilitySpec({ id: "menu", description: "just card copy" }),
     ]);
@@ -243,7 +275,6 @@ describe("normalizeCapabilities", () => {
     const [card, registry] = normalizeCapabilities([
       new Action({
         id: "book",
-        behavior: "book a table",
         probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
         scopes: ["calendar:write"],
       }),
@@ -251,7 +282,7 @@ describe("normalizeCapabilities", () => {
     ]);
     const book = card.find((c) => c.id === "book");
     expect(book?.scopes).toEqual(["calendar:write"]);
-    expect(book && "behavior" in book).toBe(false);
+    expect(book && "probe" in book).toBe(false);
     expect(book && "probe" in book).toBe(false);
     expect(book && "price" in book).toBe(false); // pricing removed — never on the card
 
@@ -266,7 +297,6 @@ describe("normalizeCapabilities", () => {
     const [card] = normalizeCapabilities([
       new Action({
         id: "menu",
-        behavior: "b",
         probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
       }),
     ]);

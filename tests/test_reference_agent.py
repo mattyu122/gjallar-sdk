@@ -37,7 +37,7 @@ def test_reference_agent_card_unchanged_by_probes(monkeypatch):
     # builder-local verification metadata must not leak onto the wire
     import json
 
-    assert "behavior" not in json.dumps(card)
+    assert "probe" not in json.dumps(card)
     assert "probe" not in json.dumps(card)
     assert {c["id"] for c in card["capabilities"]} == {"menu", "reservations", "operating_hours"}
 

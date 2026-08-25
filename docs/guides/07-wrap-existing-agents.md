@@ -104,17 +104,18 @@ falls back to `custom`.
 | Custom | blank-slate fallback |
 
 Override with `--framework <name>`. If your agent lives behind a URL rather than
-in this repo, detection cannot help — pass `--framework http`.
+in this repo, detection cannot help — use `--framework custom` and have the
+generated handler call your endpoint over HTTP (or mount the routes into your
+existing app with `build_agent(...).create_app()`).
 
-### Fully offline
+### Passing metadata up front
 
-The default path calls a hosted analyzer that reads your repo and proposes
-name / description / capabilities, which triggers a device-code login. To skip
-it entirely:
+`wrap` asks for name, description and capabilities when you pass none. Give
+them as flags to skip the prompts — useful in CI, and the only way to run it
+non-interactively:
 
 ```bash
 gjallar wrap \
-  --no-llm \
   --framework custom \
   --name "TableTalk" \
   --description "Recommends restaurants and books tables by cuisine, neighbourhood and price range." \
@@ -122,13 +123,14 @@ gjallar wrap \
   --industry dining
 ```
 
-`--dry-run` shows the proposal and writes nothing. `--review` prompts before
-writing.
+`--dry-run` renders the adapter and reports where it would go, without
+writing the file.
 
-> **Analyzer privacy.** File content is held in memory for one request and never
-> persisted — not client-side, not in the DB. Secret-matching files are skipped
-> client-side *and* rescanned server-side (load-bearing, since the SDK is open
-> source). The scan logs path and pattern name only, never the matched text.
+> **`wrap` reads nothing.** It renders a template from the values you supply.
+> Up to 0.9.x it uploaded a slice of your project to a hosted analyzer; that
+> is removed. If you want something to read the repo and draft these values,
+> use a coding agent running locally — see the prompt at
+> <https://gjallar.io/docs>.
 
 ### What it writes
 
@@ -182,7 +184,8 @@ agent = define_agent(
     actions=[
         Action(
             id="restaurant_search",
-            behavior="Recommend specific restaurants for a cuisine and area",
+            description="Recommend specific restaurants for a cuisine and area",
+            tags=("restaurant", "recommendation", "cuisine"),
             probe=Probe(
                 example_input="Recommend a ramen restaurant in Shibuya",
                 expect=Probe.contains("ramen"),
@@ -202,9 +205,10 @@ Two properties worth knowing:
 
 - **Only the harness can mark an action `passing`.** The declarer cannot
   self-assert it. That is the point.
-- **`behavior` and `probe` never reach the card.** They are builder-side only.
-  `scopes` *are* emitted, so the network can surface what permissions an action
-  needs.
+- **The probe never reaches the card.** It is builder-side only.
+  `description`, `tags` and `scopes` *are* emitted — the first two are what the
+  network matches requests against, and `scopes` surfaces what permissions an
+  action needs.
 
 Capability strings also feed discovery. Thin capabilities are the most common
 cause of "my agent is on the network but never gets picked" — routing is
@@ -358,8 +362,8 @@ call; a cold start burns it and you silently lose selections you would have won.
 
 | Symptom | Cause / fix |
 |---|---|
-| `wrap` demands login | The analyzer needs auth. Use `--no-llm`, or complete the device-code flow |
-| Framework mis-detected | Pass `--framework` explicitly; use `http` for URL-hosted agents |
+| `wrap` demands login | The whole command is account-gated. Complete the device-code flow, or set `GJALLAR_API_TOKEN` in CI |
+| Framework mis-detected | Pass `--framework` explicitly; for URL-hosted agents use `custom` and call the endpoint from the handler |
 | Registration → `needs_fixes` | Run `gjallar verify` — usually the `/a2a` probe timing out on a cold agent |
 | `verify` reports an HTML 404 | Wrong server on that port |
 | Active on the network but never routed to | Not approved → never embedded. Check `/registry/applications` |
@@ -386,7 +390,7 @@ call; a cold start burns it and you silently lose selections you would have won.
 | Use when | No agent yet | Agent already works |
 | Writes | Whole project (`main.py`, `Dockerfile`, `.env.example`, `README.md`, `requirements.txt`) | **One file** (`gjallar_deploy.py`) |
 | Touches your files | N/A | **Never** |
-| Needs login | No | Only for AI auto-generate (`--no-llm` avoids it) |
+| Needs login | No | Yes — attribution only; nothing is uploaded |
 | Framework detection | N/A | Automatic, `--framework` overrides |
 
 Running `init` in a directory that already has code makes the CLI tell you to

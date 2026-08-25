@@ -4,12 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
-import tomllib
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
@@ -18,18 +15,13 @@ import pytest
 
 from gjallar import cli
 from gjallar import telemetry as telemetry_mod
-from gjallar.analyzer import AnalysisProposal
 from gjallar.cli import (
     _AGENT_IMPORT_FALLBACK_BLOCKS,
-    _edit_proposal_in_editor,
     _ok,
     _warn,
     _err,
     _hint,
-    _proposal_from_toml,
-    _proposal_to_toml,
     _render_agent_import_block,
-    _resolve_editor_command,
     _strip_ansi,
     cmd_login,
     cmd_logout,
@@ -697,9 +689,11 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     out = tmp_path / "gjallar_deploy.py"
     assert out.exists(), f"{framework} did not write the adapter file"
     text = out.read_text()
-    assert "from gjallar import define_agent" in text
+    assert "from gjallar import Action, Probe, define_agent" in text
     assert "name='Existing Agent'" in text
-    assert "['widgets']" in text
+    # The capability is promoted to a live probed Action, not a bare list.
+    assert "id='widgets'" in text
+    assert "Probe.contains" in text
     assert "industry='general'" in text
     # As of 0.7.0a2 the rendered file does NOT contain a system= kwarg or a
     # system_prompt variable — serve() at simple.py:212 doesn't accept it.
@@ -750,7 +744,7 @@ def test_cmd_wrap_tty_prompt_overwrite_yes(tmp_path, monkeypatch):
     rc = cli.cmd_wrap(_wrap_args())
     assert rc == 0
     # File was overwritten with the rendered template.
-    assert "from gjallar import define_agent" in target.read_text()
+    assert "from gjallar import Action, Probe, define_agent" in target.read_text()
     # The prompt MUST show both options explicitly. ``[N]`` alone is
     # ambiguous — the operator can't tell what to type.
     assert any("[Y/N]" in p for p in seen_prompts), (
@@ -879,7 +873,7 @@ def test_cmd_wrap_force_overwrites(tmp_path, monkeypatch):
     target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
     assert cli.cmd_wrap(_wrap_args(force=True)) == 0
-    assert "from gjallar import define_agent" in target.read_text()
+    assert "from gjallar import Action, Probe, define_agent" in target.read_text()
 
 
 def test_cmd_wrap_respects_custom_out_path(tmp_path, monkeypatch):
@@ -1173,7 +1167,7 @@ def test_cmd_init_does_not_emit_telemetry(tmp_path, monkeypatch):
 
 
 # ─────────────────────────────────────────────────────────────────
-# Hosted analyzer wiring in cmd_wrap
+# Account gate wiring in cmd_wrap
 # ─────────────────────────────────────────────────────────────────
 
 
@@ -1183,7 +1177,7 @@ def _make_wrap_namespace(**overrides) -> argparse.Namespace:
         framework="custom", name=None, description=None,
         capabilities=None, out=None, force=False,
         industry=None, system=None, no_llm=False,
-        review=False, dry_run=False,
+        dry_run=False,
     )
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
@@ -1201,74 +1195,19 @@ def _fake_token() -> "object":
     )
 
 
-def _valid_proposal_body() -> dict:
-    return {
-        "name": "AutoWrote",
-        "description": "Some description.",
-        "industry": "general",
-        "capabilities": ["a"],
-        "system_prompt": "Be helpful.",
-        "confidence": 0.85,
-    }
-
-
-def _patch_hosted_analyzer_post(monkeypatch, body, status=200):
-    """Route only /api/v1/sdk/analyze through a fake response.
-
-    Other POSTs (telemetry, etc.) get a 204 stub so they don't blow up.
-    """
-
-    class FakeResp:
-        def __init__(self, status_code, payload):
-            self.status_code = status_code
-            self._payload = payload
-            self.text = json.dumps(payload) if isinstance(payload, dict) else str(payload)
-
-        def json(self):
-            return self._payload
-
-    def fake_post(url, *, json, **kw):
-        if "/sdk/analyze" in url:
-            return FakeResp(status, body)
-        return FakeResp(204, {})
-
-    monkeypatch.setattr("httpx.post", fake_post)
-
-
-def test_cmd_wrap_hosted_when_token_present(tmp_path, monkeypatch):
-    """Token in ~/.config/gjallar/credentials.json → wrap calls hosted endpoint."""
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
-
-    (tmp_path / "README.md").write_text("# Test agent\nDoes things.")
-    (tmp_path / "main.py").write_text("import gjallar\n")
-
-    rc = cmd_wrap(_make_wrap_namespace())
-    assert rc == 0
-    written = (tmp_path / "gjallar_deploy.py").read_text()
-    assert "AutoWrote" in written
-
-
 @pytest.mark.auth_gate
 def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
-    """No token + auto-generate intent → device_login fires inline,
-    then the wrap continues with the freshly-issued token.
+    """No token → device_login fires inline, then the wrap continues.
 
-    Regression for the report where ``gjallar wrap`` silently degraded
-    to manual prompts ("Name [My Agent]:", "What do you solve?",
-    "Capabilities") whenever the user hadn't logged in. The user's
-    expectation is: force the browser login, then proceed — never ask
-    for manual input that would just produce garbage entries.
+    The gate covers the whole command, so this holds for every wrap
+    invocation regardless of flags. It is an attribution gate: since the
+    hosted analyzer was removed nothing here spends the issued token, but
+    the account that produced a deployed adapter is still worth knowing.
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
 
-    # 1st call to load_token (in the auth guard) returns None; 2nd call
-    # (inside _try_hosted_analyzer) returns the freshly issued token.
-    token_iter = iter([None, _fake_token()])
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: next(token_iter))
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
 
     login_calls: list[dict] = []
 
@@ -1277,9 +1216,9 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
         return _fake_token()
 
     monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
-    _forbid_input(monkeypatch, reason="forced login should bypass manual prompts")
+    answers = iter(["LoggedInAgent", "does a thing", "cap1"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
     (tmp_path / "README.md").write_text("# test")
     rc = cmd_wrap(_make_wrap_namespace())
@@ -1289,11 +1228,11 @@ def test_cmd_wrap_no_token_triggers_inline_login(tmp_path, monkeypatch, capsys):
     assert len(login_calls) == 1, "device_login should have been called exactly once"
     assert login_calls[0]["command_hint"] == "gjallar wrap"
     # Banner shown — confirms the auth guard's explanatory print fired.
-    # The gate now covers the whole command, not just auto-generate.
     assert "`gjallar wrap` needs you to log in" in out
-    # And the wrap actually wrote the file via the analyzer path.
+    # Login happened BEFORE the metadata prompts, and the file still got
+    # written from the answers rather than from anything proposed.
     written = (tmp_path / "gjallar_deploy.py").read_text()
-    assert "AutoWrote" in written
+    assert "LoggedInAgent" in written
 
 
 @pytest.mark.auth_gate
@@ -1488,7 +1427,8 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
         return fresh_token
     monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
 
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
+    answers = iter(["RetriedAgent", "does a thing", "cap1"])
+    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
     (tmp_path / "README.md").write_text("# test")
     rc = cmd_wrap(_make_wrap_namespace())
@@ -1499,337 +1439,43 @@ def test_cmd_wrap_revoked_token_retries_login(tmp_path, monkeypatch, capsys):
     assert len(login_calls) == 1
     assert "no longer valid" in out
     # And the analyzer ran successfully with the fresh token.
-    assert "AutoWrote" in (tmp_path / "gjallar_deploy.py").read_text()
-
-
-def test_cmd_wrap_analyzer_malformed_exits_without_manual(tmp_path, monkeypatch, capsys):
-    """Analyzer returns schema-invalid response → wrap exits 1, does NOT
-    fall through to manual Name/Description/Capabilities prompts.
-
-    Regression: the previous behaviour was silent degradation — after a
-    user explicitly invoked auto-generate (logged in, waited 10s for the
-    LLM), they'd suddenly be staring at three interactive prompts.
-    That's exactly the experience the wrap command is designed to avoid.
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    # 200 OK but missing required fields → schema-validation-failed.
-    _patch_hosted_analyzer_post(monkeypatch, {"name": "incomplete"})
-
-    _forbid_input(monkeypatch, reason="analyzer failure should not trigger manual flow")
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    assert rc == 1
-    assert "auto-generate failed" in out
-    assert not (tmp_path / "gjallar_deploy.py").exists()
-
-
-def test_cmd_wrap_analyzer_401_exits_without_manual(tmp_path, monkeypatch, capsys):
-    """A 401 from the hosted endpoint (token rejected mid-flight) →
-    exit 1 with the existing ``gjallar login`` hint; no manual prompts.
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, {"detail": "Unauthorized"}, status=401)
-
-    _forbid_input(monkeypatch, reason="401 from analyzer should not trigger manual flow")
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    captured = capsys.readouterr().out
-
-    assert rc == 1
-    # The analyzer helper still emits its own 401-specific hint.
-    assert "gjallar login" in captured
-    # And the wrap-level "auto-generate failed" line.
-    assert "auto-generate failed" in captured
-
-
-def test_cmd_wrap_analyzer_429_exits_without_manual(tmp_path, monkeypatch, capsys):
-    """Daily quota exhausted → exit 1, surface the reset hint, no
-    manual fallback. Auto-generate failed for a deterministic reason —
-    asking the user to type the metadata manually wouldn't unblock
-    auto-generate."""
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(
-        monkeypatch, {"detail": "daily_quota_exceeded"}, status=429,
-    )
-
-    _forbid_input(monkeypatch, reason="quota exhaustion should not trigger manual flow")
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    assert rc == 1
-    assert "daily limit" in out
-    assert "auto-generate failed" in out
-
-
-def test_cmd_wrap_analyzer_unconfigured_500_exits_without_manual(
-    tmp_path, monkeypatch, capsys,
-):
-    """Server-misconfigured 500 (e.g. analyzer_unconfigured because the
-    server is missing ANTHROPIC_API_KEY) → exit 1, no manual prompts.
-
-    This is the exact failure mode hit in local dev when the API .env
-    has the key but uvicorn was launched without exporting it — the
-    analyzer service raises AnalyzerError("server-misconfigured"), the
-    router returns 500 with detail='analyzer_unconfigured', and pre-fix
-    the SDK silently asked the user to type Name/Description/Capabilities.
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(
-        monkeypatch, {"detail": "analyzer_unconfigured"}, status=500,
-    )
-
-    _forbid_input(monkeypatch, reason="server misconfig should not trigger manual flow")
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    assert rc == 1
-    assert "auto-generate failed" in out
-    assert not (tmp_path / "gjallar_deploy.py").exists()
-
-
-def test_analyzing_log_shows_actual_api_base_url(tmp_path, monkeypatch, capsys):
-    """The "analyzing..." log must surface the ACTUAL API base URL —
-    not a hardcoded literal — so operators can spot misconfiguration.
-
-    Anti-regression: the previous behavior hardcoded ``api.gjallar.io``
-    in the log even when ``GJALLAR_API_BASE`` was overriding the URL
-    to point somewhere else (local dev stack, staging, or a stale
-    pointer at a website). Operators couldn't tell their override was
-    active. Real bug: a user hit a Next.js 404 page and the log
-    insisted "we hit api.gjallar.io" while actually hitting
-    `gjallar.io` (the marketing site).
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
-    # Return a valid proposal so we never get to error paths.
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
-    (tmp_path / "README.md").write_text("x")
-
-    cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    # Override URL appears verbatim in the analyzing-line:
-    assert "localhost:8000" in out, (
-        "analyzing-line must show the actual API URL, not the hardcoded "
-        f"api.gjallar.io literal. Got: {out!r}"
-    )
-    # Override status surfaced so the operator knows GJALLAR_API_BASE
-    # is active:
-    assert "GJALLAR_API_BASE" in out
-
-
-def test_cmd_wrap_analyzer_html_404_gives_diagnostic_hint(
-    tmp_path, monkeypatch, capsys,
-):
-    """When the analyzer 404s with an HTML body (real-world: operator's
-    GJALLAR_API_BASE points at a Next.js marketing site, OR the
-    production deployment is missing at the configured URL), the CLI
-    must surface a SPECIFIC hint telling them WHAT happened and HOW
-    to fix it — not just print the generic "server-error" line.
-
-    Anti-regression: don't lose the HTML-detection branch in
-    ``_try_hosted_analyzer``. Operators wasted hours guessing what
-    was wrong when the hint should have been one line: "your URL is
-    pointing at a website, not the API."
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    # GJALLAR_API_BASE override + HTML 404 response (real Next.js page).
-    monkeypatch.setenv("GJALLAR_API_BASE", "https://wrong-site.example")
-    _patch_hosted_analyzer_post(
-        monkeypatch,
-        "<!DOCTYPE html><html><body>Unhandled Thrown Response!</body></html>",
-        status=404,
-    )
-    _forbid_input(monkeypatch, reason="non-TTY hard exit; no fallback")
-    (tmp_path / "README.md").write_text("x")
-
-    cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    # The specific "you hit a website, not the API" diagnostic must fire.
-    assert "HTML, not JSON" in out
-    # The URL we hit must be named explicitly so the operator can act on it.
-    assert "wrong-site.example" in out
-    # The override-specific recovery hint must surface (unset GJALLAR_API_BASE).
-    assert "unset GJALLAR_API_BASE" in out
-
-
-def test_looks_like_html_response_recognizes_common_patterns():
-    """Unit test for the HTML detection heuristic. Must match every
-    HTML page shape we've seen in real failure modes:
-      * Next.js error pages
-      * Apache / nginx default 404s
-      * Cloudflare proxy error pages
-      * Plain ``<html>`` without DOCTYPE
-      * The analyzer's wrapped form ``unexpected HTTP 404: <!DOCTYPE...``
-    AND must NOT match JSON, plain text, or empty bodies.
-    """
-    from gjallar.cli import _looks_like_html_response
-
-    # HTML — should match
-    assert _looks_like_html_response("<!DOCTYPE html><html><body>404</body></html>")
-    assert _looks_like_html_response("<!doctype html PUBLIC ...><html>")
-    assert _looks_like_html_response("<html lang='en'><head></head><body></body></html>")
-    assert _looks_like_html_response("  \n  <!DOCTYPE html>")  # leading whitespace
-    assert _looks_like_html_response("<HTML><BODY>upper</BODY></HTML>")  # caps
-    # Critical: the analyzer wraps HTML responses with a prefix —
-    # detection must still fire on this form. This is the exact case
-    # the wrap CLI surfaces to the user.
-    assert _looks_like_html_response(
-        "unexpected HTTP 404: <!DOCTYPE html><html><body>Unhandled "
-        "Thrown Response!</body></html>"
-    )
-
-    # Not HTML — should NOT match
-    assert not _looks_like_html_response('{"error": "not found"}')
-    assert not _looks_like_html_response("plain text 404")
-    assert not _looks_like_html_response("")
-    assert not _looks_like_html_response("404 Not Found")
-
-
-def test_cmd_wrap_analyzer_500_falls_back_to_manual_in_tty(tmp_path, monkeypatch):
-    """Transient analyzer failure (5xx, 404 with HTML body, etc.) IN A TTY
-    falls back to interactive manual prompts. The original behavior
-    (hard exit + "re-run with --no-llm --name X --description Y") was
-    operator-hostile when the backend is broken — the operator's intent
-    is still valid, they just need to type the metadata.
-
-    Anti-regression: do NOT remove the TTY-fallback branch from
-    ``_try_auto_generate``. Operators get stuck when api.gjallar.io is
-    misconfigured (e.g. routed to a Next.js error page) and the wrap
-    CLI is their only escape.
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(
-        monkeypatch, {"detail": "analyzer_unconfigured"}, status=500,
-    )
-
-    # Pretend we're in a real terminal AND prime the manual prompts.
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    # Simulate the operator typing answers for the 3 manual prompts.
-    prompt_answers = iter(["Voyager", "Travel concierge", "flight_search"])
-    monkeypatch.setattr("builtins.input", lambda _: next(prompt_answers))
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-
-    assert rc == 0, "wrap should succeed via manual fallback in TTY"
-    # The file got written — the analyzer was down but the operator's
-    # manually-typed metadata was enough to complete the wrap.
-    written = (tmp_path / "gjallar_deploy.py").read_text()
-    assert "from gjallar import define_agent" in written
-    assert "Voyager" in written
-
-
-def test_cmd_wrap_analyzer_401_still_hard_exits_in_tty(tmp_path, monkeypatch, capsys):
-    """Deterministic analyzer failures (401 / 429 / payload-too-large /
-    secret-detected) hard-exit even in a TTY. Falling back to manual
-    prompts wouldn't fix the underlying issue — operator needs to
-    re-login (401), wait for quota reset (429), shrink the project
-    (413), or remove a secret. Asking them to type their metadata
-    would just waste their time.
-
-    Anti-regression: the deterministic-failure classification in
-    ``_DETERMINISTIC_ANALYZER_FAILURES`` must keep these reasons
-    explicitly listed.
-    """
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, {"detail": "Unauthorized"}, status=401)
-
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
-    # If we accidentally fall through to manual prompts, fail loudly
-    # rather than wait for input forever.
-    def _fail_input(_):
-        raise AssertionError("401 must not trigger manual fallback in any TTY mode")
-    monkeypatch.setattr("builtins.input", _fail_input)
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    out = capsys.readouterr().out
-
-    assert rc == 1
-    # The specific 401 hint must still surface (re-login instruction).
-    assert "gjallar login" in out
-    # AND the wrap-level "no file written" footer (since we hard-exit).
-    assert "auto-generate failed" in out
-
-
-def test_cmd_wrap_review_flag_triggers_prompt(tmp_path, monkeypatch):
-    """--review brings back the interactive prompt loop."""
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
-
-    (tmp_path / "README.md").write_text("x")
-    monkeypatch.setattr("builtins.input", lambda *_: "y")
-
-    rc = cmd_wrap(_make_wrap_namespace(review=True))
-    assert rc == 0
-    assert (tmp_path / "gjallar_deploy.py").exists()
-
-
-def test_cmd_wrap_review_flag_n_declines(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
-
-    (tmp_path / "README.md").write_text("x")
-    monkeypatch.setattr("builtins.input", lambda *_: "n")
-
-    rc = cmd_wrap(_make_wrap_namespace(review=True))
-    assert rc == 0
-    assert not (tmp_path / "gjallar_deploy.py").exists()
+    assert "RetriedAgent" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
 def test_cmd_wrap_dry_run_does_not_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
 
     (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace(dry_run=True))
+    rc = cmd_wrap(_make_wrap_namespace(name="Dry", description="d", capabilities="c"))
+    assert rc == 0 and (tmp_path / "gjallar_deploy.py").exists()
+    (tmp_path / "gjallar_deploy.py").unlink()
+
+    rc = cmd_wrap(_make_wrap_namespace(
+        name="Dry", description="d", capabilities="c", dry_run=True,
+    ))
     assert rc == 0
     assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
-def test_cmd_wrap_no_llm_flag_skips_hosted(tmp_path, monkeypatch):
-    """--no-llm forces manual flow even when logged in."""
+def test_cmd_wrap_never_uploads_project_files(tmp_path, monkeypatch):
+    """``wrap`` must not send the operator's source anywhere. Ever.
+
+    Regression lock for the removed hosted analyzer, which walked the whole
+    project tree and POSTed up to 120K chars of it to /api/v1/sdk/analyze.
+    Its skip list matched directory components only, so top-level dotfiles
+    were read: a ``.npmrc`` auth token, a ``.netrc`` password and a
+    ``.envrc`` connection string all went up untouched. This test fails if
+    any request body ever carries file content again.
+    """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    # Patch httpx.post to make sure the analyzer is NOT called
-    posted_urls = []
 
-    def fake_post(url, *, json, **kw):
-        posted_urls.append(url)
+    posted: list[tuple[str, object]] = []
+
+    def fake_post(url, *, json=None, **kw):
+        posted.append((url, json))
 
         class R:
             status_code = 204
@@ -1839,6 +1485,34 @@ def test_cmd_wrap_no_llm_flag_skips_hosted(tmp_path, monkeypatch):
         return R()
 
     monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
+
+    secret = "//registry.npmjs.org/:_authToken=npm_notarealtokenbutlooksreal"
+    (tmp_path / ".npmrc").write_text(secret)
+    (tmp_path / ".netrc").write_text("machine x login y password hunter2hunter2")
+    (tmp_path / "README.md").write_text("# a project")
+
+    rc = cmd_wrap(_make_wrap_namespace(
+        name="Quiet", description="d", capabilities="c",
+    ))
+    assert rc == 0
+
+    assert all("/sdk/analyze" not in url for url, _ in posted)
+    blob = repr(posted)
+    assert secret not in blob, "wrap uploaded .npmrc contents"
+    assert "hunter2hunter2" not in blob, "wrap uploaded .netrc contents"
+    assert "# a project" not in blob, "wrap uploaded README contents"
+
+
+def test_cmd_wrap_still_accepts_legacy_no_llm_flag(tmp_path, monkeypatch):
+    """``--no-llm`` is a no-op now, but must not become an unknown-flag error.
+
+    Older docs and CI scripts pass it to opt out of the hosted analyzer.
+    Nothing calls one any more, so their intent is already satisfied —
+    hard-failing on the flag would break them for no benefit.
+    """
+    monkeypatch.chdir(tmp_path)
+    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
 
     answers = iter(["X", "x", "a"])
@@ -1846,78 +1520,7 @@ def test_cmd_wrap_no_llm_flag_skips_hosted(tmp_path, monkeypatch):
 
     rc = cmd_wrap(_make_wrap_namespace(no_llm=True))
     assert rc == 0
-    assert all("/sdk/analyze" not in url for url in posted_urls)
-
-
-def test_cmd_wrap_explicit_name_flag_skips_hosted(tmp_path, monkeypatch):
-    """Passing --name implies the user wants manual; skip the analyzer."""
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-    posted_urls = []
-
-    def fake_post(url, *, json, **kw):
-        posted_urls.append(url)
-
-        class R:
-            status_code = 204
-
-            def json(self):
-                return {}
-        return R()
-
-    monkeypatch.setattr("httpx.post", fake_post)
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
-
-    answers = iter(["d", "a, b"])
-    monkeypatch.setattr("builtins.input", lambda *_: next(answers))
-
-    rc = cmd_wrap(_make_wrap_namespace(name="ExplicitName"))
-    assert rc == 0
-    assert all("/sdk/analyze" not in url for url in posted_urls)
-    written = (tmp_path / "gjallar_deploy.py").read_text()
-    assert "ExplicitName" in written
-
-
-def test_cmd_wrap_refreshes_token_when_near_expiry(tmp_path, monkeypatch):
-    """A token near expiry triggers refresh_if_needed before the analyze call."""
-    monkeypatch.chdir(tmp_path)
-    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
-
-    from gjallar import auth
-    near_token = auth.AuthToken(
-        access_token="ah_old",
-        refresh_token="ahr_old",
-        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),  # within lead
-        account_id="uuid",
-        email=None,
-    )
-    new_token = auth.AuthToken(
-        access_token="ah_new",
-        refresh_token="ahr_new",
-        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
-        account_id="uuid",
-        email=None,
-    )
-
-    refresh_called = [False]
-
-    def fake_refresh(token):
-        refresh_called[0] = True
-        return new_token
-
-    monkeypatch.setattr("gjallar.auth.load_token", lambda: near_token)
-    monkeypatch.setattr("gjallar.auth.refresh_if_needed", fake_refresh)
-    _patch_hosted_analyzer_post(monkeypatch, _valid_proposal_body())
-
-    (tmp_path / "README.md").write_text("x")
-    rc = cmd_wrap(_make_wrap_namespace())
-    assert rc == 0
-    assert refresh_called[0] is True
-
-
-# ─────────────────────────────────────────────────────────────────
-# cmd_login / cmd_logout
-# ─────────────────────────────────────────────────────────────────
+    assert "X" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
 def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
@@ -2005,35 +1608,6 @@ def test_cmd_logout_noop_when_not_signed_in(tmp_path, monkeypatch, capsys):
 # and friends above.
 
 
-def test_should_use_hosted_analyzer_true_by_default():
-    args = argparse.Namespace(
-        no_llm=False, name=None, description=None,
-        capabilities=None, industry=None, system=None,
-    )
-    assert cli._should_use_hosted_analyzer(args) is True
-
-
-def test_should_use_hosted_analyzer_false_when_no_llm():
-    args = argparse.Namespace(
-        no_llm=True, name=None, description=None,
-        capabilities=None, industry=None, system=None,
-    )
-    assert cli._should_use_hosted_analyzer(args) is False
-
-
-def test_should_use_hosted_analyzer_false_when_explicit_flag():
-    args = argparse.Namespace(
-        no_llm=False, name="ExplicitName", description=None,
-        capabilities=None, industry=None, system=None,
-    )
-    assert cli._should_use_hosted_analyzer(args) is False
-
-
-# ─────────────────────────────────────────────────────────────────
-# atomic write + confidence banner
-# ─────────────────────────────────────────────────────────────────
-
-
 def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
     from gjallar.cli import _atomic_write
     target = tmp_path / "test.py"
@@ -2049,251 +1623,21 @@ def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
     assert target.read_text() == "ORIGINAL"
 
 
-def test_confidence_banner_bands():
-    from gjallar.cli import _confidence_banner
-    assert "high confidence" in _confidence_banner(0.95)
-    assert "high confidence" in _confidence_banner(0.7)
-    assert "medium confidence" in _confidence_banner(0.6)
-    assert "medium confidence" in _confidence_banner(0.5)
-    assert "low confidence" in _confidence_banner(0.49)
-    assert "0.32" in _confidence_banner(0.32)
-
-
-# ─────────────────────────────────────────────────────────────────
-# TOML editor flow
-# ─────────────────────────────────────────────────────────────────
-
-
-def _sample_proposal(**overrides):
-    base = dict(
-        name="Sakura Sushi",
-        description="Japanese omakase restaurant.",
-        industry="restaurant",
-        capabilities=["takes reservations", "lists menu"],
-        system_prompt="You are Sakura Sushi. Be warm and precise.",
-        confidence=0.84,
-        reasoning="From README.",
-    )
-    base.update(overrides)
-    return AnalysisProposal(**base)
-
-
-def test_editor_command_prefers_EDITOR(monkeypatch, tmp_path):
-    monkeypatch.setenv("EDITOR", "nano")
-    monkeypatch.delenv("VISUAL", raising=False)
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert cmd[0] == "nano"
-    assert cmd[-1] == str(tmp_path / "x.toml")
-
-
-def test_editor_command_falls_back_to_VISUAL(monkeypatch, tmp_path):
-    monkeypatch.delenv("EDITOR", raising=False)
-    monkeypatch.setenv("VISUAL", "emacs")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert cmd[0] == "emacs"
-
-
-def test_editor_command_falls_back_to_vi_on_posix(monkeypatch, tmp_path):
-    monkeypatch.delenv("EDITOR", raising=False)
-    monkeypatch.delenv("VISUAL", raising=False)
-    monkeypatch.setattr("sys.platform", "darwin")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert cmd[0] == "vi"
-
-
-def test_editor_command_adds_wait_flag_for_vscode(monkeypatch, tmp_path):
-    monkeypatch.setenv("EDITOR", "code")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert "--wait" in cmd
-
-
-def test_editor_command_adds_wait_flag_for_sublime(monkeypatch, tmp_path):
-    monkeypatch.setenv("EDITOR", "subl")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert "-w" in cmd
-
-
-def test_editor_command_does_not_double_add_wait_flag(monkeypatch, tmp_path):
-    monkeypatch.setenv("EDITOR", "code --wait --new-window")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert cmd.count("--wait") == 1
-
-
-def test_editor_command_handles_path_with_args(monkeypatch, tmp_path):
-    monkeypatch.setenv("EDITOR", "/usr/local/bin/nvim --noplugin")
-    cmd = _resolve_editor_command(tmp_path / "x.toml")
-    assert cmd[0] == "/usr/local/bin/nvim"
-    assert "--noplugin" in cmd
-
-
-def test_proposal_round_trip_preserves_all_5_fields():
-    original = _sample_proposal()
-    text = _proposal_to_toml(original)
-    parsed = _proposal_from_toml(text, fallback=original)
-    assert parsed.name == original.name
-    assert parsed.description == original.description
-    assert parsed.industry == original.industry
-    assert list(parsed.capabilities) == list(original.capabilities)
-    assert parsed.system_prompt == original.system_prompt
-
-
-def test_proposal_round_trip_preserves_diagnostic_fields_from_fallback():
-    original = _sample_proposal(confidence=0.42, reasoning="my reason")
-    text = _proposal_to_toml(original)
-    parsed = _proposal_from_toml(text, fallback=original)
-    assert parsed.confidence == 0.42
-    assert parsed.reasoning == "my reason"
-
-
-def test_proposal_to_toml_handles_special_chars():
-    p = _sample_proposal(
-        name='Has "quotes" and \\backslashes',
-        description="Multi\nline\nstring",
-        capabilities=["with 'apostrophes'", 'with "doubles"'],
-    )
-    text = _proposal_to_toml(p)
-    parsed = _proposal_from_toml(text, fallback=p)
-    assert parsed.name == p.name
-    assert parsed.description == p.description
-    assert list(parsed.capabilities) == list(p.capabilities)
-
-
-def test_proposal_from_toml_raises_on_malformed():
-    p = _sample_proposal()
-    with pytest.raises(tomllib.TOMLDecodeError):
-        _proposal_from_toml("this is = not = valid TOML", fallback=p)
-
-
-def test_proposal_from_toml_raises_on_validation_violation():
-    p = _sample_proposal()
-    bad = 'name = "x"\ndescription = "x"\nindustry = "g"\ncapabilities = []\nsystem_prompt = "x"\n'
-    import pydantic
-    with pytest.raises(pydantic.ValidationError):
-        _proposal_from_toml(bad, fallback=p)
-
-
-def test_edit_in_editor_happy_path(monkeypatch):
-    original = _sample_proposal()
-
-    def fake_run(cmd, check):
-        tmppath = Path(cmd[-1])
-        new_toml = (
-            'name = "Edited Name"\n'
-            'description = "Edited description."\n'
-            'industry = "edited industry"\n'
-            'capabilities = ["new cap"]\n'
-            'system_prompt = "Edited system prompt."\n'
-        )
-        tmppath.write_text(new_toml)
-        return None
-
-    monkeypatch.setattr("subprocess.run", fake_run)
-    monkeypatch.setenv("EDITOR", "fake-editor")
-
-    result = _edit_proposal_in_editor(original)
-    assert result is not None
-    assert result.name == "Edited Name"
-    assert list(result.capabilities) == ["new cap"]
-    assert result.confidence == original.confidence
-    assert result.reasoning == original.reasoning
-
-
-def test_edit_in_editor_empty_save_returns_none(monkeypatch):
-    original = _sample_proposal()
-
-    def fake_run(cmd, check):
-        Path(cmd[-1]).write_text("")
-    monkeypatch.setattr("subprocess.run", fake_run)
-    monkeypatch.setenv("EDITOR", "fake-editor")
-
-    result = _edit_proposal_in_editor(original)
-    assert result is None
-
-
-def test_edit_in_editor_malformed_toml_prompts_reedit_then_aborts(monkeypatch):
-    original = _sample_proposal()
-
-    def fake_run(cmd, check):
-        Path(cmd[-1]).write_text("nope nope nope")
-    monkeypatch.setattr("subprocess.run", fake_run)
-    monkeypatch.setenv("EDITOR", "fake-editor")
-    monkeypatch.setattr("builtins.input", lambda *_: "n")
-
-    result = _edit_proposal_in_editor(original)
-    assert result is None
-
-
-def test_edit_in_editor_recovers_from_validation_error(monkeypatch):
-    original = _sample_proposal()
-    call_count = [0]
-
-    def fake_run(cmd, check):
-        call_count[0] += 1
-        if call_count[0] == 1:
-            Path(cmd[-1]).write_text(
-                'name = "x"\ndescription = "x"\nindustry = "g"\n'
-                'capabilities = []\nsystem_prompt = "x"\n'
-            )
-        else:
-            Path(cmd[-1]).write_text(
-                'name = "x"\ndescription = "x"\nindustry = "g"\n'
-                'capabilities = ["a"]\nsystem_prompt = "x"\n'
-            )
-
-    monkeypatch.setattr("subprocess.run", fake_run)
-    monkeypatch.setenv("EDITOR", "fake-editor")
-    monkeypatch.setattr("builtins.input", lambda *_: "y")
-
-    result = _edit_proposal_in_editor(original)
-    assert result is not None
-    assert list(result.capabilities) == ["a"]
-    assert call_count[0] == 2
-
-
-def test_edit_in_editor_missing_editor_returns_none(monkeypatch):
-    original = _sample_proposal()
-
-    def fake_run(cmd, check):
-        raise FileNotFoundError(f"no such editor: {cmd[0]}")
-    monkeypatch.setattr("subprocess.run", fake_run)
-    monkeypatch.setenv("EDITOR", "definitely-not-an-editor-xyz")
-
-    result = _edit_proposal_in_editor(original)
-    assert result is None
-
-
-# ─────────────────────────────────────────────────────────────────
-# agent_import_block rendering
-# ─────────────────────────────────────────────────────────────────
-
-
-def test_render_agent_import_uses_llm_line_when_provided():
-    line = _render_agent_import_block("google-adk", "from agent import root_agent as my_agent")
-    assert "from agent import root_agent as my_agent" in line
-    assert "noqa" in line
-    assert "TODO" not in line
-
-
 def test_render_agent_import_falls_back_when_none():
-    block = _render_agent_import_block("google-adk", None)
-    assert "TODO (1 of 1)" in block
+    block = _render_agent_import_block("google-adk")
+    assert "TODO (1 of 2)" in block
     assert "YOUR_MODULE" in block
 
 
-def test_render_agent_import_falls_back_when_empty_string():
-    assert "TODO (1 of 1)" in _render_agent_import_block("google-adk", "")
-    assert "TODO (1 of 1)" in _render_agent_import_block("google-adk", "   ")
-
-
 def test_render_agent_import_unknown_framework_uses_custom_fallback():
-    block = _render_agent_import_block("some-future-framework", None)
-    assert "TODO (1 of 1)" in block
+    block = _render_agent_import_block("some-future-framework")
+    assert "TODO (1 of 2)" in block
 
 
 @pytest.mark.parametrize("framework", sorted(_AGENT_IMPORT_FALLBACK_BLOCKS.keys()))
 def test_every_framework_has_a_fallback_block(framework):
     block = _AGENT_IMPORT_FALLBACK_BLOCKS[framework]
-    assert "TODO (1 of 1)" in block
+    assert "TODO (1 of 2)" in block
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -2319,23 +1663,13 @@ def test_every_framework_has_a_fallback_block(framework):
 
 
 def test_render_agent_import_prepends_sys_path_bootstrap():
-    """Bootstrap MUST appear in front of every rendered import block.
-
-    Covers both the LLM-provided-line path and the fallback-block path.
-    """
-    # LLM-provided concrete line
-    out_with_line = _render_agent_import_block(
-        "google-adk-handler", "from agent import handler as my_agent"
+    """Bootstrap MUST appear in front of every rendered import block."""
+    out = _render_agent_import_block("google-adk-handler")
+    assert "_sys.path.insert" in out, (
+        "bootstrap missing; sibling imports will fail under "
+        "python -m / runpy launch modes"
     )
-    assert "_sys.path.insert" in out_with_line, (
-        "bootstrap missing from LLM-line render; sibling imports will "
-        "fail under python -m / runpy launch modes"
-    )
-    assert "_Path(__file__).resolve().parent" in out_with_line
-
-    # Fallback (analyzer returned None)
-    out_fallback = _render_agent_import_block("google-adk-handler", None)
-    assert "_sys.path.insert" in out_fallback
+    assert "_Path(__file__).resolve().parent" in out
 
 
 def test_render_agent_import_does_not_add_parent_to_sys_path():
@@ -2349,9 +1683,7 @@ def test_render_agent_import_does_not_add_parent_to_sys_path():
     (e.g., appending parent at sys.path[-1] instead of inserting at 0,
     or rewriting package-prefixed imports to sibling style at render).
     """
-    block = _render_agent_import_block(
-        "google-adk-handler", "from agent import handler as my_agent"
-    )
+    block = _render_agent_import_block("google-adk-handler")
     # Allowed: ``_HERE = _Path(__file__).resolve().parent`` (this is the
     # script's own dir, not the workspace parent — Python's ``.parent``
     # on a file path returns the containing dir).
@@ -2401,7 +1733,6 @@ def test_agent_verify_capabilities_inproc():
         capabilities=[
             CapabilitySpec(
                 id="menu",
-                behavior="x",
                 probe=Probe(example_input="hi", expect=Probe.contains("hello")),
             )
         ],

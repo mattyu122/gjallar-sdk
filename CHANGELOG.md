@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Python `wrap` now scaffolds a live probed Action (TypeScript parity)
+
+The two builds scaffolded capabilities differently, by accident of timing:
+TypeScript `wrap` (written 2026-08-13) promotes the first capability to a live
+`Action` whose TODO probe fails on purpose, while Python `wrap` (2026-07-02,
+before the idea existed) left bare strings and a commented example. The failure
+modes were not symmetric — a TypeScript scaffold fails `verify --probes`
+loudly once its import TODO is done, while a Python scaffold had nothing to
+run at all: "no capability probes declared", exit 0, then a stall at
+`publish` with a hint that pointed the wrong way.
+
+Python's nine wrap templates now render the same shape as TypeScript: the
+first capability is a live `Action(id=..., description=..., tags=..., probe=...)`
+with deliberately unsatisfiable TODO values and a teaching comment beside each
+field; remaining capabilities stay routable strings with a nudge to grow them.
+TODO numbering is aligned too — `(1 of 2)` on the import, `(2 of 2)` on the
+Action — where Python previously labelled both markers `(1 of 1)`.
+
+`init` in both languages is unchanged (already at parity: `serve()`-based,
+commented example only).
+
 ## 0.18.0 — recall as a native LLM tool, in every provider's envelope (2026-08-18)
 
 `history.recall()` could always search what this customer said in earlier

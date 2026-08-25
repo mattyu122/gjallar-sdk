@@ -49,7 +49,8 @@ const NO_TOKEN_HELP = `  publish needs you to be signed in.
 
       gjallar login
 
-  Everything before this step (\`gjallar verify --probes\`) works signed out.`;
+  Only \`gjallar init\`, \`dev\` and \`spec\` work signed out; \`wrap\` and
+  \`verify\` will start the device-code flow for you.`;
 
 /**
  * Bearer header for the registry, or null when not signed in. Refreshes a

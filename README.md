@@ -279,183 +279,44 @@ Your handler is the only thing you write. Gjallar sends both the self-eval
 prompt and the real task through the same `message/send` method; the
 `metadata.gjallar.intent` flag tells you which is which.
 
-## Auto-generate with BYOK (alpha, v0.6.0a4+)
+## What `wrap` writes
 
-When you run `gjallar wrap` with any supported LLM provider's API key
-in your environment, the SDK scans your project, sends a small selection
-of files to that LLM, and writes a complete `gjallar_deploy.py` with
-**all** of `name`, `description`, `industry`, `capabilities`, the agent's
-`system` prompt, AND the import line for your existing agent all
-auto-filled. **No prompts, no confirmation needed by default** — the
-file is generated and written directly. Use `--review` if you'd rather
-preview and edit before writing, or `--dry-run` to see the output without
-writing the file.
-
-### Setup — pick whichever LLM you already pay for
-
-Three "direct" providers (hand-coded SDK paths, no extra deps beyond the
-provider's own SDK):
-
-| Provider | Install | Env var | Default model |
-|---|---|---|---|
-| Anthropic | `pip install 'gjallar[anthropic]'` | `ANTHROPIC_API_KEY=sk-ant-...` | `claude-haiku-4-5` |
-| OpenAI | `pip install 'gjallar[openai]'` | `OPENAI_API_KEY=sk-...` | `gpt-4o-mini` |
-| Google Gemini | `pip install 'gjallar[google]'` | `GEMINI_API_KEY=...` (or `GOOGLE_API_KEY=...`) | `gemini-2.0-flash` |
-
-Plus **100+ more providers via LiteLLM** — Mistral, Groq, Cohere, xAI/Grok,
-DeepSeek, Perplexity, Fireworks, OpenRouter, Replicate, Together, HuggingFace,
-AI21, AWS Bedrock, Azure OpenAI, Ollama (local), Vertex AI, and so on:
-
-```bash
-pip install 'gjallar[litellm]'
-
-# Either: set just the provider key in .env, SDK auto-picks a default model
-echo "MISTRAL_API_KEY=..." >> .env
-
-# Or: be explicit about which model
-echo "AGENTHUB_ANALYZER_MODEL=groq/llama-3.3-70b-versatile" >> .env
-echo "GROQ_API_KEY=..." >> .env
-
-# Or: install everything in one shot
-pip install 'gjallar[all]'    # anthropic + openai + google + litellm
-```
-
-When multiple keys are configured, the SDK picks in priority order:
-**Anthropic > OpenAI > Gemini > LiteLLM-routable**. Override the default
-model per provider with `AGENTHUB_ANALYZER_MODEL_ANTHROPIC`, `_OPENAI`,
-`_GEMINI` env vars, or set `AGENTHUB_ANALYZER_MODEL` for explicit LiteLLM
-routing (e.g. `mistral/mistral-large-latest`, `openrouter/anthropic/claude-3.5-sonnet`).
-
-### Where to put the key — `.env` works automatically
-
-`gjallar wrap` reads `./.env` and picks up any well-known LLM provider key
-(see the full allowlist in `cli.py::_PROVIDER_KEY_NAMES` — ~20 keys) into
-the environment before running the analyzer. No need to remember `export`
-in your shell. Unrelated keys (`DATABASE_API_KEY`, `STRIPE_API_KEY`, etc.)
-are deliberately ignored — only LLM provider keys are loaded.
-
-### Usage
+`gjallar wrap` renders one adapter file and stops. It reads no source of
+yours, calls no model, and sends nothing anywhere. Metadata comes from the
+flags you pass, or from three prompts when you pass none:
 
 ```bash
 cd ~/code/my-existing-agent
-gjallar wrap
+gjallar wrap --framework google-adk \
+  --name "Voyager" \
+  --description "Travel concierge that searches and books flights" \
+  --capabilities "flight-search,booking"
 ```
 
-You'll see something like (colored in a real terminal):
+The generated `gjallar_deploy.py` leaves two TODOs on purpose — the import
+of your existing agent, and a real probe on one `Action`. Those are the two
+things that must be true rather than plausible, and `publish` refuses an
+agent whose probes do not pass, so a guess there fails later rather than
+never.
 
-```
-  gjallar wrap — adapter for an existing agent
+**Earlier versions did more than this.** Up to 0.9.x, `wrap` uploaded a
+budgeted slice of your project to a hosted endpoint and wrote back the
+name, description, capabilities and import line an LLM proposed for it.
+That is gone, for two reasons:
 
-  ✓ loaded ANTHROPIC_API_KEY from ./.env
-  detected: google-adk
-  ✓ scanning project...
-    9 files, ~30,000 tokens
-  ✓ analyzing (Claude Haiku, this can take up to 10s)...
-  analysis complete (high confidence)
+- **It read too much.** The collector walked the whole tree and its skip
+  list matched directory components only, so top-level dotfiles were read:
+  a `.npmrc` auth token, a `.netrc` password and a `.envrc` connection
+  string all went up untouched. Five regexes were the only content filter.
+- **A better tool arrived.** A coding agent already running in your repo
+  reads it in place, can cite the file and symbol behind each capability it
+  proposes, will ask you a follow-up, and uploads nothing. The prompt for
+  that is at <https://gjallar.io/docs>.
 
-  Generated gjallar_deploy.py:
+`--no-llm` is still accepted so older scripts do not break; it now does
+nothing, because nothing calls a model. `--review` is gone — there is no
+proposal to review.
 
-    name        = 'Voyager'
-    description = 'Travel concierge that searches and books flights...'
-    industry    = 'travel / hospitality'
-    capabilities = [
-      'searches one-way and round-trip flights',
-      'books flight reservations with seat selection',
-      ...
-    ]
-    system      = 'You are Voyager, a travel concierge for Gjallar...'
-
-  ✓ wrote gjallar_deploy.py
-  next:
-    1. Open gjallar_deploy.py and replace any remaining TODOs.
-    2. python gjallar_deploy.py
-    3. gjallar verify http://localhost:8080
-```
-
-The file is written directly. **No prompts, no confirmation.** If you'd
-rather preview-and-edit before writing:
-
-| Flag | What it does |
-|---|---|
-| _(none — default)_ | Generate the proposal, print it, write the file. Done. |
-| `--review` | Show the proposal and prompt `[Y/n/e/?]` before writing. Useful when you want a final sanity check. |
-| `--dry-run` | Show the proposal but DON'T write the file. Useful for previewing what would be generated. |
-
-Under `--review`:
-
-| Key | What it does |
-|---|---|
-| `Y` (default) | Write `gjallar_deploy.py` with the proposal as-is. |
-| `n` | Decline. No file written. Exit 0. |
-| `e` | Open `$EDITOR` on a TOML tempfile of the 5 fields. Edit, save, close — the CLI re-renders the file from your edits. |
-| `?` | Print the model's reasoning, then re-prompt. |
-
-### How much is automated
-
-Before this release, `gjallar wrap` left 4 placeholders for you to edit
-by hand. After this release, the LLM fills all 5:
-
-| Field | Auto-filled by LLM? |
-|---|---|
-| `name` | ✓ from project README / pyproject |
-| `description` | ✓ from README + source |
-| `industry` | ✓ inferred from project domain |
-| `capabilities` | ✓ from README + tool function signatures + source |
-| `system` (personality) | ✓ from existing agent instruction / safety patterns |
-| Agent import line (e.g. `from agent import root_agent as my_agent`) | ✓ when the LLM can identify a single confident entry point |
-
-For multi-agent / ambiguous projects, the import line falls back to a
-`# TODO (1 of 1): point this at your existing agent` placeholder for you
-to fill in manually. For single-agent projects (the common case), there
-is **no manual editing required** — accept with `Y` and the file is
-deployable as-is (modulo your usual deploy steps).
-
-### What gets sent to the LLM provider
-
-Only files the analyzer chooses to include — typically README, the project
-manifest (`pyproject.toml` / `package.json`), and files that import the
-agent framework. Everything else is filtered out before the API call:
-
-- `.env`, `.env.*`, `.secrets`, `*.pem`, `*.key` — never read.
-- `.git/`, `.venv/`, `node_modules/`, `dist/`, `__pycache__/` etc. — pruned.
-- Files containing API-key-shaped strings (`sk-...`, `ghp_...`, `AKIA...`,
-  inline `password = "..."`, inline `api_key = "..."`) — skipped with a
-  reason on the `--dry-run` report (coming in a future release).
-- A previously-generated `gjallar_deploy.py` — excluded, so the LLM
-  doesn't loop on its own prior output.
-
-Total context is capped at ~30,000 tokens. Larger projects get a
-priority-ordered selection (README first, then manifest, then
-framework-importing files, then entry candidates, then mtime-newest).
-
-### When to NOT use it
-
-- If you pass any of `--name`, `--description`, `--capabilities`,
-  `--industry`, `--system`, or `--no-llm`: the analyzer is skipped.
-- If no provider API key is set: you get today's manual prompts plus a
-  one-line tip showing the three supported env-var names.
-- If your project's source files contain LLM API keys: those files
-  are filtered out, and if everything important is filtered, you'll see
-  a banner that the analyzer fell back to manual.
-
-### Costs
-
-Per `wrap` invocation: roughly 30K input tokens + 500 output tokens.
-You pay your LLM provider directly; Gjallar bills nothing for this
-feature in any of the three BYOK paths.
-
-| Provider | Typical cost per `wrap` |
-|---|---|
-| Anthropic (Haiku 4.5) | ~$0.03 |
-| OpenAI (gpt-4o-mini) | ~$0.005 |
-| Gemini (2.0-flash) | ~$0.003 |
-
-### Coming in later sessions
-
-A hosted endpoint (so users without any LLM key can use the feature),
-per-account quotas, an `gjallar login` flow, server-side canonicalization
-of capabilities + industry, and a quality eval harness all ship in
-subsequent releases.
 
 ## Telemetry (opt-in)
 

@@ -3,6 +3,9 @@
  *
  * Twin of src/gjallar/tool_formats.py — keep the registry, the description,
  * and the four envelope shapes in step with it; the tests pin the invariants.
+ * TOOL_NAME, TOOL_DESCRIPTION and PARAMETERS_SCHEMA are pinned byte-for-byte
+ * against that module in BOTH suites, so editing one of the three here means
+ * editing it there in the same commit.
  * See that module's docstring for the full design rationale. The short
  * version: providers collapse into four envelope families (openai /
  * anthropic / gemini / bedrock), the tool content is defined exactly once,

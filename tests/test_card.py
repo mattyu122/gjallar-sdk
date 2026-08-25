@@ -20,14 +20,13 @@ def test_rich_capability_card_is_byte_identical_to_plain():
         capabilities=[
             CapabilitySpec(
                 id="reservations",
-                behavior="book a table",
                 probe=Probe(example_input="book", expect=Probe.contains("ok")),
             )
         ],
         handler=lambda m: "ok",
     ).get_card("https://x.com")
     assert json.dumps(rich, sort_keys=True) == json.dumps(plain, sort_keys=True)
-    assert "behavior" not in json.dumps(rich)
+    assert "probe" not in json.dumps(rich)
 
 
 def test_registry_captured_on_agent():
@@ -36,7 +35,6 @@ def test_registry_captured_on_agent():
         capabilities=[
             CapabilitySpec(
                 id="reservations",
-                behavior="book",
                 probe=Probe(example_input="book", expect=Probe.contains("ok")),
             )
         ],
@@ -121,8 +119,7 @@ def test_card_carries_action_scopes():
 
     agent = build_agent(
         name="Bella", handler=lambda m: "ok",
-        capabilities=[Action(id="book", behavior="b",
-                             probe=Probe(example_input="x", expect=Probe.contains("ok")),
+        capabilities=[Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")),
                              scopes=("calendar:write",))],
     )
     cap = agent.get_card("https://x.com")["capabilities"][0]
@@ -136,7 +133,6 @@ def test_spec_only_agent_card_unchanged():
     plain = build_agent(name="B", capabilities=["menu"], handler=lambda m: "ok").get_card("https://x.com")
     spec_only = build_agent(
         name="B", handler=lambda m: "ok",
-        capabilities=[Action(id="menu", behavior="b",
-                             probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        capabilities=[Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok")))],
     ).get_card("https://x.com")
     assert json.dumps(spec_only, sort_keys=True) == json.dumps(plain, sort_keys=True)

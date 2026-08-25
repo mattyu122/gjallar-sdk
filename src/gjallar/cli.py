@@ -32,9 +32,8 @@ import time
 from pathlib import Path
 
 from gjallar import __version__
-from gjallar import analyzer as _analyzer
 from gjallar import telemetry as _telemetry
-from gjallar.analyzer import AnalysisProposal, AnalyzerError
+from gjallar._api_base import _api_base as _resolve_api_base
 
 # Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
 # (the value carried in events is the SDK version, not "the version of gjallar").
@@ -45,7 +44,7 @@ from gjallar._init_templates import (
     MAIN_PY_TEMPLATES,
     readme,
 )
-from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS, render_actions_literal
 from gjallar.wrap_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
@@ -56,8 +55,8 @@ from gjallar.wrap_detection import (
 # ---------------------------------------------------------------------------
 # Terminal color helpers — re-exported from ``_term`` so tests that
 # import ``gjallar.cli._ok``, ``cli._BOLD`` etc. keep working.
-# Lives in its own module so ``_proposal_editor`` and any future CLI
-# submodule can share the ANSI codes without depending on ``cli`` itself.
+# Lives in its own module so any CLI submodule can share the ANSI codes
+# without depending on ``cli`` itself.
 # ---------------------------------------------------------------------------
 from gjallar._term import (
     _BLUE,
@@ -249,44 +248,6 @@ from gjallar._adapter_blocks import (  # noqa: E402
 )
 
 
-def _should_use_hosted_analyzer(args: argparse.Namespace) -> bool:
-    """Decide whether to call the hosted analyzer.
-
-    Returns True only when ALL conditions are met:
-      - ``--no-llm`` is NOT set
-      - none of ``--name`` / ``--description`` / ``--capabilities`` /
-        ``--industry`` / ``--system`` is explicitly passed (those imply
-        "user knows what they want, skip LLM").
-
-    Whether the user is actually logged in is handled by
-    ``_ensure_login`` — when this function returns True and no
-    token is on disk, the wrap command triggers an interactive
-    device-code login rather than silently degrading to manual prompts.
-    """
-    if getattr(args, "no_llm", False):
-        return False
-    for flag in ("name", "description", "capabilities", "industry", "system"):
-        if getattr(args, flag, None) is not None:
-            return False
-    return True
-
-
-# Proposal preview + editor flow lives in its own module so this file
-# can focus on the wrap/init/dev orchestration. Re-export keeps test
-# imports (e.g. ``from gjallar.cli import _edit_proposal_in_editor``)
-# working unchanged.
-from gjallar._proposal_editor import (
-    _confidence_banner,
-    _edit_proposal_in_editor,
-    _GUI_EDITOR_WAIT_FLAGS,
-    _proposal_from_toml,
-    _proposal_to_toml,
-    _prompt_accept_proposal,
-    _render_proposal_preview,
-    _resolve_editor_command,
-)
-
-
 def _print_workspace_error(
     subprojects: list[tuple[str, list[str]]],
 ) -> None:
@@ -447,112 +408,17 @@ def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] |
     return framework, default_filename, list(extra_deps)
 
 
-def _print_analyzer_failure_advice() -> None:
-    """Print the wrap-level next-step block when the hosted analyzer
-    fails AND we're in a non-TTY context (CI, pipes) where we can't
-    fall through to interactive prompts.
-
-    Sibling to ``_try_hosted_analyzer`` which prints the specific reason
-    (rate limit, 401, server-error, etc.) on its own way out. This adds
-    the user-actionable footer: re-run later, or fall back to the
-    explicit ``--no-llm`` flag set.
-    """
-    print()
-    print(_err("auto-generate failed — no file written."))
-    print(
-        f"     {_DIM}options: re-run later once the issue clears, or pass{_RESET}"
-    )
-    print(
-        f"     {_DIM}{_BOLD}--no-llm --name <X> --description <Y> --capabilities <a,b>{_RESET}"
-        f" {_DIM}to fill in manually.{_RESET}"
-    )
-
-
-def _print_analyzer_fallback_note() -> None:
-    """Print the friendly "falling back to manual prompts" note shown in
-    a TTY when the hosted analyzer fails. Different from the failure-
-    advice block: this one says "OK, let's keep going" rather than
-    "we're giving up." The operator is about to be prompted for the
-    same metadata they would have provided via ``--name`` / ``--description``
-    / ``--capabilities`` flags — but interactively, in-context, without
-    having to re-invoke the CLI.
-    """
-    print()
-    print(
-        f"  {_DIM}analyzer unavailable — falling back to manual prompts.{_RESET}"
-    )
-    print(
-        f"  {_DIM}you'll be asked for name / description / capabilities.{_RESET}"
-    )
-    print()
-
-
-def _try_auto_generate(
-    args: argparse.Namespace, framework: str,
-) -> AnalysisProposal | int | None:
-    """Run the auth-guarded hosted analyzer and return its proposal.
-
-    Three-state return:
-      - ``AnalysisProposal`` — caller should use this metadata for output.
-      - ``int`` — caller should ``return`` this exit code immediately
-        (login failed, analyzer failed, user declined ``--review``).
-      - ``None`` — user opted out (``--no-llm`` or explicit flags); the
-        caller should fall through to manual metadata collection.
-    """
-    if not _should_use_hosted_analyzer(args):
-        return None
-    # No login check here: ``cmd_wrap`` gates the whole command up front, so by
-    # the time this runs the caller is authenticated. Re-checking would prompt
-    # twice on a first run.
-    candidate, failure_reason = _try_hosted_analyzer(
-        framework, sdk_version=_SDK_VERSION,
-    )
-    if candidate is None:
-        # Three-way decision based on WHY the analyzer failed:
-        #
-        # 1. Deterministic operator-fixable failure (401/429/413/secret):
-        #    hard exit. Manual prompts wouldn't unblock them — they need
-        #    to re-login, wait, shrink the project, or remove a secret.
-        #    _try_hosted_analyzer already printed the specific hint.
-        #
-        # 2. Transient / infra failure (server-error, network, malformed
-        #    response, service-unavailable, unknown) IN A TTY: fall
-        #    through to manual prompts. The operator's intent is still
-        #    valid; the SDK can still help them complete the wrap.
-        #
-        # 3. Transient failure in NON-TTY (CI, pipes): hard exit with
-        #    the --no-llm hint. Automation has no stdin and can't take
-        #    interactive prompts without deadlocking.
-        if failure_reason in _DETERMINISTIC_ANALYZER_FAILURES:
-            _print_analyzer_failure_advice()
-            return 1
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            _print_analyzer_fallback_note()
-            return None
-        _print_analyzer_failure_advice()
-        return 1
-    if getattr(args, "review", False):
-        # Interactive flow: show proposal + Y/n/e/? prompt.
-        proposal = _prompt_accept_proposal(candidate)
-        if proposal is None:
-            print()
-            print(_warn("cancelled. no file written."))
-            return 0  # user declined → clean exit, no manual fallback
-        return proposal
-    # Default: show what we generated, then return for write. No prompt.
-    # (The user can still abort with --dry-run if they want preview only.)
-    print(_render_proposal_preview(candidate))
-    return candidate
-
-
 def _collect_manual_metadata(
     args: argparse.Namespace,
 ) -> tuple[str, str, list[str], str, str]:
     """Prompt for (or read explicit flags for) the agent's metadata.
 
-    Reached ONLY when the user opted out of the hosted analyzer via
-    ``--no-llm`` or by providing explicit metadata flags — see the gate
-    in ``_should_use_hosted_analyzer``.
+    The only metadata path. A flag wins; otherwise the operator is asked.
+    Capabilities are deliberately allowed to come back empty — the adapter
+    then promotes the ``your_capability_id`` placeholder to the probed first
+    Action, whose TODO probe fails until it is made real, so ``publish``
+    still refuses and an operator who just hits Enter is stopped at the
+    right moment rather than this one.
 
     Returns ``(name, description, capabilities, industry, system_prompt)``.
     """
@@ -581,7 +447,7 @@ def _print_network_error_hint(reason_suffix: str) -> None:
     hours of debugging the first time a dev hit the unresolvable
     production default.
     """
-    tried = _analyzer._api_base()
+    tried = _resolve_api_base()
     print(f"     {_DIM}tried: {tried}{_RESET}")
     # Localhost-first (pre-PMF): the default API base is
     # http://localhost:8000. If we hit a connection-refused / network
@@ -599,8 +465,7 @@ def _print_network_error_hint(reason_suffix: str) -> None:
 
 def _print_login_failure_next_steps() -> None:
     """The two-line next-step footer shown after any device_login failure."""
-    print(f"     {_DIM}re-run `gjallar wrap` once you've resolved the issue,{_RESET}")
-    print(f"     {_DIM}or pass `--no-llm` / `--name ...` to skip auto-generate.{_RESET}")
+    print(f"     {_DIM}re-run `gjallar wrap` once you've resolved the issue.{_RESET}")
 
 
 def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
@@ -611,17 +476,15 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
     actively tried to log in and failed — in that case ``cmd_wrap`` should
     exit ``1`` rather than silently degrading to manual prompts.
 
-    Why a separate guard rather than letting ``_try_hosted_analyzer`` handle
-    it: when auto-generate is implied (no explicit metadata flags, no
-    ``--no-llm``), the previous fallback-to-manual-prompts behaviour wasted
-    the user's time on garbage input ("as", "s", "sdf") that they didn't
-    actually want to provide. Forcing login up front means the user either
-    gets auto-generate or a clean abort — never a half-baked manual flow.
+    The gate is about attribution, not about authorising a request: ``wrap``
+    makes no network call of its own. It produces the adapter that gets
+    deployed into the network, so the account that produced it is worth
+    knowing before the file exists.
 
-    Transient refresh failures (network blip etc.) intentionally return
-    True so the analyzer's own retry/error path can surface a specific
-    diagnostic rather than this guard masking it behind a generic "couldn't
-    log in" message.
+    Transient refresh failures (network blip etc.) intentionally return True.
+    A stale-but-present credential is not a reason to block local file
+    generation, and the device-code flow will re-mint on the next command
+    that actually needs the token.
     """
     from gjallar import auth as _auth
 
@@ -638,7 +501,7 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
                 _auth.delete_token()
             else:
                 # Transient error (network blip, server hiccup). Let the
-                # analyzer's own error surface decide whether to retry,
+                # caller's own error surface decide whether to retry,
                 # fall back to manual, etc. — we don't force a login here.
                 print(_warn(f"couldn't refresh auth token ({exc.reason})."))
                 return True
@@ -677,188 +540,6 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
     print(_ok(f"signed in as {_BOLD}{who}{_RESET}"))
     print()
     return True
-
-
-# Failure reasons where re-running won't help the operator — they
-# need to fix something specific (re-login, wait out the quota, remove
-# a secret, shrink the project). Falling back to manual prompts in
-# these cases would be the wrong UX: the operator wanted auto-generate,
-# and the right answer is to tell them what to fix.
-#
-# Reasons NOT in this set (server-error, network-error, malformed-
-# response, service-unavailable) are transient infrastructure failures
-# the operator can't fix on their own. For those, falling back to
-# manual prompts lets them complete the wrap WITHOUT re-invoking the
-# CLI with the explicit ``--name --description --capabilities`` flags.
-_DETERMINISTIC_ANALYZER_FAILURES: frozenset[str] = frozenset({
-    "unauthorized",         # 401 — re-login
-    "rate-limited",         # 429 — wait
-    "payload-too-large",    # 413 — shrink project
-    "secret-detected",      # 422 with secret — remove the file
-})
-
-
-def _looks_like_html_response(body: str) -> bool:
-    """Heuristic: did the analyzer receive an HTML body instead of JSON?
-
-    Used to distinguish "API returned an error" from "the request hit a
-    web server, not the API." The latter means the operator's
-    ``GJALLAR_API_BASE`` is misconfigured OR the production deployment
-    is missing at the URL the SDK hardcodes as default — both real
-    failure modes that we can surface with a specific hint instead of
-    a generic "server-error" line.
-
-    Match is forgiving: searches for ``<!doctype`` or ``<html`` markers
-    anywhere in the first 500 chars (case-insensitive). The analyzer
-    wraps response bodies with prefixes like ``unexpected HTTP 404: <!DOCTYPE``
-    so we can't just check the literal start of the string. False
-    positives are negligible — JSON error bodies don't carry HTML tags.
-
-    Covers Next.js error pages, Apache/nginx default 404s, Cloudflare
-    error pages, and any other framework that serves HTML on unknown
-    routes.
-    """
-    if not body:
-        return False
-    haystack = body[:500].lower()
-    return "<!doctype" in haystack or "<html" in haystack
-
-
-def _try_hosted_analyzer(
-    framework: str | None,
-    *,
-    sdk_version: str,
-) -> tuple[AnalysisProposal | None, str | None]:
-    """Run the hosted analyzer and return ``(proposal, failure_reason)``.
-
-    On success: ``(proposal, None)``.
-    On failure: ``(None, reason)`` where ``reason`` is the
-    ``AnalyzerError.reason`` string (or ``"no-token"`` /
-    ``"refresh-failed"`` / ``"scan-failed"`` / ``"no-files"`` for
-    pre-flight failures). Caller decides whether to hard-exit (reason
-    in ``_DETERMINISTIC_ANALYZER_FAILURES``) or fall back to manual
-    prompts (any other reason).
-
-    Prints status banners. Never raises.
-    """
-    from gjallar import auth as _auth
-
-    token = _auth.load_token()
-    if token is None:
-        return None, "no-token"  # caller surfaces the "gjallar login" hint
-
-    # Refresh transparently if near expiry
-    try:
-        token = _auth.refresh_if_needed(token)
-    except _auth.AuthError as exc:
-        if exc.reason == "unauthorized":
-            print(_warn("your saved token is no longer valid (server says revoked or expired)."))
-            print(_warn(f"   run {_BOLD}gjallar login{_RESET} to re-authenticate."))
-            return None, "unauthorized"
-        print(_warn(f"couldn't refresh auth token ({exc.reason}); filling in manually."))
-        return None, "refresh-failed"
-
-    cwd = Path.cwd()
-    print(_ok("scanning project..."))
-    try:
-        context = _analyzer.collect_project_context(cwd, framework=framework)
-    except Exception as exc:
-        print(_warn(f"couldn't scan project ({type(exc).__name__}); filling in manually."))
-        return None, "scan-failed"
-
-    if not context.files:
-        print(_warn("no readable project files found; filling in manually."))
-        return None, "no-files"
-
-    print(f"    {_DIM}{len(context.files)} files, ~{context.estimated_tokens:,} tokens{_RESET}")
-    # Show the actual API base URL (not a hardcoded literal) so the
-    # operator can spot misconfiguration. When GJALLAR_API_BASE is
-    # set to a non-default URL (local dev stack, staging, or a stale
-    # override pointing at a website), the log will surface it
-    # immediately instead of pretending we hit api.gjallar.io.
-    api_base = _analyzer._api_base()
-    override_note = ""
-    if "GJALLAR_API_BASE" in os.environ:
-        override_note = f" {_DIM}(via GJALLAR_API_BASE env var){_RESET}"
-    print(_ok(
-        f"analyzing ({api_base}, this can take up to 10s)...{override_note}"
-    ))
-
-    try:
-        proposal = _analyzer.request_analysis(
-            context,
-            access_token=token.access_token,
-            sdk_version=sdk_version,
-        )
-    except _analyzer.AnalyzerError as exc:
-        if exc.reason == "unauthorized":
-            print(_warn(f"token rejected by server — run {_BOLD}gjallar login{_RESET} again."))
-            return None, exc.reason
-        if exc.reason == "rate-limited":
-            print(_warn("daily limit hit (20/day per account). Resets at UTC midnight."))
-            return None, exc.reason
-        if exc.reason == "secret-detected":
-            print(_warn(f"server detected a secret in your project files: {exc.detail}"))
-            print(_warn("   remove the offending file from your project and retry."))
-            return None, exc.reason
-        msg = f"analyzer failed ({exc.reason})"
-        if exc.detail:
-            msg += f": {exc.detail}"
-        msg += "; filling in manually."
-        print(_warn(msg))
-        # Specific diagnostic: HTML response on a server-error means the
-        # request reached a WEB SERVER (not the FastAPI app). Operators
-        # in this case usually have GJALLAR_API_BASE pointing at the
-        # marketing site by accident, OR the production API is missing
-        # at the configured URL. Surface the URL + a one-line fix path
-        # so they don't have to grep the SDK source.
-        if _looks_like_html_response(exc.detail or ""):
-            api_base = _analyzer._api_base()
-            print()
-            print(_warn(f"  HINT: the response was HTML, not JSON — {api_base}"))
-            print(_warn( "        is serving a WEB PAGE (marketing site / proxy /"))
-            print(_warn( "        Next.js app), not the Gjallar FastAPI backend."))
-            if "GJALLAR_API_BASE" in os.environ:
-                # Operator set an override that's pointing at the wrong
-                # service. Localhost-first default means the recovery
-                # is usually "unset and start the local backend."
-                print(_warn(
-                    "        your GJALLAR_API_BASE env var is set — check it:"
-                ))
-                print(_warn(
-                    "        echo $GJALLAR_API_BASE   "
-                    "# probably pointing at a website, not the API"
-                ))
-                print(_warn(
-                    "        unset GJALLAR_API_BASE   "
-                    "# to use the default (http://localhost:8000)"
-                ))
-            else:
-                # No override, default localhost:8000 returned HTML.
-                # Unusual — usually that means something else is squatting
-                # port 8000 (e.g., a different dev server / proxy).
-                print(_warn(
-                    "        nothing Gjallar-shaped is on port 8000 — what's"
-                ))
-                print(_warn(
-                    "        listening there? confirm with:"
-                ))
-                print(_warn(
-                    "        lsof -i :8000"
-                ))
-                print(_warn(
-                    "        # then start the Gjallar API:"
-                ))
-                print(_warn(
-                    "        uvicorn app.main:app --reload"
-                ))
-        return None, exc.reason
-    except Exception as exc:  # belt-and-suspenders
-        print(_warn(f"analyzer error ({type(exc).__name__}: {exc}); filling in manually."))
-        return None, "unknown-error"
-
-    print(_confidence_banner(proposal.confidence))
-    return proposal, None
 
 
 def cmd_login(args: argparse.Namespace) -> int:
@@ -902,12 +583,12 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     """
     print("\n  gjallar wrap — adapter for an existing agent\n")
 
-    # Account gate. This used to fire only on the hosted-analyzer path, so
-    # `wrap --no-llm` (or any run with explicit metadata flags) skipped it
-    # entirely — the toolchain was half open, half closed depending on a flag.
-    # `wrap` produces the adapter that gets deployed into the network, so it is
-    # gated as a whole. `gjallar init`, which only scaffolds an empty project,
-    # stays open.
+    # Account gate. `wrap` produces the adapter that gets deployed into the
+    # network, so it is gated as a whole and the gate does not depend on any
+    # flag. Note this is an ATTRIBUTION gate, not authorisation: since the
+    # hosted analyzer was removed, `wrap` makes no request of its own and the
+    # issued token authorises nothing here. `gjallar init`, which only
+    # scaffolds an empty project, stays open.
     if not _ensure_login("gjallar wrap"):
         return 1
 
@@ -933,7 +614,7 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     framework, default_filename, extra_deps = framework_result
     template = ADAPTER_TEMPLATES[framework][0]
 
-    # ── fail-fast on out-path conflict, BEFORE auth/analyzer ───────────
+    # ── fail-fast on out-path conflict, before anything else ───────────
     # Saves the user a multi-second login + LLM round-trip just to be
     # told the file already exists.
     #
@@ -967,42 +648,37 @@ def cmd_wrap(args: argparse.Namespace) -> int:
             )
             return 1
 
-    # ── auth-guarded auto-generate (or None when user opted out) ───────
-    auto_result = _try_auto_generate(args, framework)
-    if isinstance(auto_result, int):
-        return auto_result
-    proposal: AnalysisProposal | None = auto_result
-
-    if proposal is not None:
-        # Auto-generate path: use proposal values, no manual prompts.
-        name = proposal.name
-        description = proposal.description
-        capabilities = list(proposal.capabilities)
-        industry = proposal.industry
-        system_prompt = proposal.system_prompt
-    else:
-        name, description, capabilities, industry, system_prompt = (
-            _collect_manual_metadata(args)
-        )
-
-    agent_import_block = _render_agent_import_block(
-        framework,
-        proposal.agent_import_line if proposal else None,
+    # ── metadata: flags, else ask ──────────────────────────────────────
+    # `wrap` used to POST the operator's project to a hosted LLM here and
+    # write its proposed name/description/capabilities straight into the
+    # file. That is gone. Deciding what an agent claims is not a guess a
+    # scaffolder should make: the ids are what the network routes on, and
+    # `publish` runs a probe against every one of them. The generated file
+    # carries TODOs instead, and the docs hand the reader a prompt for
+    # their own coding agent — which reads the repo in place, can cite the
+    # code behind each capability, and uploads nothing.
+    name, description, capabilities, industry, system_prompt = (
+        _collect_manual_metadata(args)
     )
+
+    # No import line to inject, so every framework takes its TODO block.
+    agent_import_block = _render_agent_import_block(framework)
     rendered = template.format(
         name=repr(name),
         name_slug=_slug(name),
         description=repr(description),
         industry=repr(industry),
-        capabilities=repr(capabilities),
+        actions_block=render_actions_literal(capabilities),
         agent_import_block=agent_import_block,
     )
     # NOTE: system_prompt is intentionally NOT rendered into the file.
     # The SDK's serve() at simple.py:212 does not accept a system= kwarg,
     # and the operator's handler already carries its own system prompt
-    # internally (whatever LLM library it uses). The analyzer's
-    # system_prompt suggestion is preview/metadata only.
-    _ = system_prompt  # acknowledged; consumed by the preview/TOML editor
+    # internally (whatever LLM library it uses). PRE-EXISTING: this makes
+    # the `--system` flag accepted-but-ignored, which predates the removal
+    # of the hosted analyzer and is left alone here on purpose — dropping a
+    # documented flag is a separate call.
+    _ = system_prompt  # deliberately unused
 
     if getattr(args, "dry_run", False):
         print()
@@ -1058,7 +734,7 @@ def _commit_wrap_output(
         dep_list = ", ".join(extra_deps)
         print(f"  {_DIM}suggested dependencies added to requirements.txt: {dep_list}{_RESET}")
     print(f"  {_BOLD}next:{_RESET}")
-    print(f"    1. Open {_BOLD}{out_path}{_RESET}: paste your agent import, add a probe to one Action.")
+    print(f"    1. Open {_BOLD}{out_path}{_RESET}: point the import at your agent, fill the four TODO values in the first Action.")
     print(f"    2. {_DIM}python{_RESET} {out_path}")
     print(f"    3. {_DIM}gjallar verify --probes{_RESET} http://localhost:8080   (prove it works)")
     print(f"    4. {_DIM}GJALLAR_PUBLIC_URL=<url> gjallar publish{_RESET} <url> --email you@biz.com")
@@ -1145,19 +821,17 @@ def main(argv: list[str] | None = None) -> int:
     wrap_p.add_argument("--capabilities", help="comma-separated list")
     wrap_p.add_argument("--industry", help="industry term (free-form)")
     wrap_p.add_argument("--system", help="system prompt (agent personality)")
+    # Accepted and ignored. It used to mean "don't call the hosted
+    # analyzer"; nothing calls one any more, so the flag's intent is
+    # already satisfied. Kept (and hidden) so the scripts and READMEs that
+    # were told to pass it do not start hard-failing on an unknown flag.
     wrap_p.add_argument(
-        "--no-llm", action="store_true",
-        help="skip the hosted analyzer even when logged in",
-    )
-    wrap_p.add_argument(
-        "--review", action="store_true",
-        help="show the AI proposal and prompt [Y/n/e/?] before writing "
-             "(default: write directly, no prompt)",
+        "--no-llm", action="store_true", help=argparse.SUPPRESS,
     )
     wrap_p.add_argument(
         "--dry-run", action="store_true",
-        help="show the AI proposal but DON'T write the file. Useful for "
-             "previewing what would be generated before committing.",
+        help="render the adapter and print where it WOULD go, without "
+             "writing the file.",
     )
     wrap_p.add_argument(
         "--out", help="output file path (default: gjallar_deploy.py)"

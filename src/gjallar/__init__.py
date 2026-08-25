@@ -53,7 +53,7 @@ __all__ = [
     "GjallarAgent",
     # Verifiable capabilities (iteration 1)
     # Capability = wire model (id/name/description/tags); CapabilitySpec = the
-    # rich, builder-local primitive that carries behavior + probe (never on the card).
+    # rich primitive that carries the probe (never on the card).
     "Capability",
     "CapabilitySpec",
     "Action",
