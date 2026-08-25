@@ -91,7 +91,7 @@ undefined/omitted) for absent industry/location/languages so JSON carries
 
 ### HarnessConfig defaults (harness/__init__.py)
 `maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
-signatureMode "auto", issuerDid "did:web:gjallar.io", inputValidators [],
+signatureMode "auto", issuerDid "did:web:gjallarai.com", inputValidators [],
 outputFilters [], maxOutputBytes 65_536, nonceCacheTtlS 300, publicUrl null,
 autoRecall true`. Eager validation: rate units {sec, second, min, minute, hour,
 day} → error naming grammar on anything else / non-positive / malformed count;

@@ -357,7 +357,7 @@ This runs four probes:
    must match `endpoints.invoke` origin
 
 A passing verify means a passing Gjallar registration. Submit your
-card URL at https://gjallar.io/connect.
+card URL at https://gjallarai.com/connect.
 
 ---
 

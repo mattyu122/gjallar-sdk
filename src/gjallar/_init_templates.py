@@ -76,7 +76,7 @@ Two ways to fill them in:
 
   1. Edit this file by hand once you know what your agent does.
   2. Write your handler logic first, then hand your repo and the prompt
-     at https://gjallar.io/docs to your coding agent — it reads the real
+     at https://gjallarai.com/docs to your coding agent — it reads the real
      code in place and drafts these values for you to correct.
 """
 import os
@@ -118,7 +118,7 @@ Two ways to fill them in:
 
   1. Edit this file by hand once you know what your agent does.
   2. Write your handler logic first, then hand your repo and the prompt
-     at https://gjallar.io/docs to your coding agent — it reads the real
+     at https://gjallarai.com/docs to your coding agent — it reads the real
      code in place and drafts these values for you to correct.
 """
 import os
@@ -160,7 +160,7 @@ Two ways to fill them in:
 
   1. Edit this file by hand once you know what your agent does.
   2. Write your handler logic first, then hand your repo and the prompt
-     at https://gjallar.io/docs to your coding agent — it reads the real
+     at https://gjallarai.com/docs to your coding agent — it reads the real
      code in place and drafts these values for you to correct.
 """
 import os
@@ -287,7 +287,7 @@ def readme(name: str, description: str, provider: str) -> str:
         Gjallar also sends self-evaluation prompts through `message/send`
         (flagged via `metadata.gjallar.intent="self_evaluate"`). Your
         normal handler processes them - no second endpoint to implement.
-        See [gjallar.io/docs](https://gjallar.io/docs) for the full
+        See [gjallarai.com/docs](https://gjallarai.com/docs) for the full
         protocol details.
 
         ## Verify

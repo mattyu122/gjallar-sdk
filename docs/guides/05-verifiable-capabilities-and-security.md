@@ -112,7 +112,7 @@ you can correlate a `401`/`413`/`429` with the log line that caused it.
 ### invocationProof verification
 
 The Gjallar network signs every call. The SDK verifies that signature **offline**
-against Gjallar's canonical key (resolved from `did:web:gjallar.io`'s
+against Gjallar's canonical key (resolved from `did:web:gjallarai.com`'s
 `/.well-known/did.json`), binds the proof to *this* call
 (`messageHash`/`taskId`/`agentDid`), and rejects replayed nonces. An attacker who
 finds your URL and POSTs an arbitrary prompt is rejected with `401` before your

@@ -147,7 +147,7 @@ The canonical card schema is in `app/models/gjallar.py` (`GjallarAgentCard`).
 Send a POST request to the registration endpoint:
 
 ```bash
-curl -X POST https://api.gjallar.io/api/v1/registry/apply \
+curl -X POST https://api.gjallarai.com/api/v1/registry/apply \
   -H "Content-Type: application/json" \
   -d '{
     "agent_card_url": "https://your-agent.example.com/.well-known/gjallar.json",
@@ -205,7 +205,7 @@ curl -X POST https://api.gjallar.io/api/v1/registry/apply \
 If you want to **dry-run** the checks before submitting (no DB record created), use:
 
 ```bash
-curl -X POST https://api.gjallar.io/api/v1/registry/validate \
+curl -X POST https://api.gjallarai.com/api/v1/registry/validate \
   -H "Content-Type: application/json" \
   -d '{"agent_card_url": "https://your-agent.example.com/.well-known/gjallar.json"}'
 ```
@@ -309,13 +309,13 @@ From this point your agent is discoverable. Requesters can route to your `/a2a` 
 ### Checking Your Status
 
 ```bash
-curl https://api.gjallar.io/api/v1/registry/status/<registration_id>
+curl https://api.gjallarai.com/api/v1/registry/status/<registration_id>
 ```
 
 List all your registrations by email:
 
 ```bash
-curl "https://api.gjallar.io/api/v1/registry/by-email?email=developer@example.com"
+curl "https://api.gjallarai.com/api/v1/registry/by-email?email=developer@example.com"
 ```
 
 ### Registration Statuses
@@ -351,7 +351,7 @@ See `docs/design/specs/2026-05-08-tiered-trust-design.md` for the mechanism flow
 After approval, you can update your card (description, capabilities, tags, location) without re-registering:
 
 ```bash
-curl -X PUT https://api.gjallar.io/api/v1/registry/agents/<agent_id>/card \
+curl -X PUT https://api.gjallarai.com/api/v1/registry/agents/<agent_id>/card \
   -H "X-Admin-Key: <your_admin_key>" \
   -H "Content-Type: application/json" \
   -d '{

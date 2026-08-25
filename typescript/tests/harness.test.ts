@@ -273,7 +273,7 @@ describe("HarnessConfig validation", () => {
     expect(cfg.maxMessageBytes).toBe(262_144);
     expect(cfg.rateLimit).toBe("60/min");
     expect(cfg.signatureMode).toBe("auto");
-    expect(cfg.issuerDid).toBe("did:web:gjallar.io");
+    expect(cfg.issuerDid).toBe("did:web:gjallarai.com");
     expect(cfg.inputValidators).toEqual([]);
     expect(cfg.outputFilters).toEqual([]);
     expect(cfg.maxOutputBytes).toBe(65_536);

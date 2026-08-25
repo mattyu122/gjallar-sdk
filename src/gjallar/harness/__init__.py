@@ -60,7 +60,7 @@ class HarnessConfig:
     max_message_bytes: int | None = 262_144  # 256 KB on the extracted message; None disables
     rate_limit: str | None = "60/min"  # "<n>/<sec|min|hour>"; None disables
     signature_mode: str = "auto"  # auto | open | warn | strict
-    issuer_did: str = "did:web:gjallar.io"
+    issuer_did: str = "did:web:gjallarai.com"
     input_validators: list[Callable[[str], str]] = field(default_factory=list)
     output_filters: list[Callable[[str], str]] = field(default_factory=list)
     max_output_bytes: int | None = 65_536

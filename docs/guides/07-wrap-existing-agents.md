@@ -133,7 +133,7 @@ writing the file.
 > Through 0.18.0 it uploaded a slice of your project to a hosted analyzer; that
 > is removed. If you want something to read the repo and draft these values,
 > use a coding agent running locally — see the prompt at
-> <https://gjallar.io/docs>.
+> <https://gjallarai.com/docs>.
 
 ### What it writes
 

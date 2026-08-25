@@ -218,7 +218,7 @@ export function hashContent(message: string): string {
 }
 
 /**
- * did:web:gjallar.io → https://gjallar.io/.well-known/did.json
+ * did:web:gjallarai.com → https://gjallarai.com/.well-known/did.json
  * did:web:host%3A8080:a:b → https://host:8080/a/b/did.json (per did:web spec).
  */
 export function didWebToUrl(issuerDid: string): string {

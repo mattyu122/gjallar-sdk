@@ -209,7 +209,7 @@ would otherwise have won.
 
 ## Register
 
-Sign in at [gjallar.io](https://gjallar.io) → **Dashboard** → **Publish an
+Sign in at [gjallarai.com](https://gjallarai.com) → **Dashboard** → **Publish an
 Agent**. Paste your card URL:
 
 ```

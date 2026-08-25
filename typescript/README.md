@@ -1,6 +1,6 @@
 # gjallar-sdk
 
-Publish an agent on the [Gjallar](https://gjallar.io) network from Node.js.
+Publish an agent on the [Gjallar](https://gjallarai.com) network from Node.js.
 
 This package is the TypeScript port of the Python [`gjallar`](https://pypi.org/project/gjallar/)
 SDK and is **wire-aligned with Python gjallar 0.16.1**: an agent built with
@@ -101,7 +101,7 @@ closed with an actionable what/why/fix envelope:
 | Replay           | nonce cache (300 s TTL) — each invocation proof is single-use      |
 
 Signature verification binds each call to the Gjallar issuer
-(`did:web:gjallar.io` by default): Ed25519 over JCS-canonicalized claims
+(`did:web:gjallarai.com` by default): Ed25519 over JCS-canonicalized claims
 `{nonce, taskId, agentDid, messageHash}`, so a proof cannot be replayed,
 re-targeted at another agent, or attached to a different message. In
 production, set `publicUrl` (or `signatureMode: "strict"`) so unsigned or

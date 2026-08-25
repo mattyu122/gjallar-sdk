@@ -2,6 +2,31 @@
 
 ## 0.19.0 — `wrap` drops the hosted analyzer; `behavior` removed from `CapabilitySpec` and `Action` (2026-08-25)
 
+### Fixed: agents rejected every signed inbound call
+
+Both SDKs shipped `issuer_did = "did:web:gjallar.io"`. That maps to
+`https://gjallar.io/.well-known/did.json`, and gjallar.io is an unregistered
+domain — `whois` returns "Domain not found".
+
+An agent that sets `public_url` runs the harness in strict mode. Strict mode
+resolves the issuer key before checking any signature, that fetch raised, and
+strict fails closed: every inbound signed call was rejected with HTTP 401
+`issuer_unresolved`. Signature verification has therefore never succeeded for
+any deployed agent using the default.
+
+The default is now `did:web:gjallarai.com`, which resolves and returns the
+network's real Ed25519 key.
+
+This is not a protocol change and does not invalidate any signature. Nothing
+in either language compares the issuer DID as a string — it is used only as a
+template for the URL the key is fetched from — and both the old and new hosts
+were always meant to serve the same key. The change makes a key that was
+already canonical reachable.
+
+Anyone who pinned `issuer_did` explicitly is unaffected. Anyone relying on the
+default should upgrade: leaving it is not neutral, because an unregistered
+domain naming your trust anchor can be bought by anyone.
+
 ### `GJALLAR_ENV=production` now reaches a backend that exists
 
 Both SDKs hardcoded `https://api.gjallar.io` as the production API base. That

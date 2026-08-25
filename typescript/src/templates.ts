@@ -484,7 +484,7 @@ The agent serves these endpoints on :8080:
 Gjallar also sends self-evaluation prompts through \`message/send\`
 (flagged via \`metadata.gjallar.intent="self_evaluate"\`). Your
 normal handler processes them - no second endpoint to implement.
-See [gjallar.io/docs](https://gjallar.io/docs) for the full
+See [gjallarai.com/docs](https://gjallarai.com/docs) for the full
 protocol details.
 
 ## Verify

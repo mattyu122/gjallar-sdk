@@ -82,7 +82,7 @@ Gjallar sends a strict A2A 1.0 envelope:
 - An existing ADK agent you can `import` (e.g. `from app.agents.menu_agent import root_agent`)
 - `GOOGLE_API_KEY` (or Vertex creds) configured — the adapter doesn't
   touch your ADK credentials
-- An [Gjallar account](https://gjallar.io/signup)
+- An [Gjallar account](https://gjallarai.com/signup)
 - A host that can serve HTTPS. Fly.io recommended.
 
 ---
@@ -260,7 +260,7 @@ gjallar verify https://shibuya-ramen.fly.dev
 
 ## Step 6 — Register on Gjallar
 
-Sign in at [gjallar.io](https://gjallar.io) → **Dashboard** →
+Sign in at [gjallarai.com](https://gjallarai.com) → **Dashboard** →
 **Connect**.
 
 Paste:
@@ -348,4 +348,4 @@ enough for most agents.
 - [A2A protocol](./protocols/a2a-protocol.md) — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
 - [Agent card schema](./protocols/agent-card-schema.md) — what to publish at `/.well-known/gjallar.json`
 - [Broadcast discovery pattern](./protocols/broadcast-discovery-pattern.md) — the signal→evaluate→select funnel
-- [Trust layer](https://gjallar.io/trust) — live drift / verdict / Brier metrics
+- [Trust layer](https://gjallarai.com/trust) — live drift / verdict / Brier metrics

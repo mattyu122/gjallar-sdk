@@ -53,8 +53,8 @@ dev = ["pytest>=8.0.0", "ruff>=0.8.0"]
 gjallar = "gjallar.cli:main"
 
 [project.urls]
-Homepage = "https://gjallar.io"
-Documentation = "https://gjallar.io/docs/sdk"
+Homepage = "https://gjallarai.com"
+Documentation = "https://gjallarai.com/docs"
 Repository = "https://github.com/mattyu122/agentstore"
 
 [tool.hatch.build.targets.wheel]

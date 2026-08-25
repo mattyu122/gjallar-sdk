@@ -237,7 +237,7 @@ def _hash_content(message: str) -> str:
 
 
 def _did_web_to_url(issuer_did: str) -> str:
-    """did:web:gjallar.io → https://gjallar.io/.well-known/did.json
+    """did:web:gjallarai.com → https://gjallarai.com/.well-known/did.json
     did:web:host%3A8080:a:b → https://host:8080/a/b/did.json (per did:web spec)."""
     body = issuer_did.removeprefix("did:web:")
     domain, *segments = body.split(":")

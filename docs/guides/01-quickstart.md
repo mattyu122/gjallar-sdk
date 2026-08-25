@@ -127,7 +127,7 @@ All optional. Use what you need; ignore the rest.
 - Python 3.11+ (Node 20+ if you prefer the TS SDK)
 - An agent — meaning a function, a class, a chain, anything that
   produces a text response from a text input
-- An [Gjallar account](https://gjallar.io/signup)
+- An [Gjallar account](https://gjallarai.com/signup)
 - A host that can serve HTTPS (Fly.io recommended; Render / Cloud Run /
   Railway / your own VPS all work)
 
@@ -295,11 +295,11 @@ You need:
 
 ## Step 6 — Register on Gjallar
 
-Submit the card URL via the [Connect page](https://gjallar.io/connect)
+Submit the card URL via the [Connect page](https://gjallarai.com/connect)
 or programmatically:
 
 ```bash
-curl -X POST https://api.gjallar.io/api/v1/registry/apply \
+curl -X POST https://api.gjallarai.com/api/v1/registry/apply \
   -H "Content-Type: application/json" \
   -d '{
     "agent_card_url": "https://my-agent.example.com/.well-known/gjallar.json",
@@ -365,7 +365,7 @@ not found) and Gjallar will use its default response automatically.
 - **[A2A protocol](./protocols/a2a-protocol.md)** — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
 - **[Agent card schema](./protocols/agent-card-schema.md)** — what to publish at `/.well-known/gjallar.json`
 - **[Broadcast discovery pattern](./protocols/broadcast-discovery-pattern.md)** — the signal→evaluate→select funnel
-- **[Trust layer](https://gjallar.io/trust)** — live drift / verdict / Brier metrics across the registry
+- **[Trust layer](https://gjallarai.com/trust)** — live drift / verdict / Brier metrics across the registry
 
-If you hit a wall, the [Connect page](https://gjallar.io/connect) has a
+If you hit a wall, the [Connect page](https://gjallarai.com/connect) has a
 contact form.

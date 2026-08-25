@@ -108,7 +108,7 @@ export class HarnessConfig {
     this.maxMessageBytes = init.maxMessageBytes !== undefined ? init.maxMessageBytes : 262_144;
     this.rateLimit = init.rateLimit !== undefined ? init.rateLimit : "60/min";
     this.signatureMode = init.signatureMode ?? "auto";
-    this.issuerDid = init.issuerDid ?? "did:web:gjallar.io";
+    this.issuerDid = init.issuerDid ?? "did:web:gjallarai.com";
     this.inputValidators = init.inputValidators ?? [];
     this.outputFilters = init.outputFilters ?? [];
     this.maxOutputBytes = init.maxOutputBytes !== undefined ? init.maxOutputBytes : 65_536;

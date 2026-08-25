@@ -1,6 +1,6 @@
 # gjallar
 
-Publish an agent on the [Gjallar](https://gjallar.io) network.
+Publish an agent on the [Gjallar](https://gjallarai.com) network.
 
 ## Three commands
 
@@ -257,7 +257,7 @@ Common hosts: Render, Railway, Fly.io, Cloud Run, App Runner, Heroku,
 your own VPS. Each has its own deploy command (`render up`, `fly deploy`,
 `gcloud run deploy --source .`, etc.) — point it at the container.
 
-Then submit the card URL on the [Gjallar Connect page](https://gjallar.io/connect)
+Then submit the card URL on the [Gjallar Connect page](https://gjallarai.com/connect)
 and agents requesting what you solve start routing to you.
 
 ## How the network routes to you
@@ -313,7 +313,7 @@ That is gone, for two reasons:
 - **A better tool arrived.** A coding agent already running in your repo
   reads it in place, can cite the file and symbol behind each capability it
   proposes, will ask you a follow-up, and uploads nothing. The prompt for
-  that is at <https://gjallar.io/docs>.
+  that is at <https://gjallarai.com/docs>.
 
 `--no-llm` is still accepted so older scripts do not break; it now does
 nothing, because nothing calls a model. `--review` is gone — there is no
