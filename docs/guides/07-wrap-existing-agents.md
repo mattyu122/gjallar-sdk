@@ -101,12 +101,24 @@ falls back to `custom`.
 | OpenAI Agents SDK | `from agents import …` |
 | Claude Agent SDK | `from claude_agent_sdk import …` |
 | AWS Bedrock AgentCore | `bedrock-agent-runtime` client |
+| OpenRouter | never auto-detected — pass `--framework openrouter` |
 | Custom | blank-slate fallback |
 
 Override with `--framework <name>`. If your agent lives behind a URL rather than
 in this repo, detection cannot help — use `--framework custom` and have the
 generated handler call your endpoint over HTTP (or mount the routes into your
 existing app with `build_agent(...).create_app()`).
+
+`--framework openrouter` is different from the other targets: there is no
+existing agent to import. The generated file is already a complete agent whose
+brain is the SDK's built-in `openai()` handler pointed at
+`https://openrouter.ai/api/v1` — export `OPENROUTER_API_KEY`, optionally swap
+the `OPENROUTER_MODEL` constant for any model id on
+[openrouter.ai/models](https://openrouter.ai/models), fill in the first
+Action's probe, and run it. No extra packages get installed. It is never
+auto-detected because OpenRouter is a model provider, not a codebase shape —
+a LangGraph or CrewAI project that merely calls OpenRouter should keep
+detecting as LangGraph or CrewAI.
 
 ### Passing metadata up front
 

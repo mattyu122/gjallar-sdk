@@ -103,6 +103,17 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
         "#     from app.my_agent import agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
+    # openrouter is the one target with NO existing agent to import — the
+    # brain is gjallar's own openai() handler pointed at OpenRouter, so the
+    # generated file is already complete. A YOUR_MODULE placeholder here
+    # would crash an otherwise runnable file at import time; the TODO is
+    # the API key instead.
+    "openrouter": (
+        "# TODO (1 of 2): export OPENROUTER_API_KEY before running this file\n"
+        "# (create a key at https://openrouter.ai/keys). Nothing to import:\n"
+        "# the brain below is gjallar's own openai() handler pointed at\n"
+        "# OpenRouter, so this file is already a complete agent."
+    ),
 }
 
 

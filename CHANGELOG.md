@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.20.0 — `wrap --framework openrouter`: OpenRouter becomes a first-class wrap target (2026-08-26)
+
+Operators who wanted an OpenRouter-backed agent had to know a trick: the
+SDK's built-in `openai()` handler (httpx-based, in `llm.py`) speaks any
+OpenAI-compatible API through its `base_url` kwarg, so pointing it at
+`https://openrouter.ai/api/v1` has always worked — but nothing advertised
+it. This release productizes the trick as a template:
+
+    gjallar wrap --framework openrouter
+
+generates a `gjallar_deploy.py` whose brain is
+
+    handler = openai(
+        api_key=os.environ["OPENROUTER_API_KEY"],
+        base_url="https://openrouter.ai/api/v1",
+        model=OPENROUTER_MODEL,
+    )
+
+`OPENROUTER_MODEL` is a module-level constant defaulting to
+`"anthropic/claude-sonnet-4.5"`; any model id on
+https://openrouter.ai/models works in its place.
+
+Two deliberate departures from the other wrap targets:
+
+- **No extra pip deps.** The brain is the SDK's own httpx-based `openai()`
+  handler and httpx is already a core dependency, so the template's
+  extra-deps tuple is empty — `wrap` appends nothing to `requirements.txt`
+  beyond `gjallar` itself.
+- **No existing-agent import.** The generated file IS the agent, so the
+  usual `from YOUR_MODULE import ...` placeholder (which fails on purpose
+  until edited) is replaced by a comment block. The remaining TODOs are the
+  API key (1 of 2) and the first Action's probe (2 of 2); an unedited
+  scaffold still cannot `publish`, because the probe's TODO values fail on
+  purpose.
+
+OpenRouter is deliberately NOT auto-detected. It is a model provider, not a
+project shape: a LangGraph or CrewAI agent that merely uses OpenRouter as
+its LLM would match any string probe (`openrouter.ai`,
+`OPENROUTER_API_KEY`) and turn clean single-framework detection into a
+spurious ambiguity error. Pass `--framework openrouter` explicitly.
+
 ## 0.19.0 — `wrap` drops the hosted analyzer; `behavior` removed from `CapabilitySpec` and `Action` (2026-08-25)
 
 ### Fixed: agents rejected every signed inbound call

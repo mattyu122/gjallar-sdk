@@ -73,3 +73,94 @@ def test_detect_claude_agent_sdk():
     d = pathlib.Path(tempfile.mkdtemp())
     (d / "main.py").write_text("from claude_agent_sdk import query\n")
     assert "claude-agent-sdk" in detect_frameworks(d)
+
+
+# --- OpenRouter target -------------------------------------------------------
+
+
+def test_openrouter_in_supported_frameworks():
+    from gjallar.adapters import SUPPORTED_FRAMEWORKS
+
+    assert "openrouter" in SUPPORTED_FRAMEWORKS
+
+
+def test_openrouter_target_renders_and_points_openai_at_openrouter():
+    """The template productizes the documented base_url trick: gjallar's own
+    httpx-based ``openai()`` handler aimed at OpenRouter's OpenAI-compatible
+    endpoint. Pin the endpoint, the env var, and the handler wiring."""
+    src = _render("openrouter")
+    ast.parse(src)
+    assert "from gjallar import Action, Probe, define_agent, openai" in src
+    assert 'base_url="https://openrouter.ai/api/v1"' in src
+    assert 'os.environ["OPENROUTER_API_KEY"]' in src
+    assert "brain=handler" in src
+
+
+def test_openrouter_model_is_an_editable_module_constant():
+    """The model must be a module-level constant an operator can swap for any
+    OpenRouter model id — not a string buried inside the openai() call."""
+    src = _render("openrouter")
+    assert 'OPENROUTER_MODEL = "anthropic/claude-sonnet-4.5"' in src
+    assert "model=OPENROUTER_MODEL" in src
+
+
+def test_openrouter_target_declares_no_extra_pip_deps():
+    """The brain is gjallar's own httpx-based openai() handler and httpx is
+    already a core dependency. A non-empty tuple here would make wrap append
+    a requirement the generated file never imports."""
+    _template, filename, extra_deps = ADAPTER_TEMPLATES["openrouter"]
+    assert filename == "gjallar_deploy.py"
+    assert extra_deps == ()
+
+
+def test_openrouter_rendered_import_block_has_no_placeholder_import():
+    """Unlike every other wrap target, openrouter has no existing agent to
+    import — the generated file is already complete. The real pipeline block
+    must therefore be import-safe as generated: a YOUR_MODULE placeholder
+    would crash an otherwise runnable file at import time."""
+    from gjallar.cli import _render_agent_import_block
+
+    block = _render_agent_import_block("openrouter")
+    assert "YOUR_MODULE" not in block
+    assert "TODO (1 of 2)" in block
+    ast.parse(block)  # bootstrap + comments must stand alone as valid Python
+
+
+def test_openrouter_full_pipeline_render_is_valid_and_complete():
+    """Render exactly what ``gjallar wrap --framework openrouter`` writes
+    (real import block, not a test stand-in) and confirm it parses with no
+    placeholder import left behind."""
+    from gjallar.cli import _render_agent_import_block
+
+    template = ADAPTER_TEMPLATES["openrouter"][0]
+    src = template.format(
+        name=repr("Bella"),
+        name_slug="bella",
+        description=repr("An agent"),
+        industry=repr("restaurant"),
+        actions_block=render_actions_literal(["reservations", "menu"]),
+        agent_import_block=_render_agent_import_block("openrouter"),
+    )
+    ast.parse(src)
+    assert "YOUR_MODULE" not in src
+    # TODO numbering stays coherent even without an import TODO: the API-key
+    # TODO is (1 of 2), the first Action's probe is (2 of 2).
+    assert "TODO (1 of 2)" in src
+    assert "TODO (2 of 2)" in src
+
+
+def test_openrouter_is_not_auto_detected():
+    """OpenRouter is a model provider, not a project shape — a project that
+    merely calls OpenRouter must not trip detection (a LangGraph or CrewAI
+    agent using OpenRouter as its LLM would otherwise degrade from clean
+    single-framework detection into a spurious ambiguity error)."""
+    from gjallar.wrap_detection import detect_frameworks
+
+    d = pathlib.Path(tempfile.mkdtemp())
+    (d / "main.py").write_text(
+        "import os\n"
+        "import httpx\n"
+        'BASE = "https://openrouter.ai/api/v1"\n'
+        'KEY = os.environ["OPENROUTER_API_KEY"]\n'
+    )
+    assert detect_frameworks(d) == []

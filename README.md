@@ -160,6 +160,7 @@ Supported frameworks (`--framework`):
 | `crewai`             | CrewAI `Crew`                                     |
 | `openai-assistants`  | OpenAI Assistants API (`beta.threads`)            |
 | `bedrock`            | AWS Bedrock AgentCore (`invoke_agent`)            |
+| `openrouter`         | Any OpenRouter-hosted model, via the SDK's built-in `openai()` handler — no extra installs, `OPENROUTER_API_KEY` is the only setup |
 | `http`               | An existing HTTP endpoint your agent exposes      |
 | `custom`             | Blank-slate handler with TODO comments            |
 
