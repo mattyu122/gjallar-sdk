@@ -15,7 +15,7 @@
  *   4. metadata collection (flags → package.json → prompts in a TTY).
  *      Python converged on this in 0.19.0 when its hosted analyzer — which
  *      uploaded project context to an LLM to propose these — was removed.
- *   5. render + atomic write + the wrap → verify --probes → publish banner
+ *   5. render + atomic write + the wrap → verify → publish banner
  *
  * Deviations from Python, all deliberate:
  *
@@ -49,9 +49,6 @@ import type { ProjectProfile, WorkspaceSubproject } from "../wrap-detection.js";
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
 };
-
-/** Filenames `gjallar verify --probes` / `publish` import without `--probes-from`. */
-const AUTO_DISCOVERED = new Set(["main.js", "gjallar_deploy.js", "agent.js"]);
 
 const FRAMEWORK_CHOICES = SUPPORTED_FRAMEWORKS.join("|");
 
@@ -305,36 +302,25 @@ function printNextSteps(opts: {
   let step = 1;
   print(
     `    ${step++}. open ${displayFile}: point the import at your agent, ` +
-      "then make the probe real",
+      "then describe each capability in your customer's words",
   );
   if (missing.length > 0) {
     print(`    ${step++}. ${installCommand(profile, missing)}`);
   }
   print(`    ${step++}. ${runCommand(profile, displayFile)}   (leave it running)`);
 
-  // `verify --probes` imports the built agent to read its probes. It finds
-  // main.js / gjallar_deploy.js / agent.js on its own; anything else (a .mjs
-  // adapter, or the compiled output of a .ts one) needs an explicit path.
-  const probesFrom =
-    profile.lang === "ts"
-      ? ` --probes-from ./dist/${ADAPTER_BASENAME}.js`
-      : AUTO_DISCOVERED.has(displayFile)
-        ? ""
-        : ` --probes-from ./${displayFile}`;
+  // verify talks to the RUNNING agent over HTTP — it no longer imports the
+  // operator's module, so there is nothing to point at and no build ordering
+  // to explain. That is the whole benefit of dropping the probe runner.
   print(
-    `    ${step++}. npx gjallar verify http://localhost:8080 --probes${probesFrom}` +
-      "   (prove it works)",
+    `    ${step++}. npx gjallar verify http://localhost:8080   (check it answers)`,
   );
-  if (profile.lang === "ts") {
-    print("       (verify imports the COMPILED adapter — build before verifying)");
-  }
   print(
     `    ${step++}. deploy with GJALLAR_PUBLIC_URL=<your https url> set in the ` +
       "agent's environment",
   );
   print(
-    `    ${step++}. npx gjallar publish <your https url> --email you@biz.com` +
-      `${probesFrom}`,
+    `    ${step++}. npx gjallar publish <your https url> --email you@biz.com`,
   );
   print();
 }

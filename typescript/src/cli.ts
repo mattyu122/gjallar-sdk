@@ -4,19 +4,17 @@
  *
  * Port of the Python SDK's `_verify_cmd.py` and `_publish_cmd.py`:
  *
- *   gjallar verify <url> [--probes] [--probes-from FILE#EXPORT]
- *       Probe a running agent for Gjallar unified-contract compliance.
- *       Mirrors the registration-time probes in
+ *   gjallar verify <url>
+ *       Check a running agent against the Gjallar unified contract.
+ *       Mirrors the registration-time checks in
  *       `gjallar-api/app/services/network/registration.py` so a
  *       verify-passing agent is also a registration-passing agent.
  *
- *   gjallar publish <url> --email EMAIL [--business NAME] [--probes-from ...]
- *       Gate on verified probes, then register the agent-app via the public
- *       `POST /api/v1/registry/apply` endpoint (no auth): the server fetches
- *       the agent's card from the URL and verifies it server-side. We run the
- *       SDK probes FIRST so a published agent is one whose actions actually
- *       passed — the harness owns that gate, the developer does not
- *       self-assert it.
+ *   gjallar publish <url> --email EMAIL [--business NAME]
+ *       Register the agent via `POST /api/v1/registry/apply` with the
+ *       capabilities its card declares. Those are the operator's own claim,
+ *       shown to people as their claim; the network does not verify them.
+ *       The `--probes` gate this command used to run was removed in 0.20.0.
  */
 
 import { realpathSync } from "node:fs";
@@ -35,7 +33,6 @@ import { cmdWrap } from "./commands/wrap.js";
 // suite keep working after the commands moved into commands/.
 export { cmdVerify } from "./commands/verify.js";
 export type { VerifyArgs } from "./commands/verify.js";
-export { resolveSpecs } from "./commands/verify.js";
 export { cmdPublish, publish } from "./commands/publish.js";
 export type { PublishArgs, PublishHttpResponse } from "./commands/publish.js";
 
@@ -62,13 +59,12 @@ commands:
        claude-agent-sdk | custom; auto-detected from package.json)
   dev [--entry FILE]
       run the current agent locally (default entry: main.js)
-  verify <url> [--probes] [--probes-from FILE#EXPORT]
-      probe a running agent for Gjallar compliance
-      (--probes-from implies --probes; export name defaults to "agent")
+  verify <url>
+      check a running agent for Gjallar compliance
   spec
       print the Gjallar protocol spec (implement Gjallar in any language)
-  publish <url> --email EMAIL [--business NAME] [--probes-from FILE#EXPORT]
-      publish a verified agent-app to the network (probe-gated registration)
+  publish <url> --email EMAIL [--business NAME]
+      register the agent with the capabilities it declares
 `;
 
 class UsageError extends Error {}
@@ -181,23 +177,19 @@ export async function main(argv: readonly string[]): Promise<number> {
       });
     }
     if (cmd === "verify") {
-      const { positionals, opts } = parseOptions(rest, {
-        booleans: ["--probes"],
-        values: ["--probes-from"],
+      const { positionals } = parseOptions(rest, {
+        booleans: [],
+        values: [],
         maxPositionals: 1,
       });
       const url = positionals[0];
       if (url === undefined) throw new UsageError("verify: the url argument is required");
-      return await cmdVerify({
-        url,
-        probes: opts["--probes"] === true,
-        probesFrom: typeof opts["--probes-from"] === "string" ? opts["--probes-from"] : null,
-      });
+      return await cmdVerify({ url });
     }
     if (cmd === "publish") {
       const { positionals, opts } = parseOptions(rest, {
         booleans: [],
-        values: ["--email", "--business", "--probes-from"],
+        values: ["--email", "--business"],
         maxPositionals: 1,
       });
       const url = positionals[0];
@@ -208,7 +200,6 @@ export async function main(argv: readonly string[]): Promise<number> {
         url,
         email,
         business: typeof opts["--business"] === "string" ? opts["--business"] : null,
-        probesFrom: typeof opts["--probes-from"] === "string" ? opts["--probes-from"] : null,
       });
     }
   } catch (exc) {

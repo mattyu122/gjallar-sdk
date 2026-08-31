@@ -61,10 +61,17 @@ class Capability(BaseModel):
     as Seam-B contract #1, a structural ``model_fields`` diff — see
     ``scripts/check_sdk_schema.py``). Do NOT add builder-local fields here.
 
-    For a *verifiable* capability (one carrying a probe), declare a
-    :class:`gjallar.capabilities.CapabilitySpec` instead — that carries the
-    builder-local metadata and never touches the card. ``serve()`` accepts plain
-    strings, dicts, ``Capability``, and ``CapabilitySpec`` interchangeably.
+    :class:`gjallar.capabilities.CapabilitySpec` is the same declaration as a
+    plain dataclass rather than a Pydantic model. Its ``description`` and
+    ``tags`` are emitted onto the wire card exactly like this model's — the
+    sentence a person reads when deciding whether to trust the claim — so the
+    choice between them is ergonomic, not a difference in what ships.
+    ``serve()`` accepts plain strings, dicts, ``Capability``, ``CapabilitySpec``
+    and ``Action`` interchangeably.
+
+    (Through 0.19.0 this docstring pointed at ``CapabilitySpec`` as the home
+    for a ``probe``. Probes were removed in 0.20.0; nothing here is verified by
+    the network, and nothing here is builder-local.)
     """
 
     id: str = Field(description="Capability identifier (e.g. 'reservations')")

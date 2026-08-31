@@ -1,165 +1,40 @@
 /**
- * Verifiable-capability primitive — the SDK-local "feature list as harness
- * primitive".
+ * Capability declarations — what an agent SAYS it can do.
  *
- * A capability carries two things: a verification probe (how to prove it)
- * and a gated state. The probe is the *builder's* harness — internal
- * verification metadata — so it is **never serialized into the agent card** (see
- * `normalizeCapabilities`). Only the harness (the probe runner), never the
- * declarer, may move a capability to `PASSING`.
+ * A capability is the operator's own claim, in the operator's own words. The
+ * network carries it to people looking for an agent, shows it on the agent's
+ * card as a claim, and lets them decide. It is not a verified fact and this
+ * module does not pretend otherwise.
+ *
+ * Removed in 0.20.0: `Probe`, `Assertion` and `CapabilityState` — an operator
+ * wrote the question, wrote the answer key, and ran the exam on their own
+ * machine. Nothing stopped `Probe.contains("")`. It never left the laptop
+ * either: probes were stripped from the wire card, so the registry never saw a
+ * single result. Meanwhile the gate cost real people real publishes — `gjallar
+ * init` scaffolded no probes, so `publish` refused; an agent that correctly set
+ * its public URL ran its signature gate in strict mode and 401'd its own
+ * unsigned probes. A gate that blocks honest agents and passes dishonest ones
+ * is worse than no gate.
+ *
+ * Enforcement moved to where it can mean something: the network calls agents
+ * for real, and one that misbehaves is demoted off the network. Post-hoc, on
+ * evidence the network gathered itself.
+ *
+ * Mirrors `gjallar/capabilities.py` — COORDINATION.md requires the two SDKs
+ * ship the same surface.
  */
 
 import type { Capability } from "./models.js";
 
 /**
- * Lifecycle of a verifiable capability. `PASSING` is reachable only via a
- * probe that ran and asserted true (the gated, harness-owned transition).
- */
-export const CapabilityState = {
-  NOT_STARTED: "not_started",
-  ACTIVE: "active",
-  PASSING: "passing",
-  FAILING: "failing",
-  UNVERIFIABLE: "unverifiable",
-} as const;
-export type CapabilityState = (typeof CapabilityState)[keyof typeof CapabilityState];
-
-/**
- * Minimal port of Python's `repr()` for strings, used so probe failure
- * details match the Python SDK verbatim (e.g. `expected to contain 'x'`).
- * Single quotes unless the string contains a single quote and no double
- * quote — exactly Python's rule.
- */
-function pyRepr(s: string): string {
-  const body = s.replace(/\\/g, "\\\\");
-  if (body.includes("'") && !body.includes('"')) {
-    return `"${body}"`;
-  }
-  return `'${body.replace(/'/g, "\\'")}'`;
-}
-
-/** `[ok, detail]` — `detail` is a human-readable reason used in the
- * What/Why/Fix probe output. */
-export type AssertionCheckResult = [ok: boolean, detail: string];
-
-/**
- * Minimal structural schema accepted by `Assertion.jsonSchema`. Matching the
- * Python SDK exactly, only `required` (top-level key presence) is enforced;
- * `type` / `properties` are accepted for documentation but not checked.
- */
-export interface JsonSchema {
-  type?: string;
-  required?: string[];
-  properties?: Record<string, unknown>;
-  [key: string]: unknown;
-}
-
-/**
- * How a probe decides pass/fail over the agent's reply string.
- *
- * Construct via the static factories (`contains` / `regex` / `predicate` /
- * `jsonSchema`). `check` returns `[ok, detail]` where `detail` is a
- * human-readable reason used in the What/Why/Fix probe output.
- */
-export class Assertion {
-  readonly kind: string;
-  private readonly fn: (reply: string) => AssertionCheckResult;
-
-  private constructor(kind: string, fn: (reply: string) => AssertionCheckResult) {
-    this.kind = kind;
-    this.fn = fn;
-  }
-
-  check(reply: string): AssertionCheckResult {
-    return this.fn(reply);
-  }
-
-  static contains(substr: string, opts: { caseInsensitive?: boolean } = {}): Assertion {
-    const caseInsensitive = opts.caseInsensitive ?? true;
-    const needle = caseInsensitive ? substr.toLowerCase() : substr;
-    return new Assertion("contains", (reply) => {
-      const hay = caseInsensitive ? reply.toLowerCase() : reply;
-      const ok = hay.includes(needle);
-      return [ok, ok ? "matched" : `expected to contain ${pyRepr(substr)}`];
-    });
-  }
-
-  static regex(pattern: string): Assertion {
-    const rx = new RegExp(pattern);
-    return new Assertion("regex", (reply) => {
-      const ok = rx.test(reply);
-      return [ok, ok ? "matched" : `expected to match /${pattern}/`];
-    });
-  }
-
-  static predicate(fn: (reply: string) => unknown): Assertion {
-    return new Assertion("predicate", (reply) => {
-      const ok = Boolean(fn(reply));
-      return [ok, ok ? "matched" : "predicate returned False"];
-    });
-  }
-
-  static jsonSchema(schema: JsonSchema): Assertion {
-    return new Assertion("json_schema", (reply) => {
-      let data: unknown;
-      try {
-        data = JSON.parse(reply);
-      } catch (exc) {
-        const msg = exc instanceof Error ? exc.message : String(exc);
-        return [false, `reply is not JSON: ${msg}`];
-      }
-      for (const key of schema.required ?? []) {
-        const isDict = typeof data === "object" && data !== null && !Array.isArray(data);
-        if (!isDict || !Object.prototype.hasOwnProperty.call(data, key)) {
-          return [false, `missing required key ${pyRepr(key)}`];
-        }
-      }
-      return [true, "matched"];
-    });
-  }
-}
-
-/**
- * A verification probe: send `exampleInput` to the live agent and assert on
- * the reply. `Probe.contains(...)` etc. are inline shortcuts for the matching
- * `Assertion` factory.
- *
- * Assertions are deterministic on purpose. `Rubric`/`RubricDimension` and a
- * `judge` field used to live here, promising LLM-scored fuzzy grading with
- * worker/checker separation; nothing ever read them, so `gjallar publish` would
- * print "probes: N/N capabilities passing" for a capability whose entire fuzzy
- * grading had silently not happened. Removed in 0.17.0 rather than wired: an
- * operator-authored rubric graded by an operator-supplied judge is a self-graded
- * exam, worth nothing to anyone else, and the trustworthy version of that idea —
- * questions the network writes and scores itself — now lives server-side.
- * Keep local probes deterministic and offline.
- */
-export class Probe {
-  readonly exampleInput: string;
-  readonly expect: Assertion;
-
-  constructor(opts: { exampleInput: string; expect: Assertion }) {
-    this.exampleInput = opts.exampleInput;
-    this.expect = opts.expect;
-  }
-
-  static contains = Assertion.contains;
-  static regex = Assertion.regex;
-  static predicate = Assertion.predicate;
-  static jsonSchema = Assertion.jsonSchema;
-}
-
-/**
- * A capability's builder-local verification metadata. Lives in the agent's
- * spec registry, never in the card.
+ * One declared capability: an id plus the card copy that describes it.
  */
 export class CapabilitySpec {
   readonly id: string;
-  readonly probe: Probe | null;
   /**
-   * Human-readable card copy, emitted onto the wire card — it feeds
-   * the registry's capability embedding, so declaring a probe must never
-   * cost an agent its description.
+   * Human-readable card copy, emitted onto the wire card. It feeds the
+   * registry's capability embedding — this is the sentence a person reads
+   * when deciding whether to trust the claim, so it is the whole product.
    */
   readonly description: string;
   /**
@@ -169,64 +44,39 @@ export class CapabilitySpec {
    */
   readonly tags: readonly string[];
 
-  constructor(opts: {
-    id: string;
-    probe?: Probe | null;
-    description?: string;
-    tags?: readonly string[];
-  }) {
+  constructor(opts: { id: string; description?: string; tags?: readonly string[] }) {
     this.id = opts.id;
-    this.probe = opts.probe ?? null;
     this.description = opts.description ?? "";
     this.tags = [...(opts.tags ?? [])];
-  }
-
-  /** Static (pre-run) state: no probe → can never be proven. */
-  get state(): CapabilityState {
-    return this.probe === null ? CapabilityState.UNVERIFIABLE : CapabilityState.NOT_STARTED;
   }
 }
 
 /**
- * A capability grown into an app 'intent': the `CapabilitySpec` verification
- * surface (the probe) plus packaging metadata (`scopes`). The rich,
- * builder-local primitive — these never go on the wire `Capability` model.
+ * A capability grown into an app 'intent': `CapabilitySpec` plus the
+ * permissions it needs (`scopes`).
  *
- * `description` and `scopes` ARE emitted onto the card (the description feeds
- * the registry's capability embedding; scopes surface the permissions an
- * action needs); `probe` stays registry-only.
- * Pricing is intentionally NOT modeled — agents prove usage first; a
- * settlement/pricing layer (AP2/x402) is a later, separate increment.
+ * `description`, `tags` and `scopes` are all emitted onto the card. The
+ * registry embeds each capability as "name. description. tags", so those two
+ * are the entire semantic signal this capability carries on the network.
+ * Pricing is intentionally NOT modeled — a settlement/pricing layer
+ * (AP2/x402) is a later, separate increment.
  */
 export class Action {
   readonly id: string;
-  readonly probe: Probe | null;
   readonly scopes: readonly string[];
-  /**
-   * Card copy — what the network shows and embeds. Without this,
-   * attaching a probe silently downgraded a capability
-   * from {id, name, description} to {id, name} and hurt discoverability.
-   */
   readonly description: string;
-  /** Embedded alongside description — see `CapabilitySpec.tags`. */
   readonly tags: readonly string[];
 
   constructor(opts: {
     id: string;
-    probe?: Probe | null;
     scopes?: readonly string[];
     description?: string;
     tags?: readonly string[];
   }) {
     this.id = opts.id;
-    this.probe = opts.probe ?? null;
     this.scopes = [...(opts.scopes ?? [])];
     this.description = opts.description ?? "";
     this.tags = [...(opts.tags ?? [])];
-  }
-
-  get state(): CapabilityState {
-    return this.probe === null ? CapabilityState.UNVERIFIABLE : CapabilityState.NOT_STARTED;
   }
 }
 
@@ -282,13 +132,15 @@ function typeName(v: unknown): string {
 }
 
 /**
- * Split declared capabilities into `[cardDicts, specRegistry]`.
+ * Normalize declared capabilities into the wire card's shape.
  *
- * Accepts `string | dict | CapabilitySpec | Action | Capability`. The card
- * list keeps the `{id, name, description?, tags?}` shape; `probe` goes
- * ONLY into the registry so the wire card stays a subset of the
- * server's `GjallarCapability` (Seam B). The registry is keyed by capability
- * id.
+ * Accepts `string | dict | CapabilitySpec | Action | Capability` and returns
+ * `{id, name, description?, tags?, scopes?}` entries — a subset of the
+ * server's `GjallarCapability` (Seam B).
+ *
+ * Returned a `[card, specRegistry]` pair until 0.20.0. The second element
+ * existed only to hold probes back from the wire; with probes gone it was
+ * always empty, so it is gone too.
  *
  * EVERY branch below must carry `description` and `tags` through when they are
  * present. The registry embeds each capability as "name. description. tags",
@@ -300,9 +152,8 @@ function typeName(v: unknown): string {
  */
 export function normalizeCapabilities(
   items?: readonly CapabilityInput[] | null,
-): [CardCapability[], Record<string, CapabilitySpec>] {
+): CardCapability[] {
   const card: CardCapability[] = [];
-  const registry: Record<string, CapabilitySpec> = {};
   for (const c of items ?? []) {
     if (typeof c === "string") {
       // A bare string embeds as its title-cased id and nothing else.
@@ -310,8 +161,6 @@ export function normalizeCapabilities(
       continue;
     }
     if (c instanceof Action) {
-      // Action = CapabilitySpec + scopes. description/tags/scopes ARE emitted
-      // onto the card; probe stays registry-only.
       const entry: CardCapability = { id: c.id, name: title(c.id) };
       if (c.description) {
         entry.description = c.description;
@@ -323,9 +172,6 @@ export function normalizeCapabilities(
         entry.scopes = [...c.scopes];
       }
       card.push(entry);
-      if (c.probe !== null) {
-        registry[c.id] = c; // Action is probe-compatible (.probe)
-      }
       continue;
     }
     if (c instanceof CapabilitySpec) {
@@ -337,17 +183,13 @@ export function normalizeCapabilities(
         entry.tags = [...c.tags];
       }
       card.push(entry);
-      if (c.probe !== null) {
-        registry[c.id] = c;
-      }
       continue;
     }
     // Plain object — covers both the wire `Capability` shape and raw dicts.
     // (Python distinguishes a pydantic Capability model from a dict; in TS
     // the wire model IS a plain object, so the dict rules apply: an explicit
-    // `name` key is kept verbatim, a missing one falls back to the title-cased
-    // id. It carries no builder-local probe, so it only ever becomes
-    // a card entry, never a registry spec.)
+    // `name` key is kept verbatim, a missing one falls back to the
+    // title-cased id.)
     if (typeof c === "object" && c !== null && !Array.isArray(c)) {
       const obj = c as Record<string, unknown>;
       if (!("id" in obj)) {
@@ -372,5 +214,5 @@ export function normalizeCapabilities(
       `capability must be str/dict/CapabilitySpec/Capability, got ${typeName(c)}`,
     );
   }
-  return [card, registry];
+  return card;
 }

@@ -98,8 +98,10 @@ serve(
     handler=claude(
         api_key=os.environ["ANTHROPIC_API_KEY"],
         # The LLM's system prompt — shapes every response. 2-3 sentences,
-        # specific to your agent's role and key constraints.
-        system="You are {name}.",
+        # specific to your agent's role and key constraints. Nothing else in
+        # this file decides how the agent answers, so leaving the TODO in
+        # place publishes a stub personality.
+        system="TODO: You are {name}. Add 2-3 sentences on this agent's role and key constraints.",
     ),
     # Read PORT from env so any host that injects a port at runtime
     # works out-of-the-box. Falls back to 8080 when no PORT is set —
@@ -140,8 +142,10 @@ serve(
     handler=openai(
         api_key=os.environ["OPENAI_API_KEY"],
         # The LLM's system prompt — shapes every response. 2-3 sentences,
-        # specific to your agent's role and key constraints.
-        system="You are {name}.",
+        # specific to your agent's role and key constraints. Nothing else in
+        # this file decides how the agent answers, so leaving the TODO in
+        # place publishes a stub personality.
+        system="TODO: You are {name}. Add 2-3 sentences on this agent's role and key constraints.",
     ),
     # Read PORT from env so any host that injects a port at runtime
     # works out-of-the-box. Falls back to 8080 when no PORT is set —

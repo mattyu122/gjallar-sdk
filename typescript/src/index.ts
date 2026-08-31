@@ -22,13 +22,12 @@
  * driving the runtime yourself — reach for `GjallarAgent`, which is the class
  * `serve()` builds internally.
  *
- * (Port of the Python `gjallar` package's public surface. The Python-private
- * probe runner and CLI command modules are reached through
- * `agent.verifyCapabilities()` and the `gjallar` bin, not re-exported here —
- * same as Python's `__init__.py`.)
+ * (Port of the Python `gjallar` package's public surface. The CLI command
+ * modules are reached through the `gjallar` bin, not re-exported here — same
+ * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.19.0";
+export const VERSION = "0.20.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -45,30 +44,17 @@ export type {
   AgentCard,
   GjallarAgentOptions,
   InvokeHandler,
-  ProbePost,
 } from "./agent.js";
 
 // Protocol models (used by class-based GjallarAgent agents).
-// Capability = wire model (id/name/description/tags); CapabilitySpec = the
-// rich primitive that carries the probe (never on the
-// card).
+// Capability = wire model (id/name/description/tags); CapabilitySpec is the
+// same declaration as a class, and Action adds `scopes`.
 export type { Capability, InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
 
-// Verifiable capabilities
-export {
-  Action,
-  Assertion,
-  CapabilitySpec,
-  CapabilityState,
-  Probe,
-  normalizeCapabilities,
-} from "./capabilities.js";
-export type {
-  AssertionCheckResult,
-  CapabilityInput,
-  CardCapability,
-  JsonSchema,
-} from "./capabilities.js";
+// Capability declarations. `Probe`/`Assertion`/`CapabilityState` were removed
+// in 0.20.0 — see capabilities.ts.
+export { Action, CapabilitySpec, normalizeCapabilities } from "./capabilities.js";
+export type { CapabilityInput, CardCapability } from "./capabilities.js";
 
 // Security/reliability harness — secure defaults + escape hatches
 export { HarnessConfig, parseRate } from "./harness/config.js";

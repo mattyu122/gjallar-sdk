@@ -28,14 +28,11 @@
 import { createHash } from "node:crypto";
 import { logger } from "./logger.js";
 import type { InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
-import type { CapabilitySpec } from "./capabilities.js";
 
 // Types of the sibling modules this class touches lazily. Type-only imports
 // are erased at compile time, and the value imports are dynamic (see below),
 // so this module stays loadable on its own — the same reason the Python
 // source uses function-local imports here (cycle avoidance + laziness).
-type ProbesModule = typeof import("./probes.js");
-type ProbeReport = Awaited<ReturnType<ProbesModule["runProbes"]>>;
 type PipelineModule = typeof import("./harness/pipeline.js");
 type HarnessPipeline = ReturnType<PipelineModule["composePipeline"]>;
 type ConfigModule = typeof import("./harness/config.js");
@@ -48,9 +45,6 @@ type GjallarApp = Awaited<ReturnType<ServerModule["createGjallarApp"]>>;
  * may be sync or async — callers await the result either way.
  */
 export type InvokeHandler = (message: string, ctx: AgentContext) => string | Promise<string>;
-
-/** The parsed-JSON `post` callable used for in-process capability probing. */
-export type ProbePost = (body: Record<string, unknown>) => unknown;
 
 const DNS_NAMESPACE_BYTES = Buffer.from("6ba7b8109dad11d180b400c04fd430c8", "hex");
 
@@ -170,13 +164,6 @@ export class GjallarAgent {
    * behavior of routing eval prompts through the main handler.
    */
   evalHandler: InvokeHandler | null = null;
-
-  /**
-   * Builder-local verification registry (capability id -> CapabilitySpec).
-   * Populated by `buildAgent` via `normalizeCapabilities`. NEVER part of the
-   * card — purely the builder's harness (see capabilities.ts).
-   */
-  capabilitySpecs: Record<string, CapabilitySpec> = {};
 
   /**
    * Harness policy (size/rate/signature/guards). Set by `buildAgent`;
@@ -361,35 +348,6 @@ export class GjallarAgent {
       this.harnessPipeline = cached;
     }
     return cached;
-  }
-
-  /**
-   * Run declared capability probes against this agent and return a
-   * `ProbeReport`.
-   *
-   * Pass `post` (a callable taking the JSON-RPC body and returning the
-   * parsed JSON, sync or async) for in-process testing, or `baseUrl` to
-   * probe over HTTP.
-   */
-  async verifyCapabilities(
-    opts: { post?: ProbePost; baseUrl?: string } = {},
-  ): Promise<ProbeReport> {
-    const { runProbes } = await import("./probes.js");
-
-    let post = opts.post;
-    if (post === undefined) {
-      const url = (opts.baseUrl ?? "").replace(/\/+$/, "") + "/a2a";
-      post = async (body: Record<string, unknown>) => {
-        const resp = await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-          signal: AbortSignal.timeout(30_000),
-        });
-        return (await resp.json()) as unknown;
-      };
-    }
-    return runProbes(this.capabilitySpecs, { post });
   }
 
   // ===========================================================================

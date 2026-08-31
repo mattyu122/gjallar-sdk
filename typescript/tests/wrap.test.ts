@@ -5,7 +5,7 @@
  * Mirrors the assertions of the Python suite (`../tests/test_wrap_detection.py`
  * and the wrap half of `../tests/test_cli.py`) against the JS-ecosystem port:
  * deps-and-imports detection, workspace refusal, ambiguity refusal, the
- * TODO-anchored import block, and the wrap → verify --probes → publish banner.
+ * TODO-anchored import block, and the wrap → verify → publish banner.
  *
  * Hermetic: every case runs inside a fresh `os.tmpdir()` directory. Nothing
  * touches the real HOME, the user's project, or the network.
@@ -273,12 +273,11 @@ describe("renderAdapter", () => {
     expect(out).toContain('publicUrl: process.env["GJALLAR_PUBLIC_URL"] ?? null');
     expect(out).toContain("brain: handler");
     expect(out).toContain("export const agent = defineAgent({");
-    // Action + Probe scaffold, wired to the declared capabilities.
+    // Action scaffold, wired to the declared capabilities.
     expect(out).toContain("new Action({");
-    expect(out).toContain("new Probe({");
     expect(out).toContain('id: "reservations"');
     expect(out).toContain('"menu"');
-    // Importing the file must not start a server — `verify --probes` imports it.
+    // Importing the file must not start a server.
     expect(out).toContain("import.meta.url === pathToFileURL(process.argv[1]).href");
   });
 
@@ -347,10 +346,16 @@ describe("renderAdapter", () => {
     expect(out).toContain('id: "your_capability_id"');
   });
 
-  it("keeps the unedited probe failing on purpose (no fake green)", () => {
+  it("emits no probe scaffold into the operator's repo", () => {
+    // Until 0.20.0 this template wrote an unsatisfiable `Probe` TODO into the
+    // user's own source, for the sole purpose of making `publish` refuse an
+    // unedited scaffold. What it left instead is the copy that actually
+    // decides whether the agent is ever found.
     const out = renderAdapter("custom", ctx);
-    expect(out).toContain('expect: Probe.contains("TODO: text the reply must contain")');
-    expect(out).toContain("fails on purpose");
+    expect(out).not.toContain("Probe");
+    expect(out).not.toContain("probe:");
+    expect(out).toContain("description:");
+    expect(out).toContain("tags:");
   });
 
   it("slugifies the agent name for the marker comment", () => {
@@ -398,8 +403,9 @@ describe("cmdWrap", () => {
     expect(await cmdWrap({ ...base, cwd: root })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.mjs"), "utf8")).toContain("generateText");
     expect(output()).toContain("node gjallar_deploy.mjs");
-    // Not auto-discovered by `verify --probes`, so the banner spells the path.
-    expect(output()).toContain("--probes-from ./gjallar_deploy.mjs");
+    // verify talks to the RUNNING agent over HTTP; it no longer imports the
+    // operator's module, so the banner has no module path to spell out.
+    expect(output()).not.toContain("--probes-from");
   });
 
   it("writes .ts and gives TypeScript-correct run/verify commands", async () => {
@@ -411,17 +417,18 @@ describe("cmdWrap", () => {
     const written = readFileSync(join(root, "gjallar_deploy.ts"), "utf8");
     expect(written).toContain("Promise<string>");
     expect(output()).toContain("npx tsx gjallar_deploy.ts");
-    expect(output()).toContain("--probes-from ./dist/gjallar_deploy.js");
+    expect(output()).not.toContain("--probes-from");
   });
 
-  it("prints the wrap → verify --probes → publish next steps", async () => {
+  it("prints the wrap → verify → publish next steps", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
     await cmdWrap({ ...base, cwd: root });
     const out = output();
     expect(out).toContain("✓ wrote");
     expect(out).toContain("npm install gjallar-sdk");
     expect(out).toContain("node gjallar_deploy.js");
-    expect(out).toContain("npx gjallar verify http://localhost:8080 --probes");
+    expect(out).toContain("npx gjallar verify http://localhost:8080");
+    expect(out).not.toContain("--probes");
     expect(out).toContain("GJALLAR_PUBLIC_URL");
     expect(out).toContain("npx gjallar publish");
   });

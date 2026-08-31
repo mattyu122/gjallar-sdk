@@ -392,3 +392,108 @@ def test_resolve_issuer_key_single_flight_under_concurrency():
     assert not errors, f"resolution raised: {errors[:3]}"
     assert len(calls) == 1, f"expected ONE coalesced fetch, got {len(calls)}"
     assert results == [raw] * n
+
+
+import contextlib as _contextlib
+
+
+@_contextlib.contextmanager
+def caplog_at(level):
+    """Collect gjallar.signing warnings without depending on caplog's
+    propagation setup, which differs between pytest configurations."""
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    lg = logging.getLogger("gjallar.signing")
+    h = _Collect(level=level)
+    lg.addHandler(h)
+    prev = lg.level
+    lg.setLevel(level)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(h)
+        lg.setLevel(prev)
+
+
+def _did_doc_with_key(raw: bytes, *, doc_id: str | None = None) -> dict:
+    u = "u" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    doc: dict = {
+        "verificationMethod": [
+            {"type": "Ed25519VerificationKey2020", "publicKeyMultibase": u}
+        ]
+    }
+    if doc_id is not None:
+        doc["id"] = doc_id
+    return doc
+
+
+def test_did_document_naming_a_different_did_warns_but_still_resolves():
+    """A mismatched document `id` is a misconfigured issuer, not an attack.
+
+    did:web says the document's own `id` must equal the DID that resolved it.
+    Gjallar's production served `did:web:gjallar.io` from gjallarai.com for
+    weeks and nothing surfaced it. The key still comes from whatever host the
+    DID names, so honouring it is no less safe than not looking at all —
+    rejecting instead would turn a cosmetic drift into an outage for every
+    strict-mode agent. So: loud, not fatal.
+    """
+    import logging
+
+    from gjallar import signing
+
+    raw = bytes(range(32))
+    issuer = "did:web:mismatch-warns.example.com"  # unique → cold cache
+    doc = _did_doc_with_key(raw, doc_id="did:web:something-else.example.com")
+
+    with caplog_at(logging.WARNING) as records:
+        key = signing.resolve_issuer_key(issuer, fetch=lambda _url: doc)
+
+    assert key == raw, "resolution must still succeed"
+    messages = [r.getMessage() for r in records]
+    assert any("something-else.example.com" in m for m in messages), (
+        f"expected a mismatch warning naming the declared DID, got: {messages}"
+    )
+    assert any(issuer in m for m in messages), (
+        f"the warning must also name the DID we asked for, got: {messages}"
+    )
+
+
+def test_matching_did_document_id_is_silent():
+    """The common case must not spam a warning on every cold resolution."""
+    import logging
+
+    from gjallar import signing
+
+    raw = bytes(range(32))
+    issuer = "did:web:matching-id.example.com"  # unique → cold cache
+
+    with caplog_at(logging.WARNING) as records:
+        key = signing.resolve_issuer_key(
+            issuer, fetch=lambda _url: _did_doc_with_key(raw, doc_id=issuer)
+        )
+
+    assert key == raw
+    assert not records, f"unexpected warnings: {[r.getMessage() for r in records]}"
+
+
+def test_did_document_without_an_id_is_silent():
+    """Documents predating the id field must not be flagged — absence is not
+    a mismatch, and warning on it would fire for every legitimate old issuer."""
+    import logging
+
+    from gjallar import signing
+
+    raw = bytes(range(32))
+    issuer = "did:web:no-id-field.example.com"  # unique → cold cache
+
+    with caplog_at(logging.WARNING) as records:
+        key = signing.resolve_issuer_key(issuer, fetch=lambda _url: _did_doc_with_key(raw))
+
+    assert key == raw
+    assert not records, f"unexpected warnings: {[r.getMessage() for r in records]}"

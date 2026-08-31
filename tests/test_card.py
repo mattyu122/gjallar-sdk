@@ -7,40 +7,25 @@ import json
 import pytest
 
 from gjallar import Capability, CapabilitySpec, GjallarAgent, build_agent
-from gjallar.capabilities import Probe
 
 
-def test_rich_capability_card_is_byte_identical_to_plain():
-    """Seam-B guard: behavior/probe must NOT leak into the card."""
+def test_bare_string_and_spec_declarations_emit_the_same_card():
+    """Seam-B guard: declaring a capability the rich way must not change the wire.
+
+    Guarded ``behavior`` and then ``probe`` leaking onto the card; both fields
+    are gone from the SDK now, so what this locks is the general rule — a
+    richer declaration form may add card COPY, never builder-local fields.
+    """
     plain = build_agent(
         name="Bella", capabilities=["reservations"], handler=lambda m: "ok"
     ).get_card("https://x.com")
     rich = build_agent(
         name="Bella",
-        capabilities=[
-            CapabilitySpec(
-                id="reservations",
-                probe=Probe(example_input="book", expect=Probe.contains("ok")),
-            )
-        ],
+        capabilities=[CapabilitySpec(id="reservations")],
         handler=lambda m: "ok",
     ).get_card("https://x.com")
     assert json.dumps(rich, sort_keys=True) == json.dumps(plain, sort_keys=True)
     assert "probe" not in json.dumps(rich)
-
-
-def test_registry_captured_on_agent():
-    agent = build_agent(
-        name="Bella",
-        capabilities=[
-            CapabilitySpec(
-                id="reservations",
-                probe=Probe(example_input="book", expect=Probe.contains("ok")),
-            )
-        ],
-        handler=lambda m: "ok",
-    )
-    assert "reservations" in agent._capability_specs
 
 
 def test_harness_config_defaults_present():
@@ -51,8 +36,8 @@ def test_harness_config_defaults_present():
 
 def test_capability_wire_model_field_set_is_seam_b_safe():
     """Seam-B contract #1 guard: the SDK's wire ``Capability`` must expose ONLY
-    fields the server's GjallarCapability also has. behavior/probe/price/etc. are
-    builder-local and live on CapabilitySpec, never on this model. This is the
+    fields the server's GjallarCapability also has. behavior/probe/price were
+    all builder-local and none of them survive on this model. This is the
     test that should have existed in 0.14.0 — it mirrors
     gjallar-api scripts/check_sdk_schema.py contract #1 locally so drift fails
     here, not in the backend's CI on the next re-pin."""
@@ -119,8 +104,7 @@ def test_card_carries_action_scopes():
 
     agent = build_agent(
         name="Bella", handler=lambda m: "ok",
-        capabilities=[Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")),
-                             scopes=("calendar:write",))],
+        capabilities=[Action(id="book", scopes=("calendar:write",))],
     )
     cap = agent.get_card("https://x.com")["capabilities"][0]
     assert cap["scopes"] == ["calendar:write"]
@@ -133,6 +117,6 @@ def test_spec_only_agent_card_unchanged():
     plain = build_agent(name="B", capabilities=["menu"], handler=lambda m: "ok").get_card("https://x.com")
     spec_only = build_agent(
         name="B", handler=lambda m: "ok",
-        capabilities=[Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        capabilities=[Action(id="menu")],
     ).get_card("https://x.com")
     assert json.dumps(spec_only, sort_keys=True) == json.dumps(plain, sort_keys=True)

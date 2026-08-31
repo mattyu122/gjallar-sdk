@@ -2,15 +2,15 @@
  * One memory tool, every LLM provider's envelope.
  *
  * Twin of src/gjallar/tool_formats.py — keep the registry, the description,
- * and the four envelope shapes in step with it; the tests pin the invariants.
+ * and the five envelope shapes in step with it; the tests pin the invariants.
  * TOOL_NAME, TOOL_DESCRIPTION and PARAMETERS_SCHEMA are pinned byte-for-byte
  * against that module in BOTH suites, so editing one of the three here means
  * editing it there in the same commit.
  * See that module's docstring for the full design rationale. The short
- * version: providers collapse into four envelope families (openai /
- * anthropic / gemini / bedrock), the tool content is defined exactly once,
- * and the registry maps whatever name the developer has — provider or model —
- * onto the right wrapper.
+ * version: providers collapse into five envelope families (openai /
+ * openai-responses / anthropic / gemini / bedrock), the tool content is
+ * defined exactly once, and the registry maps whatever name the developer
+ * has — provider or model — onto the right wrapper.
  *
  *     import { recallTool } from "gjallar-sdk";
  *     const tools = [recallTool("deepseek")];       // provider name

@@ -97,16 +97,24 @@ const defaultSleep = (ms: number): Promise<void> =>
  * Resolve the Gjallar API base URL — same resolution order as Python's
  * `gjallar._api_base._api_base()`:
  *   1. `GJALLAR_API_BASE` — explicit override, wins everything.
- *   2. `GJALLAR_ENV=production` — shortcut to the production URL.
- *   3. Default — `http://localhost:8000` (localhost-first, pre-PMF).
+ *   2. `GJALLAR_ENV=development` — shortcut to `http://localhost:8000`.
+ *   3. Default — `https://api.gjallarai.com`.
+ *
+ * Production-first as of 0.20.0. Everyone who installs this package from npm
+ * hits the default path and almost none of them run a Gjallar backend on their
+ * own machine, so a localhost default handed every one of them a connection
+ * refused on their first command. Localhost is now opted INTO.
+ *
+ * Only the word `development` selects localhost; a typo lands on production,
+ * which fails visibly (a real server answers) rather than invisibly.
  */
 export function apiBase(): string {
   const explicit = process.env["GJALLAR_API_BASE"];
   if (explicit) return stripTrailingSlashes(explicit);
-  if ((process.env["GJALLAR_ENV"] ?? "").toLowerCase() === "production") {
-    return stripTrailingSlashes(PRODUCTION_API_BASE);
+  if ((process.env["GJALLAR_ENV"] ?? "").toLowerCase() === "development") {
+    return stripTrailingSlashes(DEVELOPMENT_API_BASE);
   }
-  return stripTrailingSlashes(DEVELOPMENT_API_BASE);
+  return stripTrailingSlashes(PRODUCTION_API_BASE);
 }
 
 // ---------------------------------------------------------------------------

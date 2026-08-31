@@ -4,8 +4,8 @@
  * (handler dispatch, onInvoke legacy adapter).
  *
  * The buildAgent capability wiring (normalize → agent.capabilities +
- * agent.capabilitySpecs) is reproduced locally via `buildTestAgent` because
- * `src/simple.ts` is owned by another workstream.
+ * is reproduced locally via `buildTestAgent` because `src/simple.ts` is owned
+ * by another workstream.
  */
 
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,6 @@ import { GjallarAgent, stableAgentId } from "../src/agent.js";
 import {
   Action,
   CapabilitySpec,
-  Probe,
   normalizeCapabilities,
   type CapabilityInput,
 } from "../src/capabilities.js";
@@ -34,10 +33,8 @@ function sortedStringify(value: unknown): string {
 
 /** Mirror of Python build_agent's capability wiring (simple.py). */
 function buildTestAgent(name: string, caps: readonly CapabilityInput[]): GjallarAgent {
-  const [card, registry] = normalizeCapabilities(caps);
-  const agent = new GjallarAgent({ name, capabilities: card });
-  agent.capabilitySpecs = registry;
-  return agent;
+  const card = normalizeCapabilities(caps);
+  return new GjallarAgent({ name, capabilities: card });
 }
 
 // --- stableAgentId: must be byte-identical to Python's _stable_agent_id -----
@@ -161,35 +158,23 @@ describe("getCard", () => {
 // --- Seam-B guards: builder-local metadata never leaks onto the card ---------
 
 describe("card vs capability registry (Seam B)", () => {
-  it("rich capability card is byte-identical to plain", () => {
+  it("a spec declaration emits the same card as a bare string", () => {
     const plain = buildTestAgent("Bella", ["reservations"]).getCard("https://x.com");
     const rich = buildTestAgent("Bella", [
-      new CapabilitySpec({
-        id: "reservations",
-        probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
-      }),
+      new CapabilitySpec({ id: "reservations" }),
     ]).getCard("https://x.com");
     expect(sortedStringify(rich)).toBe(sortedStringify(plain));
+    // `behavior` and then `probe` were both builder-local fields that had to
+    // be kept off the wire; both are gone from the SDK now. The rule they
+    // shared survives them: a richer declaration form may add card COPY,
+    // never builder-local fields.
     expect(JSON.stringify(rich)).not.toContain("behavior");
-  });
-
-  it("registry is captured on the agent", () => {
-    const agent = buildTestAgent("Bella", [
-      new CapabilitySpec({
-        id: "reservations",
-        probe: new Probe({ exampleInput: "book", expect: Probe.contains("ok") }),
-      }),
-    ]);
-    expect("reservations" in agent.capabilitySpecs).toBe(true);
+    expect(JSON.stringify(rich)).not.toContain("probe");
   });
 
   it("card carries Action scopes but never price", () => {
     const agent = buildTestAgent("Bella", [
-      new Action({
-        id: "book",
-        probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
-        scopes: ["calendar:write"],
-      }),
+      new Action({ id: "book", scopes: ["calendar:write"] }),
     ]);
     const cap = agent.getCard("https://x.com").capabilities[0] as Record<string, unknown>;
     expect(cap["scopes"]).toEqual(["calendar:write"]);
@@ -199,10 +184,7 @@ describe("card vs capability registry (Seam B)", () => {
   it("spec-only Action agent card is unchanged vs plain", () => {
     const plain = buildTestAgent("B", ["menu"]).getCard("https://x.com");
     const specOnly = buildTestAgent("B", [
-      new Action({
-        id: "menu",
-        probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
-      }),
+      new Action({ id: "menu" }),
     ]).getCard("https://x.com");
     expect(sortedStringify(specOnly)).toBe(sortedStringify(plain));
   });

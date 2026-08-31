@@ -1,6 +1,10 @@
 /**
- * CLI tests — mirrors the Python suite `tests/test_publish.py` (probe-gated
- * publish) and locks the `gjallar verify` check table + hints.
+ * CLI tests — mirrors the Python suite `tests/test_publish.py` and locks the
+ * `gjallar verify` check table + hints.
+ *
+ * The probe-gate suites (`publish > gates on a failing probe`, the whole
+ * `resolveSpecs` block) went with `Probe` in 0.20.0. Publish now informs
+ * rather than vetoes, so the replacement asserts it PROCEEDS.
  */
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -8,13 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Action, Probe } from "../src/capabilities.js";
 import {
   cmdPublish,
   cmdVerify,
   main,
   publish,
-  resolveSpecs,
 } from "../src/cli.js";
 import type { PublishHttpResponse } from "../src/cli.js";
 
@@ -61,51 +63,17 @@ class Resp implements PublishHttpResponse {
   }
 }
 
-const passingPost = (): Record<string, unknown> => ({
-  result: { artifacts: [{ parts: [{ text: "ok!" }] }] },
-});
-
-const failingPost = (): Record<string, unknown> => ({
-  result: { artifacts: [{ parts: [{ text: "sorry, no" }] }] },
-});
-
-function bookSpecs(): Record<string, Action> {
-  return {
-    book: new Action({
-      id: "book",
-      probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
-    }),
-  };
-}
+const CAPS = [{ id: "book", name: "Book" }];
 
 describe("publish", () => {
-  it("gates on a failing probe and never POSTs to the network", async () => {
-    const posted: Array<[string, Record<string, unknown>]> = [];
-    const rc = await publish({
-      base: "https://bella.example.com",
-      contactEmail: "a@b.com",
-      businessName: "Bella",
-      specs: bookSpecs(),
-      probePost: failingPost,
-      httpPost: (url, { json }) => {
-        posted.push([url, json]);
-        return new Resp();
-      },
-    });
-    expect(rc).toBe(1); // refused: probe failed
-    expect(posted).toEqual([]); // never POSTed to the network
-    expect(stdout()).toContain("publish refused — 1 capability probe(s) FAILING:");
-  });
-
-  it("registers when probes pass (exact payload, GJALLAR_API_BASE honored)", async () => {
+  it("registers the declared capabilities (exact payload, GJALLAR_API_BASE honored)", async () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     const posted: Array<[string, Record<string, unknown>, Record<string, string>]> = [];
     const rc = await publish({
       base: "https://bella.example.com/",
       contactEmail: "a@b.com",
       businessName: "Bella",
-      specs: bookSpecs(),
-      probePost: passingPost,
+      declaredCapabilities: CAPS,
       loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
       httpPost: (url, { json, headers }) => {
         posted.push([url, json, headers]);
@@ -124,6 +92,44 @@ describe("publish", () => {
     expect(stdout()).toContain("published — registration reg-1 (pending).");
   });
 
+  it("proceeds when no capabilities are declared", async () => {
+    // The 0.20.0 behaviour change. The agent is undiscoverable and we say so,
+    // but whether to publish anyway is the operator's call.
+    vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
+    const posted: string[] = [];
+    const rc = await publish({
+      base: "https://bella.example.com",
+      contactEmail: "a@b.com",
+      businessName: "Bella",
+      declaredCapabilities: [],
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
+      httpPost: (url) => {
+        posted.push(url);
+        return new Resp();
+      },
+    });
+    expect(rc).toBe(0);
+    expect(posted).toHaveLength(1);
+    expect(stdout().toLowerCase()).toContain("warning");
+    expect(stdout().toLowerCase()).toContain("no capabilities");
+  });
+
+  it("never claims anything is verified", async () => {
+    vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
+    await publish({
+      base: "https://bella.example.com",
+      contactEmail: "a@b.com",
+      businessName: "Bella",
+      declaredCapabilities: CAPS,
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
+      httpPost: () => new Resp(),
+    });
+    const out = stdout().toLowerCase();
+    expect(out).toContain("published");
+    expect(out).not.toContain("verified");
+    expect(out).toContain("does not verify");
+  });
+
   it("refuses without a token and never reaches the network", async () => {
     // /registry/apply requires auth; an unauthenticated request would just
     // burn a round-trip to be told so.
@@ -132,8 +138,7 @@ describe("publish", () => {
       base: "https://bella.example.com",
       contactEmail: "a@b.com",
       businessName: "Bella",
-      specs: bookSpecs(),
-      probePost: passingPost,
+      declaredCapabilities: CAPS,
       loadAuthHeaders: async () => null,   // not signed in
       httpPost: (url) => {
         posted.push(url);
@@ -151,62 +156,54 @@ describe("publish", () => {
       base: "https://bella.example.com",
       contactEmail: "a@b.com",
       businessName: "Bella",
-      specs: bookSpecs(),
-      probePost: passingPost,
+      declaredCapabilities: CAPS,
       loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
       httpPost: () => new Resp(500),
     });
     expect(rc).toBe(1);
     expect(stdout()).toContain("publish failed: HTTP 500");
   });
-});
 
-// --- resolveSpecs (--probes-from FILE#EXPORT) --------------------------------
-
-describe("resolveSpecs", () => {
-  const tmpDirs: string[] = [];
-  afterEach(() => {
-    for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  it("names the resolved URL when the registry is unreachable", async () => {
+    // The A2 bug in TS form: publish carried its own apiBase() reading only
+    // GJALLAR_API_BASE, so GJALLAR_ENV silently did nothing here.
+    vi.stubEnv("GJALLAR_API_BASE", "");
+    vi.stubEnv("GJALLAR_ENV", "development");
+    const rc = await publish({
+      base: "https://bella.example.com",
+      contactEmail: "a@b.com",
+      businessName: "Bella",
+      declaredCapabilities: CAPS,
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
+      httpPost: () => {
+        throw new Error("connect ECONNREFUSED");
+      },
+    });
+    expect(rc).toBe(1);
+    expect(stdout()).toContain("http://localhost:8000");
+    expect(stdout()).toContain("GJALLAR_API_BASE");
   });
 
-  function writeAgentModule(): string {
-    const dir = mkdtempSync(join(tmpdir(), "gjallar-cli-"));
-    tmpDirs.push(dir);
-    const modPath = join(dir, "myagent.mjs");
-    writeFileSync(
-      modPath,
-      [
-        "export const bella = { capabilitySpecs: { res: { probe: {",
-        '  exampleInput: "book",',
-        '  expect: { kind: "contains", check: (r) => [r.toLowerCase().includes("confirm"),',
-        "    r.toLowerCase().includes(\"confirm\") ? \"matched\" : \"expected to contain 'confirm'\"] },",
-        "} } } };",
-        "export default bella;",
-        "",
-      ].join("\n"),
-    );
-    return modPath;
-  }
-
-  it("imports FILE#EXPORT and reads capabilitySpecs", async () => {
-    const modPath = writeAgentModule();
-    const specs = await resolveSpecs(`${modPath}#bella`);
-    expect(Object.keys(specs)).toEqual(["res"]);
-  });
-
-  it("defaults the export name to 'agent' and accepts a default export", async () => {
-    const modPath = writeAgentModule();
-    const specs = await resolveSpecs(modPath); // no #export → "agent" → default
-    expect(Object.keys(specs)).toEqual(["res"]);
-  });
-
-  it("throws a clear error for a missing export", async () => {
-    const modPath = writeAgentModule();
-    await expect(resolveSpecs(`${modPath}#nope`)).rejects.toThrow(/has no export 'nope'/);
+  it("uses the shared resolver, defaulting to production", async () => {
+    vi.stubEnv("GJALLAR_API_BASE", "");
+    vi.stubEnv("GJALLAR_ENV", "");
+    const posted: string[] = [];
+    await publish({
+      base: "https://bella.example.com",
+      contactEmail: "a@b.com",
+      businessName: "Bella",
+      declaredCapabilities: CAPS,
+      loadAuthHeaders: async () => ({ Authorization: "Bearer tok-123" }),
+      httpPost: (url) => {
+        posted.push(url);
+        return new Resp();
+      },
+    });
+    expect(posted[0]).toBe("https://api.gjallarai.com/api/v1/registry/apply");
   });
 });
 
-// --- cmdPublish end-to-end (stubbed fetch, temp agent module) ----------------
+// --- cmdPublish end-to-end (stubbed fetch, real credentials on disk) --------
 
 describe("cmdPublish", () => {
   const tmpDirs: string[] = [];
@@ -214,19 +211,8 @@ describe("cmdPublish", () => {
     for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  it("probes over /a2a then registers at $GJALLAR_API_BASE", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "gjallar-cli-"));
-    tmpDirs.push(dir);
-    const modPath = join(dir, "agentmod.mjs");
-    writeFileSync(
-      modPath,
-      'export const agent = { capabilitySpecs: { res: { probe: { exampleInput: "book",' +
-        ' expect: { kind: "contains", check: (r) => [r.includes("confirm"), "matched"] } } } } };\n',
-    );
-
-    vi.stubEnv("GJALLAR_API_BASE", "http://api.internal");
-    // Real credentials on disk, redirected via XDG_CONFIG_HOME, so this
-    // exercises the genuine `gjallar login` path rather than an injection.
+  /** Write real `gjallar login` credentials to a temp XDG_CONFIG_HOME. */
+  function signIn(): void {
     // The suite-wide env credential would shadow the file, so drop it here.
     vi.stubEnv("GJALLAR_API_TOKEN", "");
     const cfgDir = mkdtempSync(join(tmpdir(), "gjallar-cfg-"));
@@ -244,16 +230,21 @@ describe("cmdPublish", () => {
       }),
     );
     vi.stubEnv("XDG_CONFIG_HOME", cfgDir);
+  }
+
+  it("reads the card then registers at $GJALLAR_API_BASE", async () => {
+    vi.stubEnv("GJALLAR_API_BASE", "http://api.internal");
+    signIn();
     const registryBodies: Array<Record<string, unknown>> = [];
     const registryAuth: Array<string | undefined> = [];
     vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "http://localhost:8080/a2a") {
+      if (url === "http://localhost:8080/.well-known/gjallar.json") {
         return new Response(
           JSON.stringify({
-            jsonrpc: "2.0",
-            id: "probe",
-            result: { artifacts: [{ parts: [{ kind: "text", text: "confirmed" }] }] },
+            name: "Bella",
+            capabilities: [{ id: "res", name: "Res" }],
+            endpoints: { invoke: "http://localhost:8080/a2a" },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -275,7 +266,6 @@ describe("cmdPublish", () => {
       url: "http://localhost:8080",
       email: "a@b.com",
       business: "Bella",
-      probesFrom: `${modPath}#agent`,
     });
     expect(rc).toBe(0);
     expect(registryBodies).toEqual([
@@ -288,23 +278,62 @@ describe("cmdPublish", () => {
     // The token must actually reach the wire, not just the type signature.
     expect(registryAuth).toEqual(["Bearer tok-e2e"]);
     expect(stdout()).toContain("published — registration reg-7 (pending).");
+    expect(stdout()).toContain("submitted 1 declared capability.");
   });
 
-  it("refuses to publish when no verifiable capabilities are declared", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "gjallar-cli-"));
-    tmpDirs.push(dir);
-    const modPath = join(dir, "empty.mjs");
-    writeFileSync(modPath, "export const agent = { capabilitySpecs: {} };\n");
-    const rc = await cmdPublish({
-      url: "http://localhost:8080",
-      email: "a@b.com",
-      probesFrom: `${modPath}#agent`,
+  it("warns but still publishes when the card declares no capabilities", async () => {
+    vi.stubEnv("GJALLAR_API_BASE", "http://api.internal");
+    signIn();
+    let registered = false;
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      if (url === "http://localhost:8080/.well-known/gjallar.json") {
+        return new Response(JSON.stringify({ name: "Bella", capabilities: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "http://api.internal/api/v1/registry/apply") {
+        registered = true;
+        return new Response(JSON.stringify({ id: "reg-8", status: "pending" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
     });
-    expect(rc).toBe(1);
-    expect(stdout()).toContain(
-      "no verifiable capabilities declared — nothing to publish as verified.",
-    );
-    expect(stdout()).toContain("declare Action(id=..., probe=Probe(...))");
+
+    const rc = await cmdPublish({ url: "http://localhost:8080", email: "a@b.com" });
+    expect(rc).toBe(0);
+    expect(registered).toBe(true);
+    expect(stdout().toLowerCase()).toContain("no capabilities");
+  });
+
+  it("warns but still publishes when the card cannot be read", async () => {
+    // The registry fetches the card itself and will report a real failure.
+    // An unreachable card at this step is not ours to turn into a refusal.
+    vi.stubEnv("GJALLAR_API_BASE", "http://api.internal");
+    signIn();
+    let registered = false;
+    vi.stubGlobal("fetch", async (input: string | URL) => {
+      const url = String(input);
+      if (url === "http://localhost:8080/.well-known/gjallar.json") {
+        return new Response("nope", { status: 404 });
+      }
+      if (url === "http://api.internal/api/v1/registry/apply") {
+        registered = true;
+        return new Response(JSON.stringify({ id: "reg-9", status: "pending" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const rc = await cmdPublish({ url: "http://localhost:8080", email: "a@b.com" });
+    expect(rc).toBe(0);
+    expect(registered).toBe(true);
+    expect(stdout()).toContain("HTTP 404");
   });
 });
 

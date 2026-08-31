@@ -1,30 +1,29 @@
-"""gjallar publish — probe-gate then register (agent-as-app increment 1)."""
+"""gjallar publish — register the agent with the capabilities it declares.
+
+``test_publish_gates_on_failing_probe`` lived here until 0.20.0 and asserted
+the opposite of what this file now asserts: that a failing probe blocked
+registration. It went with ``Probe``. The replacement below
+(``test_publish_proceeds_when_no_capabilities_are_declared``) pins the new
+contract — publish informs, it does not veto.
+"""
 
 from __future__ import annotations
 
-from gjallar._publish_cmd import publish
-from gjallar.capabilities import Action, Probe
-
-
 from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from gjallar._publish_cmd import publish
 
 
 class _Resp:
     def __init__(self, code=200, body=None):
         self.status_code = code
-        self._body = body or {"registration_id": "reg-1", "status": "pending"}
+        self._body = body or {"id": "reg-1", "status": "pending"}
 
     def json(self):
         return self._body
-
-
-def _passing_post(body):
-    return {"result": {"artifacts": [{"parts": [{"text": "ok!"}]}]}}
-
-
-def _failing_post(body):
-    return {"result": {"artifacts": [{"parts": [{"text": "sorry, no"}]}]}}
-
 
 
 def _signed_in(monkeypatch, access_token: str) -> None:
@@ -42,28 +41,17 @@ def _signed_out(monkeypatch) -> None:
     monkeypatch.setattr(_auth, "load_token", lambda: None)
 
 
-def test_publish_gates_on_failing_probe():
-    specs = {"book": Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")))}
-    posted = []
-    rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com", business_name="Bella",
-        specs=specs,
-        probe_post=_failing_post,
-        http_post=lambda url, json, headers: posted.append((url, json)) or _Resp(),
-    )
-    assert rc == 1          # refused: probe failed
-    assert posted == []     # never POSTed to the network
+_CAPS = [{"id": "book", "name": "Book"}]
 
 
-def test_publish_registers_when_probes_pass(monkeypatch):
+def test_publish_registers_the_declared_capabilities(monkeypatch):
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
-    specs = {"book": Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")))}
     posted = []
     rc = publish(
-        base="https://bella.example.com/", contact_email="a@b.com", business_name="Bella",
-        specs=specs,
-        probe_post=_passing_post,
+        base="https://bella.example.com/", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append((url, json, headers)) or _Resp(),
     )
     assert rc == 0
@@ -77,16 +65,55 @@ def test_publish_registers_when_probes_pass(monkeypatch):
     }
 
 
+def test_publish_proceeds_when_no_capabilities_are_declared(monkeypatch, capsys):
+    """Zero capabilities is a WARNING, not a refusal.
+
+    This is the whole 0.20.0 behaviour change. The agent is undiscoverable and
+    we say so plainly, but whether to publish anyway is the operator's call —
+    the SDK has no standing to veto it.
+    """
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
+    _signed_in(monkeypatch, "tok-123")
+    posted = []
+    rc = publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=[],
+        http_post=lambda url, json, headers: posted.append(url) or _Resp(),
+    )
+    assert rc == 0, "an agent with no capabilities must still be publishable"
+    assert len(posted) == 1, "publish must reach the registry despite the warning"
+    out = capsys.readouterr().out
+    assert "warning" in out.lower()
+    assert "no capabilities" in out.lower()
+
+
+def test_publish_output_never_claims_anything_is_verified(monkeypatch, capsys):
+    """The network lists claims; it does not verify them. The CLI must not say
+    otherwise — this is the sentence an operator quotes back at us later."""
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
+    _signed_in(monkeypatch, "tok-123")
+    publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        http_post=lambda url, json, headers: _Resp(),
+    )
+    out = capsys.readouterr().out.lower()
+    assert "published" in out
+    assert "verified" not in out
+    assert "does not verify" in out
+
+
 def test_publish_without_a_token_never_reaches_the_network(monkeypatch):
     """/registry/apply requires auth; sending an unauthenticated request would
     just burn a round-trip to be told so. Fail early with the fix."""
     _signed_out(monkeypatch)
-    specs = {"book": Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")))}
     posted = []
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com", business_name="Bella",
-        specs=specs,
-        probe_post=_passing_post,
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append(url) or _Resp(),
     )
     assert rc == 1
@@ -96,11 +123,10 @@ def test_publish_without_a_token_never_reaches_the_network(monkeypatch):
 def test_publish_reports_a_rejected_token_distinctly(monkeypatch):
     """An expired token must not read as "your agent is broken"."""
     _signed_in(monkeypatch, "stale")
-    specs = {"book": Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")))}
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com", business_name="Bella",
-        specs=specs,
-        probe_post=_passing_post,
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: _Resp(code=401),
     )
     assert rc == 1
@@ -110,11 +136,86 @@ def test_publish_returns_1_on_http_error(monkeypatch):
     # Needs credentials, or publish returns 1 at the auth gate and this never
     # reaches the HTTP branch it is named for.
     _signed_in(monkeypatch, "tok-123")
-    specs = {"book": Action(id="book", probe=Probe(example_input="x", expect=Probe.contains("ok")))}
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com", business_name="Bella",
-        specs=specs,
-        probe_post=_passing_post,
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: _Resp(code=500),
     )
     assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# API base resolution — the bug that made publish unusable for anyone but the
+# author. `publish` carried its own `_api_base` reading only GJALLAR_API_BASE,
+# so an operator logged into production published into localhost:8000 and got
+# a bare traceback naming a URL they never chose.
+# ---------------------------------------------------------------------------
+
+
+def test_publish_uses_the_shared_resolver_not_a_private_copy(monkeypatch):
+    """``GJALLAR_ENV`` must steer publish exactly as it steers login."""
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    monkeypatch.setenv("GJALLAR_ENV", "development")
+    _signed_in(monkeypatch, "tok-123")
+    posted = []
+    publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        http_post=lambda url, json, headers: posted.append(url) or _Resp(),
+    )
+    assert posted[0].startswith("http://localhost:8000/")
+
+
+def test_publish_defaults_to_production(monkeypatch):
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    monkeypatch.delenv("GJALLAR_ENV", raising=False)
+    _signed_in(monkeypatch, "tok-123")
+    posted = []
+    publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        http_post=lambda url, json, headers: posted.append(url) or _Resp(),
+    )
+    assert posted[0] == "https://api.gjallarai.com/api/v1/registry/apply"
+
+
+def test_unreachable_registry_names_the_resolved_url_not_a_traceback(
+    monkeypatch, capsys,
+):
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
+    _signed_in(monkeypatch, "tok-123")
+
+    def _boom(url, json, headers):
+        raise httpx.ConnectError("Connection refused")
+
+    rc = publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        http_post=_boom,
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "http://localhost:8000" in out, "must name the URL it actually dialled"
+    assert "GJALLAR_API_BASE" in out, "must name the knob that chose it"
+    assert "Traceback" not in out
+
+
+def test_a_non_transport_error_is_not_swallowed(monkeypatch):
+    """Only "we could not reach the server" gets the friendly message. A bug in
+    our own code must still raise, not masquerade as a network outage."""
+    _signed_in(monkeypatch, "tok-123")
+
+    def _boom(url, json, headers):
+        raise ValueError("programming error")
+
+    with pytest.raises(ValueError):
+        publish(
+            base="https://bella.example.com", contact_email="a@b.com",
+            business_name="Bella",
+            declared_capabilities=_CAPS,
+            http_post=_boom,
+        )

@@ -189,10 +189,8 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
     }
   }
 
-  // Split declared capabilities into the card-shape list (unchanged wire)
-  // and the builder-local verification registry (the probe). The
-  // registry is never serialized into the card — see normalizeCapabilities.
-  const [normalizedCaps, capabilitySpecs] = normalizeCapabilities(opts.capabilities);
+  // Normalize declared capabilities into the wire card's shape.
+  const normalizedCaps = normalizeCapabilities(opts.capabilities);
 
   const agent = new GjallarAgent({
     name: opts.name,
@@ -207,10 +205,6 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
     version: opts.version ?? "1.0.0",
     provider: opts.provider ?? null,
   });
-
-  // Stash the verification registry on the agent so verify --probes and
-  // agent.verifyCapabilities() can reach it.
-  agent.capabilitySpecs = capabilitySpecs;
 
   // Resolve the harness policy: explicit `harness` config wins; convenience
   // options override individual fields. Secure defaults apply when nothing
@@ -360,9 +354,16 @@ export interface ServeOptions extends BuildAgentOptions {
  * long as the server does.
  *
  * Only `name` and `handler` are truly required in spirit — everything else
- * has sensible defaults. `capabilities` is strongly recommended because the
- * Gjallar orchestrator routes by capability match; leaving it empty means
- * the agent will only be discovered by description overlap.
+ * has sensible defaults.
+ *
+ * `description` is the field that decides whether anyone finds this agent. A
+ * customer's question is matched against a single vector built from the
+ * agent's name, description, industry and agent-level tags, so a thin
+ * description is a thin funnel. `capabilities` are your claim in your own
+ * words: they are what a person reads when the network offers your agent, and
+ * their descriptions and tags can raise your score once you are already a
+ * candidate. They cannot make you one — so declare them, but do not spend the
+ * description's budget on them.
  *
  * For users who want the app without binding a socket (e.g. to embed under
  * an existing Node server), call `buildAgent(...).createApp()` directly.

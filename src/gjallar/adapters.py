@@ -24,14 +24,20 @@ Frameworks supported:
   - langgraph           : LangGraph compiled StateGraph
   - crewai              : CrewAI Crew
   - openai-assistants   : OpenAI Assistants API (beta.threads)
+  - openai-agents       : OpenAI Agents SDK — ``agents.Agent`` run through
+                          ``Runner.run()``
+  - claude-agent-sdk    : Claude Agent SDK — one-shot ``query()`` stream;
+                          assistant text blocks are collected into the reply
   - bedrock             : AWS Bedrock AgentCore (invoke_agent)
   - openrouter          : Any OpenRouter-hosted model, through gjallar's own
                           httpx-based ``openai()`` handler with ``base_url``
                           pointed at https://openrouter.ai/api/v1. Unlike the
                           other targets there is no existing agent to import —
-                          the generated file IS the agent, and the only TODOs
-                          left are the API key and the first Action's probe.
-  - http                : Any HTTP endpoint the user's agent already exposes
+                          the generated file IS the agent, so it is also the
+                          only template that renders a ``system=`` prompt
+                          (see ``render_system_kwarg``). The TODOs left are
+                          the API key, the system prompt, and the first
+                          Action's copy.
   - custom              : Blank-slate function signature with TODOs
 """
 
@@ -39,7 +45,7 @@ from __future__ import annotations
 
 
 # ---------------------------------------------------------------------------
-# Action + Probe scaffold — parity with the TypeScript build
+# Action scaffold — parity with the TypeScript build
 # ---------------------------------------------------------------------------
 
 _PLACEHOLDER_CAPABILITY = "your_capability_id"
@@ -50,15 +56,24 @@ def render_actions_literal(capabilities) -> str:
 
     Ported from the TypeScript build's ``renderActions`` (adapters.ts), which
     shipped this shape from day one; Python carried a commented example
-    instead. The first capability is promoted to a live probed ``Action``
-    whose TODO values are deliberately unsatisfiable: once the import TODO is
-    completed, an otherwise-unedited scaffold FAILS ``gjallar verify
-    --probes``, and ``publish`` refuses either way — where bare strings used
-    to sail to "no capability probes declared" with exit 0. (Before the
-    import is fixed, verify's auto-discovery cannot load the module at all
-    and still reports no probes; the gate that always holds is publish.)
-    Remaining capabilities stay routable strings with a nudge to grow them
-    the same way.
+    instead. The first capability is promoted to a full ``Action`` with
+    ``description`` and ``tags`` TODOs; the rest stay routable strings with a
+    nudge to grow them the same way.
+
+    The ``probe=Probe(...)`` block these templates used to emit was removed in
+    0.20.0 along with ``Probe`` itself. It wrote an unsatisfiable TODO into the
+    user's own repo specifically so publish would refuse an unedited
+    scaffold — a gate that stopped honest operators and stopped nobody else,
+    since the operator also wrote the answer key.
+
+    What is left carries real weight, but not the weight this docstring used to
+    claim. Per-capability ``description`` and ``tags`` are embedded in their own
+    rows, one per capability, and the registry reads those rows only while
+    scoring agents a card-level search already returned. The text that decides
+    whether an agent enters that candidate pool at all is the AGENT-level
+    ``description`` passed to ``define_agent()``. The comment this function
+    emits says so, because it is written into the operator's own repository and
+    will outlive any doc page we publish.
 
     Ids are ``repr()``-rendered so an adversarial value stays an inert
     literal, matching how the rest of the template is rendered.
@@ -67,28 +82,79 @@ def render_actions_literal(capabilities) -> str:
     first, rest = ids[0], ids[1:]
     desc_todo = f"TODO: what {first} does, in your customer's words"
     lines = [
-        "# TODO (2 of 2): fill in the first Action below. `description` and",
-        "# `tags` decide whether you get found; the probe is what makes the",
-        "# claim checkable — `gjallar verify --probes` runs it against your",
-        "# live agent, and `publish` refuses an agent whose probes fail. The",
-        "# TODO values fail on purpose until you replace them.",
+        "# TODO (2 of 2): fill in the first Action below.",
+        "#",
+        "# Two fields, two different jobs. The agent-level `description` in",
+        "# define_agent() below is the text a customer's question is matched",
+        "# against — it is what decides whether you are found at all. The",
+        "# per-capability `description` and `tags` here are your claim in your",
+        "# own words: they are what a person reads before choosing you, and",
+        "# they can raise your score once you are already a candidate. They",
+        "# cannot make you one, so do not thin out the agent-level description",
+        "# on the strength of these.",
+        "#",
+        "# The network checks neither. Write them the way you would describe",
+        "# this agent to a customer.",
         "actions = [",
         "    Action(",
         f"        id={first!r},",
         f"        description={desc_todo!r},  # 1-2 sentences, e.g. \"Book, change or cancel a table\"",
         "        tags=(\"TODO: a search term\", \"TODO: another\"),  # 3-6 terms a customer would type, e.g. \"booking\", \"table\"",
-        "        probe=Probe(",
-        "            example_input=\"TODO: an example user message\",  # a message a real user would send, e.g. \"Book for 2 at 7pm\"",
-        "            expect=Probe.contains(\"TODO: text the reply must contain\"),  # the least that proves it worked, e.g. \"confirm\"",
-        "        ),",
         "    ),",
     ]
     lines += [
-        f"    {rid!r},  # TODO: grow into an Action like the one above to make it provable"
+        f"    {rid!r},  # TODO: grow into an Action like the one above so it can be found"
         for rid in rest
     ]
     lines.append("]")
     return "\n".join(lines)
+
+
+# The placeholder written when ``wrap`` renders an openrouter adapter and the
+# operator passed no ``--system``. It follows ``gjallar init``'s convention —
+# a value that starts with ``TODO:`` is a value still owed by the operator —
+# rather than the numbered ``TODO (n of m)`` convention used for the file's
+# structural edits, because this one is a field to write, not a line to fix.
+#
+# ``description`` is deliberately NOT interpolated here. ``wrap`` may itself
+# have left the description as a TODO string, and a TODO nested inside a TODO
+# reads as neither.
+_SYSTEM_PROMPT_TODO = (
+    "TODO: You are {name}. Add 2-3 sentences on this agent's role and "
+    "key constraints."
+)
+
+
+def render_system_kwarg(system_prompt: str | None, name: str) -> str:
+    """Render the ``system=`` argument for the openrouter adapter template.
+
+    Only openrouter gets one, and the reason is structural rather than a
+    preference. Every other template forwards to an agent the operator already
+    built and configured elsewhere; that agent's own system prompt is the live
+    one, so a prompt written here would be dead text at best and a silent
+    override of the operator's configuration at worst. The openrouter file has
+    no such agent to forward to — it *is* the agent — so this string is the
+    entire personality of what gets published.
+
+    Passing ``None`` (no ``--system`` given) renders the TODO placeholder, so
+    an unedited scaffold says out loud that it is still shipping a stub
+    personality instead of quietly publishing one.
+    """
+    body = (
+        system_prompt
+        if system_prompt is not None
+        else _SYSTEM_PROMPT_TODO.format(name=name)
+    )
+    return "\n".join(
+        [
+            "    # The LLM's system prompt — shapes every response. 2-3",
+            "    # sentences, specific to this agent's role and key",
+            "    # constraints. There is no agent of your own behind this",
+            "    # file, so nothing else decides how it answers: this string",
+            "    # is the whole personality you are publishing.",
+            f"    system={body!r},",
+        ]
+    )
 
 
 # Design note (0.8.0a4, amended for wrap parity): the wrap templates emit
@@ -97,20 +163,22 @@ def render_actions_literal(capabilities) -> str:
 # The full signature accepts ~10 more (agent-level tags, location,
 # languages, pricing_model, version, provider, eval_llm, ...), and we
 # deliberately don't surface those in the generated ``gjallar_deploy.py``.
-# The one exception is per-capability ``Action(tags=...)`` on the promoted
-# first capability: the registry reads capability tags from the card the
-# agent serves, so deploy time is the only time they can be set.
 #
-# Reasoning: rich card metadata is collected at REGISTRATION time via
-# the Gjallar console UI (App Store-style pre-review flow), not at
-# deploy time in Python code. The console knows exactly which fields
-# the registry currently cares about, can validate inline, and lets
-# operators iterate on metadata without redeploying their agent. Code
-# stays minimal forever; the listing fields live where they belong.
+# Two documented exceptions, both for the same reason — the field can only be
+# set here, because it has to be on the card the agent itself serves:
+#   * per-capability ``Action(tags=...)`` on the promoted first capability;
+#   * ``system=`` on the openrouter template's brain (``render_system_kwarg``),
+#     which is not card metadata at all but the agent's own personality, and
+#     that template has no wrapped agent to carry it.
 #
-# DO NOT re-introduce an optional-kwargs hint here without a strong
-# product reason. Pushing decisions to deploy time defeats the
-# console-first design.
+# Reasoning for the rest: listing metadata can be edited later, in the console,
+# without redeploying the agent — so putting it in generated code makes an
+# operator redeploy to change a tag. Code stays minimal; the listing fields
+# live where they can be revised.
+#
+# DO NOT re-introduce an optional-kwargs hint here without a strong product
+# reason. The bar is the one the two exceptions clear: the value cannot be set
+# anywhere else.
 
 
 GOOGLE_ADK_TEMPLATE = '''\
@@ -124,7 +192,7 @@ from __future__ import annotations
 import asyncio
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -153,7 +221,11 @@ async def handler(message: str, ctx) -> str:
         await _session_service.create_session(
             app_name="{name_slug}",
             user_id="gjallar",
-            context_id=adk_session_id,
+            # ADK's own kwarg. Gjallar calls this a context_id, ADK calls it a
+            # session_id; do not rename it to match ours (0.17.0's Session ->
+            # AgentContext sweep did, and every generated ADK adapter raised
+            # TypeError on its first message until 0.20.0).
+            session_id=adk_session_id,
         )
     except Exception:
         # already exists, that's fine
@@ -163,7 +235,7 @@ async def handler(message: str, ctx) -> str:
     final_text = ""
     async for event in _runner.run_async(
         user_id="gjallar",
-        context_id=adk_session_id,
+        session_id=adk_session_id,  # ADK's kwarg — see the note above
         new_message=content,
     ):
         if event.is_final_response() and event.content and event.content.parts:
@@ -207,7 +279,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -238,7 +310,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -286,7 +358,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -324,7 +396,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 from openai import AsyncOpenAI
 
 {agent_import_block}
@@ -389,7 +461,7 @@ from __future__ import annotations
 import os
 
 import boto3
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -460,7 +532,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 
 {agent_import_block}
 
@@ -506,7 +578,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 from agents import Runner
 
 {agent_import_block}
@@ -545,7 +617,7 @@ from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent
+from gjallar import Action, define_agent
 from claude_agent_sdk import AssistantMessage, TextBlock, query
 
 {agent_import_block}
@@ -584,13 +656,16 @@ There is no existing agent to wrap: this file IS the agent. The brain is
 gjallar's own httpx-based ``openai()`` handler pointed at OpenRouter's
 OpenAI-compatible endpoint — one API key, any model OpenRouter hosts, and
 nothing to install beyond gjallar itself.
+
+Because there is no agent behind this file, its ``system=`` prompt is this
+agent's whole personality. Any value starting with ``TODO:`` is still owed.
 """
 # agent: {name_slug}
 from __future__ import annotations
 
 import os
 
-from gjallar import Action, Probe, define_agent, openai
+from gjallar import Action, define_agent, openai
 
 {agent_import_block}
 
@@ -603,6 +678,7 @@ handler = openai(
     api_key=os.environ["OPENROUTER_API_KEY"],
     base_url="https://openrouter.ai/api/v1",
     model=OPENROUTER_MODEL,
+{system_block}
 )
 
 

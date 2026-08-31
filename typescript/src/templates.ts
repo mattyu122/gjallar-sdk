@@ -102,8 +102,12 @@ if (!ANTHROPIC_API_KEY) {
 }
 
 // The LLM's system prompt — shapes every response. 2-3 sentences,
-// specific to your agent's role and key constraints.
-const SYSTEM = ${jsString(`You are ${name}.`)};
+// specific to your agent's role and key constraints. Nothing else in this
+// file decides how the agent answers, so leaving the TODO in place
+// publishes a stub personality.
+const SYSTEM = ${jsString(
+    `TODO: You are ${name}. Add 2-3 sentences on this agent's role and key constraints.`,
+  )};
 
 /** Answer one message. Return a string; throw to surface a failure. */
 async function handler(message) {
@@ -145,8 +149,12 @@ if (!OPENAI_API_KEY) {
 const BASE_URL = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
 
 // The LLM's system prompt — shapes every response. 2-3 sentences,
-// specific to your agent's role and key constraints.
-const SYSTEM = ${jsString(`You are ${name}.`)};
+// specific to your agent's role and key constraints. Nothing else in this
+// file decides how the agent answers, so leaving the TODO in place
+// publishes a stub personality.
+const SYSTEM = ${jsString(
+    `TODO: You are ${name}. Add 2-3 sentences on this agent's role and key constraints.`,
+  )};
 
 /** Answer one message. Return a string; throw to surface a failure. */
 async function handler(message) {
@@ -201,10 +209,12 @@ export interface MainJsOptions {
  * Compose the scaffold's `main.js`.
  *
  * Mirrors Python's generated `main.py`: a module docstring flagging the
- * TODOs, a handler, and one `serve()` call carrying the card metadata. The
- * `Action` + `Probe` scaffold is imported and shown commented-out so the
- * upgrade from "a string capability" to "a capability the network can prove"
- * is a copy-paste away.
+ * TODOs, a handler, and one `serve()` call carrying the card metadata.
+ *
+ * Until 0.20.0 this also emitted a commented-out `Action` + `Probe` block and
+ * imported both symbols. `Probe` was removed in 0.20.0, so that import named
+ * an export the package no longer has — an ESM link-time crash on the first
+ * `node main.js`. Capabilities are plain strings here, exactly as in Python.
  */
 export function mainJs(opts: MainJsOptions): string {
   return `/**
@@ -221,7 +231,7 @@ export function mainJs(opts: MainJsOptions): string {
  * Run it:    npm install && node main.js
  * Check it:  gjallar verify http://localhost:8080
  */
-import { serve, Action, Probe } from "gjallar-sdk";
+import { serve } from "gjallar-sdk";
 
 ${PROVIDER_BLOCKS[opts.provider](opts.name)}
 
@@ -231,22 +241,7 @@ await serve({
   description: ${jsString(opts.description)},
   // 3-8 concrete verb-noun phrases that users would search for.
   // Examples: "takes reservations", "summarizes pdfs", "schedules meetings".
-  //
-  // Plain strings are fine to start. To make a capability PROVABLE, declare
-  // it as an Action carrying a Probe — \`gjallar verify --probes\` then runs
-  // the probe against the live agent, and \`gjallar publish\` refuses to ship
-  // a failing one:
-  //
-  //   capabilities: [
-  //     new Action({
-  //       id: "answers-questions",
-  //       description: "Answers questions about the menu and opening hours",
-  //       probe: new Probe({
-  //         exampleInput: "what time do you open?",
-  //         expect: Probe.contains("open"),
-  //       }),
-  //     }),
-  //   ],
+  // These are how the network finds you, so write what a user would type.
   capabilities: ${jsStringArray(opts.capabilities)},
   // Industry from the curated vocab. Common: restaurant, retail / e-commerce,
   // software / SaaS, professional services, healthcare, education / tutoring,
@@ -493,9 +488,11 @@ protocol details.
 gjallar verify http://localhost:8080
 \`\`\`
 
-Declare your capabilities as \`Action\`s carrying a \`Probe\` (see the
-commented block in \`main.js\`), then run \`gjallar verify --probes\` to
-prove each one against the live agent.
+This checks the things the network can actually check from outside: that
+your card is reachable and points at its own origin, that a real
+\`message/send\` round trip works, and that an unknown method answers
+correctly. What your agent claims it can do is not something \`verify\`
+can settle — the network learns that from how you answer real calls.
 
 ## Deploy
 

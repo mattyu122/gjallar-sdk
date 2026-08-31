@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
 import time
@@ -187,6 +188,22 @@ def test_cmd_init_openai_template_imports_openai(tmp_path, monkeypatch):
     main_py = (tmp_path / "x" / "main.py").read_text()
     assert "from gjallar import serve, openai" in main_py
     assert "OPENAI_API_KEY" in main_py
+
+
+@pytest.mark.parametrize("provider", ["claude", "openai"])
+def test_cmd_init_marks_the_system_prompt_as_a_todo(tmp_path, monkeypatch, provider):
+    """The scaffold's own docstring promises that any value starting with
+    ``TODO:`` still needs the operator's attention. Until 0.20.0 the system
+    prompt — the one field that shapes every single response — shipped as a
+    finished-looking ``"You are X."`` and was therefore the one field the
+    promise did not cover. It is now the same TypeScript ports emit."""
+    monkeypatch.chdir(tmp_path)
+    args = _args(name="Bella", description="Y", capabilities="", provider=provider, dir="x")
+    assert cli.cmd_init(args) == 0
+    main_py = (tmp_path / "x" / "main.py").read_text()
+    assert 'system="TODO: You are Bella. Add 2-3 sentences' in main_py
+    assert "TODO:" in main_py
+    ast.parse(main_py)
 
 
 def test_cmd_init_custom_template_has_handler_stub(tmp_path, monkeypatch):
@@ -689,20 +706,88 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     out = tmp_path / "gjallar_deploy.py"
     assert out.exists(), f"{framework} did not write the adapter file"
     text = out.read_text()
-    assert "from gjallar import Action, Probe, define_agent" in text
+    assert "from gjallar import Action, define_agent" in text
     assert "name='Existing Agent'" in text
-    # The capability is promoted to a live probed Action, not a bare list.
+    # The capability is promoted to a full Action, not a bare list.
     assert "id='widgets'" in text
-    assert "Probe.contains" in text
+    assert "description=" in text
+    assert "tags=" in text
+    assert "Probe" not in text
     assert "industry='general'" in text
-    # As of 0.7.0a2 the rendered file does NOT contain a system= kwarg or a
-    # system_prompt variable — serve() at simple.py:212 doesn't accept it.
-    # The analyzer's system_prompt suggestion is preview/metadata only.
+    # None of these frameworks renders a system prompt: each forwards to an
+    # agent the operator already configured, so that agent's own prompt is the
+    # live one and anything written here would override it. openrouter is the
+    # exception and is covered separately below.
     assert "system=" not in text, (
-        "Generated file should not pass system= to serve(); see 0.7.0a2 "
-        "release notes and tests/test_adapters.py::"
-        "test_template_omits_system_placeholder."
+        "Generated file should not carry a system prompt for a framework "
+        "that forwards to the operator's own agent; see tests/test_adapters."
+        "py::test_non_openrouter_templates_render_no_system_prompt."
     )
+
+
+def test_cmd_wrap_openrouter_renders_system_prompt_todo(tmp_path, monkeypatch):
+    """openrouter's generated file IS the agent, so gjallar owns its system
+    prompt — and with no --system given it must say out loud that the prompt
+    is still owed rather than silently publishing the SDK's stock persona."""
+    monkeypatch.chdir(tmp_path)
+    assert cli.cmd_wrap(_wrap_args(framework="openrouter")) == 0
+    text = (tmp_path / "gjallar_deploy.py").read_text()
+    # repr() picks double quotes here because the placeholder contains an
+    # apostrophe ("this agent's role") — that is the point of repr-rendering.
+    assert 'system="TODO: You are Existing Agent.' in text
+    ast.parse(text)
+
+
+def test_cmd_wrap_openrouter_renders_the_supplied_system_prompt(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    args = _wrap_args(framework="openrouter", system="Book tables. Never guess.")
+    assert cli.cmd_wrap(args) == 0
+    text = (tmp_path / "gjallar_deploy.py").read_text()
+    assert "system='Book tables. Never guess.'" in text
+    assert "TODO: You are" not in text
+    ast.parse(text)
+
+
+def test_cmd_wrap_system_flag_on_other_framework_warns_and_still_succeeds(
+    tmp_path, monkeypatch, capsys
+):
+    """Until 0.20.0 this dropped the value on the floor with exit 0 and no
+    output. Silence was the bug — the operator believed they had set a
+    personality. The file is still correct, so the exit code is unchanged;
+    what changes is that they are told where the prompt actually lives."""
+    monkeypatch.chdir(tmp_path)
+    args = _wrap_args(framework="crewai", system="You are a helpful bot.")
+    assert cli.cmd_wrap(args) == 0
+    out = capsys.readouterr().out
+    assert "--system is not used for crewai" in out
+    assert "that agent's own configuration" in out
+    text = (tmp_path / "gjallar_deploy.py").read_text()
+    assert "system=" not in text
+    assert "You are a helpful bot." not in text
+
+
+def test_cmd_wrap_without_system_flag_stays_quiet(tmp_path, monkeypatch, capsys):
+    """The warning must fire on a passed --system, not on every wrap."""
+    monkeypatch.chdir(tmp_path)
+    assert cli.cmd_wrap(_wrap_args(framework="crewai")) == 0
+    assert "--system is not used" not in capsys.readouterr().out
+
+
+def test_wrap_system_help_names_its_scope():
+    """The help text is where an operator learns the flag is narrow. It used
+    to read 'system prompt (agent personality)' while the value was silently
+    discarded for all ten frameworks."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), pytest.raises(SystemExit):
+        cli.main(["wrap", "--help"])
+    help_text = buf.getvalue()
+    assert "openrouter only" in help_text
+    assert "the agent you are wrapping" in help_text
 
 
 def test_cmd_wrap_refuses_to_overwrite(tmp_path, monkeypatch, capsys):
@@ -744,7 +829,7 @@ def test_cmd_wrap_tty_prompt_overwrite_yes(tmp_path, monkeypatch):
     rc = cli.cmd_wrap(_wrap_args())
     assert rc == 0
     # File was overwritten with the rendered template.
-    assert "from gjallar import Action, Probe, define_agent" in target.read_text()
+    assert "from gjallar import Action, define_agent" in target.read_text()
     # The prompt MUST show both options explicitly. ``[N]`` alone is
     # ambiguous — the operator can't tell what to type.
     assert any("[Y/N]" in p for p in seen_prompts), (
@@ -873,7 +958,7 @@ def test_cmd_wrap_force_overwrites(tmp_path, monkeypatch):
     target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
     assert cli.cmd_wrap(_wrap_args(force=True)) == 0
-    assert "from gjallar import Action, Probe, define_agent" in target.read_text()
+    assert "from gjallar import Action, define_agent" in target.read_text()
 
 
 def test_cmd_wrap_respects_custom_out_path(tmp_path, monkeypatch):
@@ -1301,23 +1386,24 @@ def test_cmd_wrap_no_token_with_explicit_name_skips_login(tmp_path, monkeypatch)
 
 
 @pytest.mark.auth_gate
-def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
+def test_cmd_wrap_network_error_on_default_url_names_the_hosted_api(
     tmp_path, monkeypatch, capsys,
 ):
-    """When device_login fails with network-error AND the SDK is hitting
-    the production default URL AND no GJALLAR_API_BASE override is set,
-    surface the local-dev escape hatch in the error output.
+    """A login failure must always say WHICH URL failed.
 
     Regression: the bare ``ConnectError: [Errno 8] nodename nor servname
-    provided`` message gave devs no actionable signal — they couldn't
-    tell whether the SDK was hitting prod, staging, or local. This test
-    locks in the contract that we print the tried URL and the
-    ``GJALLAR_API_BASE`` hint together.
+    provided`` gave devs no actionable signal — they could not tell whether the
+    SDK was hitting prod, staging, or local.
+
+    0.20.0: with no env vars the default is the hosted API, so there is no
+    local backend to boot and the "uvicorn" hint would be a red herring. The
+    useful pointer is the opposite one — how to opt INTO localhost.
     """
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
     monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    monkeypatch.delenv("GJALLAR_ENV", raising=False)
 
     from gjallar import auth as auth_mod
 
@@ -1329,10 +1415,36 @@ def test_cmd_wrap_network_error_on_default_url_hints_dev_override(
     out = capsys.readouterr().out
 
     assert rc == 1
-    # New diagnostic info: which URL did we actually try?
-    # Localhost-first (0.9.1+): default is http://localhost:8000.
+    assert "tried: https://api.gjallarai.com" in out
+    assert "GJALLAR_ENV=development" in out
+    assert "uvicorn app.main:app --reload" not in out, (
+        "no local backend is involved on the default path — do not send the "
+        "operator to boot one"
+    )
+
+
+@pytest.mark.auth_gate
+def test_cmd_wrap_network_error_on_localhost_hints_how_to_boot_the_backend(
+    tmp_path, monkeypatch, capsys,
+):
+    """The mirror case: someone who opted into localhost and has not started it."""
+    monkeypatch.chdir(tmp_path)
+    _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
+    monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    monkeypatch.setenv("GJALLAR_ENV", "development")
+
+    from gjallar import auth as auth_mod
+
+    def fake_device_login(**kw):
+        raise auth_mod.AuthError("network-error", "connection refused")
+    monkeypatch.setattr("gjallar.auth.device_login", fake_device_login)
+
+    rc = cmd_wrap(_make_wrap_namespace())
+    out = capsys.readouterr().out
+
+    assert rc == 1
     assert "tried: http://localhost:8000" in out
-    # And the "start your local backend" hint:
     assert "uvicorn app.main:app --reload" in out
 
 
@@ -1718,52 +1830,39 @@ def test_ok_warn_err_hint_helpers_produce_strings():
     assert isinstance(_hint("foo"), str) and "foo" in _hint("foo")
 
 
-# --- verify --probes (iteration 1) ------------------------------------------
+# --- verify: the --probes section was removed in 0.20.0 ---------------------
+#
+# The three flag-parsing tests here went with the flags. What replaces them is
+# the assertion that the flags are GONE: a stale script or a stale doc that
+# still passes --probes must fail loudly at the argument parser rather than be
+# silently accepted and quietly do nothing.
 
 
-def test_agent_verify_capabilities_inproc():
-    from starlette.testclient import TestClient
+def test_verify_rejects_the_removed_probes_flags():
+    import pytest
 
-    from gjallar import CapabilitySpec, build_agent
-    from gjallar.capabilities import Probe
-
-    agent = build_agent(
-        name="B",
-        signature_mode="open",
-        capabilities=[
-            CapabilitySpec(
-                id="menu",
-                probe=Probe(example_input="hi", expect=Probe.contains("hello")),
-            )
-        ],
-        handler=lambda m: "hello there",
-    )
-    client = TestClient(agent.create_app())
-    report = agent.verify_capabilities(post=lambda body: client.post("/a2a", json=body).json())
-    assert report.passed is True
+    for argv in (
+        ["verify", "http://127.0.0.1:1", "--probes"],
+        ["verify", "--probes", "http://127.0.0.1:1"],
+        ["verify", "--probes-from", "nope.module:agent", "http://127.0.0.1:1"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(argv)
+        assert exc.value.code != 0, f"{argv} must not be silently accepted"
 
 
-def test_verify_probes_flag_parses_and_runs_auto():
-    # --probes with no module + dead server: shape checks fail (1), probe
-    # section finds no declared specs in cwd and is a no-op. Must not crash.
-    rc = cli.main(["verify", "http://127.0.0.1:1", "--probes"])
-    assert rc in (0, 1)
+def test_publish_rejects_the_removed_probes_from_flag():
+    import pytest
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main([
+            "publish", "http://127.0.0.1:1",
+            "--email", "a@b.com", "--probes-from", "m:agent",
+        ])
+    assert exc.value.code != 0
 
 
-def test_verify_probes_before_url_does_not_swallow_url():
-    # Regression: --probes is a boolean flag, so `--probes` BEFORE the url must
-    # NOT consume the url as its value (the bug a greedy nargs='?' would cause).
-    rc = cli.main(["verify", "--probes", "http://127.0.0.1:1"])
-    assert rc in (0, 1)
-
-
-def test_verify_probes_from_explicit_target():
-    rc = cli.main(["verify", "--probes-from", "nope.module:agent", "http://127.0.0.1:1"])
-    # explicit target import fails → handled, returns an int (not a crash)
-    assert isinstance(rc, int)
-
-
-def test_wrap_banner_points_at_verify_probes_and_publish(capsys, tmp_path, monkeypatch):
+def test_wrap_banner_points_at_verify_and_publish(capsys, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     from gjallar import cli
     cli._commit_wrap_output(
@@ -1771,5 +1870,6 @@ def test_wrap_banner_points_at_verify_probes_and_publish(capsys, tmp_path, monke
         rendered="# x\n", framework="custom", extra_deps=[],
     )
     out = capsys.readouterr().out
-    assert "verify --probes" in out
+    assert "gjallar verify" in out
+    assert "--probes" not in out, "the banner must not advertise a removed flag"
     assert "publish" in out

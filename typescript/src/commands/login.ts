@@ -113,9 +113,19 @@ export interface LogoutArgs {
 function printNetworkErrorHint(print: (line?: string) => void, tried: string): void {
   const { dim, bold, reset } = palette();
   print(`     ${dim}tried: ${tried}${reset}`);
+  // Two different failures wear the same ECONNREFUSED, and the fix for each is
+  // the opposite of the other: a localhost target means the operator meant to
+  // run the backend themselves and it is not up; the production default means
+  // there is nothing local to boot.
   if (tried.includes("localhost") && !process.env["GJALLAR_API_BASE"]) {
     print(`     ${dim}is your local API running? from the gjallar-api repo:${reset}`);
     print(`     ${dim}  ${bold}uvicorn app.main:app --reload${reset}`);
+  } else if (!process.env["GJALLAR_API_BASE"]) {
+    print(`     ${dim}check your connection, or retry shortly — this is the hosted API.${reset}`);
+    print(
+      `     ${dim}running the backend yourself? ${bold}GJALLAR_ENV=development${reset}` +
+        `${dim} points here at localhost:8000.${reset}`,
+    );
   }
 }
 

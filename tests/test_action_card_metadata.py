@@ -1,31 +1,28 @@
-"""An Action must be able to carry card metadata, not just a probe.
+"""Every declared capability must carry its card metadata onto the wire.
 
-Attaching a probe used to force a downgrade: the dict form emits
-{id, name, description} onto the card, but Action emitted only {id, name}.
-Capability descriptions feed the card embedding that drives semantic
-discovery, so declaring a probe made an agent measurably harder to find —
-a false choice between "verifiable" and "discoverable".
+``description`` and ``tags`` are the entire semantic signal a capability
+carries: the registry embeds each one as "name. description. tags" and matches
+a customer's plain-language question against that. A field dropped here is not
+cosmetic — it is an agent that goes unfound for requests it could have served.
 
-``tags`` was the same bug one field over, found later: the wire model and
-the server schema both declared it, but ``normalize_capabilities`` never
-copied it in ANY branch, so ``Capability(tags=[...])`` and
-``{"id": ..., "tags": [...]}`` both silently lost them. The registry embeds
-each capability as "name. description. tags", so a third of the available
-signal was unreachable from the SDK.
+Both fields have been silently dropped before. ``description`` vanished
+whenever an Action was used instead of a dict; ``tags`` was declared by the
+wire model AND the server schema but copied by no branch at all until 0.19.0.
+Hence a test per input form.
 """
 
 from __future__ import annotations
 
-from gjallar.capabilities import Action, Probe, normalize_capabilities
+import pytest
+
+from gjallar.capabilities import Action, CapabilitySpec, normalize_capabilities
 
 
 def test_action_description_reaches_the_card():
-    card, registry = normalize_capabilities([
+    card = normalize_capabilities([
         Action(
             id="payment_reminder",
             description="Generate professional payment reminder emails",
-            probe=Probe(example_input="remind about invoice 204",
-                        expect=Probe.contains("invoice")),
         )
     ])
 
@@ -34,12 +31,11 @@ def test_action_description_reaches_the_card():
         "name": "Payment Reminder",
         "description": "Generate professional payment reminder emails",
     }]
-    assert "payment_reminder" in registry
 
 
 
 def test_action_without_description_is_unchanged():
-    card, _ = normalize_capabilities([Action(id="menu")])
+    card = normalize_capabilities([Action(id="menu")])
 
     assert card == [{"id": "menu", "name": "Menu"}]
 
@@ -47,12 +43,11 @@ def test_action_without_description_is_unchanged():
 
 def test_action_card_matches_the_equivalent_dict_form():
     """Switching a dict capability to an Action must not alter the wire card."""
-    as_dict, _ = normalize_capabilities([
+    as_dict = normalize_capabilities([
         {"id": "demand_letter", "name": "Demand Letter", "description": "Formal demands"}
     ])
-    as_action, _ = normalize_capabilities([
-        Action(id="demand_letter", description="Formal demands",
-               probe=Probe(example_input="x", expect=Probe.contains("y")))
+    as_action = normalize_capabilities([
+        Action(id="demand_letter", description="Formal demands")
     ])
 
     assert as_action == as_dict
@@ -60,9 +55,7 @@ def test_action_card_matches_the_equivalent_dict_form():
 
 
 def test_capability_spec_description_also_reaches_the_card():
-    from gjallar.capabilities import CapabilitySpec
-
-    card, _ = normalize_capabilities([
+    card = normalize_capabilities([
         CapabilitySpec(id="dispute_resolution", description="Handles disputes")
     ])
 
@@ -70,22 +63,47 @@ def test_capability_spec_description_also_reaches_the_card():
 
 
 
-def test_probe_never_leaks_onto_the_card():
-    """The probe is builder-local verification metadata, not wire data.
+def test_card_carries_only_wire_fields():
+    """The card is a strict subset of the server's GjallarCapability (Seam B).
 
-    Was ``test_behavior_never_leaks_onto_the_card`` until 0.10, when the
-    ``behavior`` field was removed: it restated in English what the probe
-    already asserts, reached nothing, and nothing checked the two agreed.
-    The probe is now the only builder-local field left to guard.
+    Guarded the ``behavior`` field until 0.10 and the ``probe`` field until
+    0.20.0; both were builder-local and both are now gone from the SDK
+    entirely. The assertion survives them as a shape lock: whatever gets added
+    to a declaration next must not arrive on the wire by accident.
     """
-    card, registry = normalize_capabilities([
-        Action(id="x", description="d",
-               probe=Probe(example_input="in", expect=Probe.contains("out")))
-    ])
+    card = normalize_capabilities([Action(id="x", description="d")])
 
-    assert "probe" not in card[0]
     assert card[0] == {"id": "x", "name": "X", "description": "d"}
-    assert registry["x"].probe is not None
+    assert "probe" not in card[0]
+    assert "behavior" not in card[0]
+
+
+def test_normalize_mixes_str_dict_and_spec():
+    """All three shorthand forms compose in one list.
+
+    Moved here from ``test_capability_probes.py`` when that file went with the
+    probe runner; the mixed-input case it covered is not probe-specific.
+    """
+    card = normalize_capabilities([
+        "menu",
+        {"id": "hours", "name": "Hours"},
+        CapabilitySpec(id="reservations"),
+    ])
+    assert card == [
+        {"id": "menu", "name": "Menu"},
+        {"id": "hours", "name": "Hours"},
+        {"id": "reservations", "name": "Reservations"},
+    ]
+
+
+def test_normalize_rejects_a_capability_with_no_id():
+    with pytest.raises(ValueError):
+        normalize_capabilities([{"name": "no id"}])
+
+
+def test_normalize_rejects_an_unsupported_type():
+    with pytest.raises(TypeError):
+        normalize_capabilities([42])
 
 
 # ---------------------------------------------------------------------------
@@ -112,12 +130,11 @@ def _embed_text(cap: dict) -> str:
 
 
 def test_action_tags_reach_the_card():
-    card, _ = normalize_capabilities([
+    card = normalize_capabilities([
         Action(
             id="reservations",
             description="Book, change or cancel a table.",
             tags=("restaurant", "booking"),
-            probe=Probe(example_input="book for 2", expect=Probe.contains("confirm")),
         )
     ])
     assert card == [{
@@ -131,7 +148,6 @@ def test_action_tags_reach_the_card():
 def test_tags_reach_the_card_from_every_input_form():
     """All five accepted forms must agree. The dict and wire-Capability
     branches dropped tags until 0.10 while Action had no tags field at all."""
-    from gjallar.capabilities import CapabilitySpec
     from gjallar.models import Capability
 
     forms = [
@@ -141,21 +157,21 @@ def test_tags_reach_the_card_from_every_input_form():
         {"id": "x", "description": "d", "tags": ["a", "b"]},
     ]
     for form in forms:
-        card, _ = normalize_capabilities([form])
+        card = normalize_capabilities([form])
         assert card[0].get("tags") == ["a", "b"], f"{type(form).__name__} lost tags"
         assert card[0].get("description") == "d", f"{type(form).__name__} lost description"
 
 
 def test_tags_are_omitted_when_absent():
     """No empty ``tags: []`` noise on the card for the common case."""
-    card, _ = normalize_capabilities([Action(id="x", description="d")])
+    card = normalize_capabilities([Action(id="x", description="d")])
     assert card == [{"id": "x", "name": "X", "description": "d"}]
 
 
 def test_tags_change_what_the_registry_embeds():
     """The point of the fix, stated as the behaviour the network sees."""
-    bare, _ = normalize_capabilities(["reservations"])
-    rich, _ = normalize_capabilities([
+    bare = normalize_capabilities(["reservations"])
+    rich = normalize_capabilities([
         Action(id="reservations", description="Book, change or cancel a table.",
                tags=("restaurant", "omakase"))
     ])

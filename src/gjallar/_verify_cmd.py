@@ -1,17 +1,29 @@
-"""``gjallar verify`` subcommand — probes a running agent for Gjallar
-unified-contract compliance.
+"""``gjallar verify`` subcommand — checks a running agent against the Gjallar
+unified contract.
 
-Mirrors the registration-time probes in
-``gjallar-api/app/services/network/registration.py`` so a verify-passing
-agent is also a registration-passing agent. Four checks (was five
+Overlaps the registration-time checks in
+``gjallar-api/app/services/network/registration.py`` — the card fetch and the
+``/a2a`` call — and is stricter than the registry is on both. It is NOT the
+same list: registration additionally requires a non-empty capability list and
+description, and reads the domain's RDAP age and DNS records, none of which
+this command can see. Passing here is good evidence for registration, not a
+guarantee of it. Four checks (was five
 before 0.8.0 removed the standalone ``agenthub/self_evaluate`` probe —
 self-evaluation now rides on ``message/send``, so the message/send
 check already exercises the eval path):
 
 1. Card fetch from ``/.well-known/gjallar.json`` (latency-bucketed)
-2. ``message/send`` via ``/a2a`` (JSON-RPC 2.0, A2A 1.0 shape)
+2. ``message/send`` via ``/a2a`` — JSON-RPC 2.0 / A2A 1.0 shape, AND a
+   non-empty reply actually comes back
 3. Unknown JSON-RPC method returns ``-32601``
 4. HTTPS required for remote agents + card-origin matches invoke-origin
+
+Removed in 0.20.0: the ``--probes`` section, which ran the operator's own
+capability probes — their question, their answer key, their machine. Nothing
+downstream ever saw the result, so it proved nothing to anybody but the person
+who wrote it. What remains is the check that does mean something to a third
+party, because the registry independently repeats it: **the endpoint answers a
+real call**. That is a fact about the agent, not a claim by its author.
 
 Extracted from ``cli.py`` so the file stays under the 800-line cohesion
 budget. This is the largest single subcommand by line count, so moving
@@ -22,7 +34,6 @@ from __future__ import annotations
 import argparse
 import shlex
 import time
-from datetime import UTC
 from urllib.parse import urlparse
 
 # Threshold table:
@@ -37,6 +48,26 @@ from urllib.parse import urlparse
 _CARD_OK_S = 1.0
 _CARD_WARN_S = 3.0
 _CARD_FAIL_S = 5.0
+
+
+def _extract_reply(body: dict) -> str:
+    """Pull the agent's reply text out of an A2A ``message/send`` result.
+
+    Handles the A2A 1.0 artifact shape and the direct ``{"response": ...}``
+    shape the SDK's own server also accepts. Returns "" when neither carries
+    text — which is the case worth reporting, so it must not raise.
+    """
+    try:
+        parts = body["result"]["artifacts"][0]["parts"]
+        return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+    except (KeyError, IndexError, TypeError):
+        pass
+    result = body.get("result")
+    if isinstance(result, dict) and isinstance(result.get("response"), str):
+        return result["response"]
+    if isinstance(body.get("response"), str):
+        return body["response"]
+    return ""
 
 
 def _looks_like_wrong_server(html_404_seen: list[bool]) -> bool:
@@ -61,7 +92,7 @@ def _origin(url: str) -> str:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    """Probe a running agent against the unified Gjallar contract.
+    """Check a running agent against the unified Gjallar contract.
 
     Account-gated. Everything this command does is local — it talks to the
     agent you are running, on the host you named — so the gate is a product
@@ -181,7 +212,23 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 elif "result" not in body:
                     emit("FAIL", "message/send", "response has neither result nor error")
                 else:
-                    emit("PASS", "message/send", "")
+                    # The shape being right is not the same as the agent
+                    # having answered. This is the one thing verify can
+                    # honestly prove to a third party — that a real call
+                    # got a real reply — so check the reply is actually
+                    # there. WARN, not FAIL: a handler may legitimately
+                    # say nothing to a nonsense input, and this command
+                    # reports facts rather than inventing a new refusal.
+                    reply = _extract_reply(body)
+                    if reply.strip():
+                        emit("PASS", "message/send", f"({len(reply)} chars back)")
+                    else:
+                        emit(
+                            "WARN",
+                            "message/send",
+                            "answered with an empty reply — the endpoint is "
+                            "up but returned no text",
+                        )
     except httpx.HTTPError as exc:
         emit("FAIL", "message/send", f"{type(exc).__name__}: {exc}")
 
@@ -282,7 +329,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         wrong_server = _looks_like_wrong_server(html_404_seen)
         if wrong_server:
             print(f"  hint: a process IS listening at {base}, but it's NOT your agent.")
-            print( "        every probe got HTTP 404 with an HTML body — that's a")
+            print( "        every check got HTTP 404 with an HTML body — that's a")
             print( "        web server / proxy / stale dev server, not a Gjallar agent.")
             print()
             print( "        find the squatter and kill it (or use a different port):")
@@ -307,95 +354,4 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print( "          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
             print(f"          sleep 2 && gjallar verify {base_q}")
 
-    shape_rc = 0 if n_fail == 0 else 1
-
-    # Behavioral probes (opt-in via --probes). Additive: runs after the shape
-    # checks above. A probe FAILING makes verify exit non-zero even if every
-    # shape check passed — "the server is up" is not the same as "it does what
-    # it claims" (lecture-09/10).
-    target = getattr(args, "probes_from", None)
-    if getattr(args, "probes", False) or target:
-        probe_rc = _run_probes_section(base, target or "auto")
-        if probe_rc != 0:
-            return probe_rc
-
-    return shape_rc
-
-
-def _run_probes_section(base: str, target: str) -> int:
-    """Resolve the agent's capability specs and probe the live agent end-to-end."""
-    import httpx
-
-    from gjallar._probe_runner import run_probes, write_report
-
-    try:
-        specs = _resolve_specs(target)
-    except Exception as exc:  # noqa: BLE001 — bad --probes-from target, report cleanly
-        print(f"\n  --probes: could not import the agent from {target!r}: "
-              f"{type(exc).__name__}: {exc}")
-        print("  pass --probes-from MODULE:ATTR pointing at your built agent.")
-        return 1
-    if not specs:
-        print("\n  no capability probes declared (nothing to verify --probes).")
-        print("  declare CapabilitySpec(id=..., probe=Probe(...)) to make capabilities provable.")
-        print("  (the wire Capability model cannot carry a probe — it would be silently dropped.)")
-        return 0
-
-    def _post(body: dict) -> dict:
-        return httpx.post(f"{base}/a2a", json=body, timeout=30).json()
-
-    print("\n  capability        probe                              state")
-    print("  ───────────────────────────────────────────────────────────")
-    report = run_probes(specs, post=_post)
-    for r in report.results:
-        mark = {
-            "passing": "✓ passing",
-            "failing": "✗ failing",
-            "unverifiable": "• unverifiable",
-        }.get(r.state.value, r.state.value)
-        print(f"  {r.id:<16}  {r.probe_input[:30]:<32}  {mark}")
-        if r.state.value != "passing" and r.what:
-            print(f"      what: {r.what}")
-            print(f"      why:  {r.why}")
-            print(f"      fix:  {r.fix}")
-
-    from datetime import datetime
-
-    out = write_report(
-        report, generated_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    )
-    n_pass = sum(1 for r in report.results if r.state.value == "passing")
-    print(f"\n  probes: {n_pass}/{len(report.results)} capabilities passing")
-    print(f"  report: {out}")
-    return 0 if report.passed else 1
-
-
-def _resolve_specs(target: str) -> dict:
-    """Import the operator's built agent and return its ``_capability_specs``.
-
-    ``target`` is ``"auto"`` (import main.py / gjallar_deploy.py and read
-    ``agent``) or an explicit ``"module:attr"`` reference.
-    """
-    import importlib
-    import sys
-    from pathlib import Path
-
-    cwd = str(Path.cwd())
-    if cwd not in sys.path:
-        sys.path.insert(0, cwd)
-
-    if target in ("auto", None):
-        for modname, attr in (("main", "agent"), ("gjallar_deploy", "agent")):
-            try:
-                mod = importlib.import_module(modname)
-            except Exception:
-                continue
-            obj = getattr(mod, attr, None)
-            if obj is not None and hasattr(obj, "_capability_specs"):
-                return obj._capability_specs
-        return {}
-
-    mod_name, _, attr = target.partition(":")
-    mod = importlib.import_module(mod_name)
-    obj = getattr(mod, attr or "agent")
-    return getattr(obj, "_capability_specs", {})
+    return 0 if n_fail == 0 else 1

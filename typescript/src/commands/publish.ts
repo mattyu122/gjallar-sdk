@@ -1,8 +1,7 @@
 /**
- * `gjallar publish` — gate on verified probes, then register the agent-app
- * via `POST /api/v1/registry/apply`, which REQUIRES AUTHENTICATION: the server
- * fetches a card from a URL you name and, where the capability audit is
- * enabled, sends generated invocations to the agent it names, so an
+ * `gjallar publish` — register the agent on the Gjallar network via
+ * `POST /api/v1/registry/apply`, which REQUIRES AUTHENTICATION: the server
+ * fetches a card from a URL you name and calls the agent it names, so an
  * application has to be attributable to an account. Credentials come from
  * `gjallar login` (the device-code flow in `auth.ts`), NOT from an environment
  * variable — that flow already persists a refresh token and renews it
@@ -10,25 +9,25 @@
  * registration is filed under that account's verified email, not the `--email`
  * you pass (which the server treats as advisory).
  *
- * The SDK probes run FIRST so a published agent is one whose actions actually
- * passed — the harness owns that gate, the developer does not self-assert it.
+ * What publish does NOT do, as of 0.20.0: gate on locally-run probes. It used
+ * to run the operator's own probes and refuse to register if any failed. That
+ * gate never bought anyone anything — the operator wrote both the question and
+ * the answer key, and the result never left their machine. What it DID do was
+ * block honest publishes. Publish now submits what the agent declares; the
+ * capabilities on the card are the operator's claim, presented as their claim,
+ * and people decide. An agent that misbehaves is demoted off the network
+ * afterwards.
+ *
  * Port of the Python SDK's `_publish_cmd.py`.
  */
 
-import { runProbes } from "../probes.js";
-import type { ProbePost, ProbeableSpec } from "../probes.js";
-import { CapabilityState } from "../capabilities.js";
-import { cmdVerify, resolveSpecs } from "./verify.js";
-import { postJson, print, stripTrailingSlashes } from "../cli-shared.js";
+import { apiBase } from "../auth.js";
+import { excLabel, postJson, print, stripTrailingSlashes } from "../cli-shared.js";
 import { loadToken, refreshIfNeeded } from "../auth.js";
 
 // ===========================================================================
 // gjallar publish
 // ===========================================================================
-
-function apiBase(): string {
-  return stripTrailingSlashes(process.env["GJALLAR_API_BASE"] ?? "http://localhost:8000");
-}
 
 /** Injected registry-POST response — the Python duck type (`status_code`,
  * `.json()`), spelled camelCase for the TS public API. */
@@ -52,6 +51,41 @@ const NO_TOKEN_HELP = `  publish needs you to be signed in.
   Only \`gjallar init\`, \`dev\` and \`spec\` work signed out; \`wrap\` and
   \`verify\` will start the device-code flow for you.`;
 
+const NO_CAPABILITIES_WARNING = `  warning: your card declares no capabilities.
+
+  Capabilities are how people find you. The network matches a person's
+  plain-language question against what each agent SAYS it does, so an agent
+  that says nothing is an agent nobody is routed to.
+
+  This is a warning, not a refusal — publishing continues. To fix it, add
+  capabilities to your agent and redeploy:
+
+      defineAgent({ ..., capabilities: ["reservations", "menu"] })`;
+
+/**
+ * Message for "the registry did not answer at all".
+ *
+ * Names the RESOLVED base URL, which is the whole point: this command used to
+ * carry its own `apiBase()` that read only `GJALLAR_API_BASE`, so an operator
+ * logged into production published into localhost and got a bare failure
+ * naming a URL they never chose.
+ */
+function unreachableHelp(base: string, exc: unknown): string {
+  const label = excLabel(exc);
+  return (
+    `\n  publish failed: could not reach the Gjallar API at ${base}\n` +
+    `  (${label})\n\n` +
+    "  the URL above is what your environment resolved to:\n" +
+    "    GJALLAR_API_BASE   — explicit URL, wins everything\n" +
+    "    GJALLAR_ENV=development — use a backend on http://localhost:8000\n" +
+    "    neither set        — https://api.gjallarai.com (the default)\n\n" +
+    "  if that URL is right, the service may be down — retry shortly.\n" +
+    "  if it is not, set GJALLAR_API_BASE (or unset GJALLAR_ENV) and\n" +
+    "  re-run `gjallar login` so your token matches the environment you\n" +
+    "  are publishing into."
+  );
+}
+
 /**
  * Bearer header for the registry, or null when not signed in. Refreshes a
  * near-expiry token in place — a developer who logged in last week should not
@@ -69,30 +103,28 @@ async function authHeaders(): Promise<Record<string, string> | null> {
 }
 
 /**
- * Probe-gate then register. `probePost` runs a probe against the live agent;
- * `httpPost(url, {json, headers})` posts to the registry. Both are injected so
- * this is unit-testable without a network.
+ * Register the agent at `base` with the Gjallar registry. `httpPost(url,
+ * {json, headers})` is injected so this is unit-testable without a network.
+ *
+ * `declaredCapabilities` is what the agent's card says it can do, read by the
+ * caller. An empty array earns a WARNING and publishing proceeds — an agent
+ * with no capabilities is undiscoverable, which is the operator's problem to
+ * weigh, not ours to veto. `null` means the caller could not read the card at
+ * all and has already said so.
  */
 export async function publish(opts: {
   base: string;
   contactEmail: string;
   businessName: string;
-  specs: Record<string, ProbeableSpec>;
-  probePost: ProbePost;
   httpPost: PublishHttpPost;
+  declaredCapabilities?: readonly unknown[] | null;
   /** Injected in tests; defaults to the real `gjallar login` credentials. */
   loadAuthHeaders?: () => Promise<Record<string, string> | null>;
 }): Promise<number> {
   const base = stripTrailingSlashes(opts.base);
-  const report = await runProbes(opts.specs, { post: opts.probePost });
-  const failing = report.results.filter((r) => r.state === CapabilityState.FAILING);
-  if (failing.length > 0) {
-    print(`\n  publish refused — ${failing.length} capability probe(s) FAILING:`);
-    for (const r of failing) {
-      print(`    ✗ ${r.id}: ${r.why}`);
-    }
-    print("  fix the agent (or the probe), re-run `gjallar verify --probes`, then publish.");
-    return 1;
+  const declared = opts.declaredCapabilities ?? null;
+  if (declared !== null && declared.length === 0) {
+    print(`\n${NO_CAPABILITIES_WARNING}\n`);
   }
 
   const payload = {
@@ -105,10 +137,17 @@ export async function publish(opts: {
     print(NO_TOKEN_HELP);
     return 1;
   }
-  const resp = await opts.httpPost(`${apiBase()}/api/v1/registry/apply`, {
-    json: payload,
-    headers,
-  });
+  const resolvedBase = apiBase();
+  let resp: PublishHttpResponse;
+  try {
+    resp = await opts.httpPost(`${resolvedBase}/api/v1/registry/apply`, {
+      json: payload,
+      headers,
+    });
+  } catch (exc) {
+    print(unreachableHelp(resolvedBase, exc));
+    return 1;
+  }
   if (resp.statusCode === 401 || resp.statusCode === 403) {
     print(
       `  publish refused: HTTP ${resp.statusCode} — the registry rejected your ` +
@@ -124,32 +163,77 @@ export async function publish(opts: {
   // The registry returns the row under "id"; "registration_id" was never a
   // field on the response, so this printed "registration None" every time.
   const registrationId = data["id"] || data["registration_id"] || "?";
+  const n = declared?.length ?? 0;
   print(`\n  published — registration ${registrationId} (${data["status"]}).`);
+  if (n > 0) {
+    print(`  submitted ${n} declared capabilit${n === 1 ? "y" : "ies"}.`);
+  }
+  print(
+    "  the network lists what your agent says it does, in your words, as\n" +
+      "  your claim. It does not verify or rate those claims — people read\n" +
+      "  them and decide. An agent that misbehaves is removed.",
+  );
   return 0;
+}
+
+/**
+ * Read the capability list off the agent's own card.
+ *
+ * Returns `[capabilities, reason]` — `[null, reason]` when the card could not
+ * be read. Deliberately reads the CARD rather than importing the operator's
+ * module: the card is the artifact the registry will actually fetch, and
+ * reading it works identically for an agent written in any language.
+ */
+export async function readDeclaredCapabilities(
+  base: string,
+): Promise<[unknown[] | null, string]> {
+  let resp: Response;
+  try {
+    resp = await fetch(`${base}/.well-known/gjallar.json`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (exc) {
+    return [null, excLabel(exc)];
+  }
+  if (resp.status !== 200) {
+    return [null, `HTTP ${resp.status}`];
+  }
+  let card: unknown;
+  try {
+    card = await resp.json();
+  } catch (exc) {
+    return [null, `invalid JSON: ${excLabel(exc)}`];
+  }
+  if (typeof card !== "object" || card === null || Array.isArray(card)) {
+    return [null, "card is not a JSON object"];
+  }
+  const caps = (card as Record<string, unknown>)["capabilities"];
+  if (caps === undefined || caps === null) {
+    return [[], ""];
+  }
+  if (!Array.isArray(caps)) {
+    return [null, "card 'capabilities' is not a list"];
+  }
+  return [caps, ""];
 }
 
 export interface PublishArgs {
   url: string;
   email: string;
   business?: string | null;
-  probesFrom?: string | null;
 }
 
-/** CLI entry: resolve specs (like `verify --probes`), probe the live agent,
- * then register. */
+/** CLI entry: read what the agent declares, then register it. */
 export async function cmdPublish(args: PublishArgs): Promise<number> {
   const base = stripTrailingSlashes(args.url);
-  const specs = await resolveSpecs(args.probesFrom ?? "auto");
-  if (Object.keys(specs).length === 0) {
-    print("  no verifiable capabilities declared — nothing to publish as verified.");
-    print("  declare Action(id=..., probe=Probe(...)) so publish can prove the agent works.");
-    return 1;
+  const [capabilities, reason] = await readDeclaredCapabilities(base);
+  if (capabilities === null) {
+    print(
+      `\n  warning: could not read your card to check what it declares (${reason}).\n\n` +
+        "  Publishing continues — the registry fetches the card itself and will\n" +
+        "  tell you if it cannot reach it.\n",
+    );
   }
-
-  const probePost: ProbePost = async (body) => {
-    const r = await postJson(`${base}/a2a`, body, 30_000);
-    return (await r.json()) as unknown;
-  };
 
   const httpPost: PublishHttpPost = async (url, { json, headers }) => {
     const r = await postJson(url, json, 30_000, headers);
@@ -160,8 +244,7 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
     base,
     contactEmail: args.email,
     businessName: args.business || args.url,
-    specs,
-    probePost,
+    declaredCapabilities: capabilities,
     httpPost,
   });
 }

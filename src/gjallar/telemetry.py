@@ -26,17 +26,20 @@ import httpx
 # Telemetry endpoint resolution mirrors ``_api_base._api_base()`` so
 # both subsystems point at the same environment per-invocation:
 #   1. ``GJALLAR_TELEMETRY_ENDPOINT`` — explicit URL override
-#   2. ``GJALLAR_ENV=production`` — production shortcut
-#   3. Default — localhost (pre-PMF; see CHANGELOG 0.9.1 + 0.9.2)
+#   2. ``GJALLAR_ENV=development`` — localhost shortcut
+#   3. Default — production
 #
-# Operators who set ``GJALLAR_ENV=production`` in their shell get
-# BOTH the API client AND telemetry pointing at production with one
-# env-var flip. Without it, both stay on localhost.
+# Operators who set ``GJALLAR_ENV=development`` in their shell get
+# BOTH the API client AND telemetry pointing at their local backend with
+# one env-var flip. Without it, both go to production — matching
+# ``_api_base``, which flipped to production-first in 0.20.0 because a
+# localhost default made the published CLI unusable on a fresh install.
 _DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
 _PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallarai.com/api/v1/sdk/telemetry"
 
-# Backward-compat alias for callers that imported the old name.
-TELEMETRY_ENDPOINT_DEFAULT = _DEVELOPMENT_TELEMETRY_ENDPOINT
+# Backward-compat alias for callers that imported the old name. Names *the
+# default*, so it tracks the default: production as of 0.20.0.
+TELEMETRY_ENDPOINT_DEFAULT = _PRODUCTION_TELEMETRY_ENDPOINT
 HTTP_TIMEOUT_S = 2.0
 
 
@@ -47,9 +50,9 @@ def _resolve_telemetry_endpoint() -> str:
     if explicit:
         return explicit
     env_mode = os.environ.get("GJALLAR_ENV", "").lower()
-    if env_mode == "production":
-        return _PRODUCTION_TELEMETRY_ENDPOINT
-    return _DEVELOPMENT_TELEMETRY_ENDPOINT
+    if env_mode == "development":
+        return _DEVELOPMENT_TELEMETRY_ENDPOINT
+    return _PRODUCTION_TELEMETRY_ENDPOINT
 
 
 @dataclass(frozen=True)
@@ -140,8 +143,8 @@ def post_event(
     surface to the user. Telemetry must NEVER block or slow the CLI.
 
     Endpoint resolution (when not passed explicitly):
-    ``GJALLAR_TELEMETRY_ENDPOINT`` > ``GJALLAR_ENV=production`` >
-    localhost default. See ``_resolve_telemetry_endpoint`` for details.
+    ``GJALLAR_TELEMETRY_ENDPOINT`` > ``GJALLAR_ENV=development`` >
+    production default. See ``_resolve_telemetry_endpoint`` for details.
     """
     if not is_enabled():
         return

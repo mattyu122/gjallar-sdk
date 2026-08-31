@@ -8,14 +8,16 @@ where developers stall.
 
 This module removes that step. The tool itself — name, description, parameter
 schema — is defined exactly ONCE below; what varies per provider is only the
-envelope around it. Providers collapse into four envelope families:
+envelope around it. Providers collapse into five envelope families:
 
-  openai     {"type": "function", "function": {...}}
+  openai            {"type": "function", "function": {...}}
              The de-facto industry standard — the CHAT COMPLETIONS shape.
              OpenAI, DeepSeek, Qwen, Groq, Kimi/Moonshot, MiniMax, Meta
              Llama, Mistral, xAI Grok, Zhipu, Together, Fireworks,
-             OpenRouter, Ollama, vLLM ... all speak it. OpenAI's newer
-             Responses API flattens it — use "openai-responses" there.
+             OpenRouter, Ollama, vLLM ... all speak it.
+  openai-responses  {"type": "function", "name", "description", "parameters"}
+             OpenAI's newer Responses API, which FLATTENS the above. Its own
+             family because sending it the Chat Completions shape 400s.
   anthropic  {"name", "description", "input_schema"}      — Claude
   gemini     {"function_declarations": [{... "parameters"}]} — Google Gemini
   bedrock    {"toolSpec": {... "inputSchema": {"json"}}}   — AWS Bedrock Converse

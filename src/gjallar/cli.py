@@ -1,11 +1,18 @@
 """`gjallar` command-line interface.
 
-Four subcommands keep the zero-to-live path short:
+Eight subcommands; these four are the zero-to-live path:
 
     gjallar init    scaffold a NEW agent project in a directory
     gjallar wrap    generate an adapter file for an EXISTING agent
     gjallar dev     run ./main.py locally
-    gjallar verify  probe a running agent for Gjallar compliance
+    gjallar verify  check a running agent for Gjallar compliance
+
+and these four surround it:
+
+    gjallar login   device-code handshake against the Gjallar API
+    gjallar logout  revoke this CLI's token and clear local credentials
+    gjallar spec    print the Gjallar protocol spec to stdout
+    gjallar publish register the agent on the network
 
 Design principles:
 
@@ -44,7 +51,17 @@ from gjallar._init_templates import (
     MAIN_PY_TEMPLATES,
     readme,
 )
-from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS, render_actions_literal
+from gjallar.adapters import (
+    ADAPTER_TEMPLATES,
+    SUPPORTED_FRAMEWORKS,
+    render_actions_literal,
+    render_system_kwarg,
+)
+
+# The one wrap target whose generated file IS the agent, and therefore the one
+# whose ``system=`` prompt gjallar owns. See ``adapters.render_system_kwarg``
+# for why the other nine must not get one.
+_SYSTEM_PROMPT_FRAMEWORK = "openrouter"
 from gjallar.wrap_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
@@ -410,15 +427,20 @@ def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] |
 
 def _collect_manual_metadata(
     args: argparse.Namespace,
-) -> tuple[str, str, list[str], str, str]:
+) -> tuple[str, str, list[str], str, str | None]:
     """Prompt for (or read explicit flags for) the agent's metadata.
 
     The only metadata path. A flag wins; otherwise the operator is asked.
-    Capabilities are deliberately allowed to come back empty — the adapter
-    then promotes the ``your_capability_id`` placeholder to the probed first
-    Action, whose TODO probe fails until it is made real, so ``publish``
-    still refuses and an operator who just hits Enter is stopped at the
-    right moment rather than this one.
+    Capabilities are deliberately allowed to come back empty: the adapter
+    promotes the ``your_capability_id`` placeholder to a first ``Action``
+    whose ``description`` and ``tags`` are ``TODO:`` values, so the operator
+    who just hits Enter gets a file that says plainly what it still owes.
+    (Until 0.20.0 that placeholder also carried a probe ``publish`` would
+    fail on. Probes are gone, and nothing blocks a publish here now — the
+    TODO text is the whole signal.)
+
+    ``system_prompt`` is ``None`` when ``--system`` was not passed, so the
+    render step can tell "not given" from "given". Do not default it here.
 
     Returns ``(name, description, capabilities, industry, system_prompt)``.
     """
@@ -434,7 +456,7 @@ def _collect_manual_metadata(
         )
         capabilities = [c.strip() for c in caps_raw.split(",") if c.strip()]
     industry = getattr(args, "industry", None) or "general"
-    system_prompt = getattr(args, "system", None) or f"You are {name}. {description}"
+    system_prompt = getattr(args, "system", None)
     return name, description, capabilities, industry, system_prompt
 
 
@@ -449,10 +471,14 @@ def _print_network_error_hint(reason_suffix: str) -> None:
     """
     tried = _resolve_api_base()
     print(f"     {_DIM}tried: {tried}{_RESET}")
-    # Localhost-first (pre-PMF): the default API base is
-    # http://localhost:8000. If we hit a connection-refused / network
-    # error there, the operator probably hasn't booted their local
-    # backend. Surface the canonical "how to run it locally" command.
+    # Two different failures wear the same ConnectError, and the fix for each
+    # is the opposite of the other:
+    #
+    #   * localhost, chosen by GJALLAR_ENV=development — the operator meant to
+    #     run the backend themselves and it is not up. Tell them how to boot it.
+    #   * production, the shipped default — nothing local to boot. Either the
+    #     service is down or they are offline, and the only local knob worth
+    #     mentioning is the one that would point them somewhere else.
     if "localhost" in tried and "GJALLAR_API_BASE" not in os.environ:
         print(
             f"     {_DIM}is your local API running? from the gjallar-api "
@@ -460,6 +486,16 @@ def _print_network_error_hint(reason_suffix: str) -> None:
         )
         print(
             f"     {_DIM}  {_BOLD}uvicorn app.main:app --reload{_RESET}"
+        )
+    elif "GJALLAR_API_BASE" not in os.environ:
+        print(
+            f"     {_DIM}check your connection, or retry shortly — this is "
+            f"the hosted API.{_RESET}"
+        )
+        print(
+            f"     {_DIM}running the backend yourself? "
+            f"{_BOLD}GJALLAR_ENV=development{_RESET}{_DIM} points here at "
+            f"localhost:8000.{_RESET}"
         )
 
 
@@ -652,14 +688,27 @@ def cmd_wrap(args: argparse.Namespace) -> int:
     # `wrap` used to POST the operator's project to a hosted LLM here and
     # write its proposed name/description/capabilities straight into the
     # file. That is gone. Deciding what an agent claims is not a guess a
-    # scaffolder should make: the ids are what the network routes on, and
-    # `publish` runs a probe against every one of them. The generated file
-    # carries TODOs instead, and the docs hand the reader a prompt for
-    # their own coding agent — which reads the repo in place, can cite the
-    # code behind each capability, and uploads nothing.
+    # scaffolder should make: what an agent declares is the operator's own
+    # claim, shown to people as their words. The generated file carries
+    # TODOs instead, and the docs hand the reader a prompt for their own
+    # coding agent — which reads the repo in place, can cite the code
+    # behind each capability, and uploads nothing.
     name, description, capabilities, industry, system_prompt = (
         _collect_manual_metadata(args)
     )
+
+    # `--system` is meaningful for exactly one template. Everywhere else the
+    # adapter forwards to an agent the operator already configured, so the
+    # live system prompt lives in that agent — writing one here would either
+    # be ignored or silently override their configuration. Say so instead of
+    # dropping the value on the floor: exit code is unchanged, because the
+    # file the operator asked for is still correct.
+    if system_prompt is not None and framework != _SYSTEM_PROMPT_FRAMEWORK:
+        print(_warn(
+            f"--system is not used for {framework}: this adapter calls the "
+            f"agent you already configured, so its system prompt lives in "
+            f"that agent's own configuration, not in {out_path.name}."
+        ))
 
     # No import line to inject, so every framework takes its TODO block.
     agent_import_block = _render_agent_import_block(framework)
@@ -670,15 +719,10 @@ def cmd_wrap(args: argparse.Namespace) -> int:
         industry=repr(industry),
         actions_block=render_actions_literal(capabilities),
         agent_import_block=agent_import_block,
+        # Only the openrouter template references this placeholder; str.format
+        # ignores the unused kwarg for the other nine.
+        system_block=render_system_kwarg(system_prompt, name),
     )
-    # NOTE: system_prompt is intentionally NOT rendered into the file.
-    # The SDK's serve() at simple.py:212 does not accept a system= kwarg,
-    # and the operator's handler already carries its own system prompt
-    # internally (whatever LLM library it uses). PRE-EXISTING: this makes
-    # the `--system` flag accepted-but-ignored, which predates the removal
-    # of the hosted analyzer and is left alone here on purpose — dropping a
-    # documented flag is a separate call.
-    _ = system_prompt  # deliberately unused
 
     if getattr(args, "dry_run", False):
         print()
@@ -734,10 +778,17 @@ def _commit_wrap_output(
         dep_list = ", ".join(extra_deps)
         print(f"  {_DIM}suggested dependencies added to requirements.txt: {dep_list}{_RESET}")
     print(f"  {_BOLD}next:{_RESET}")
-    print(f"    1. Open {_BOLD}{out_path}{_RESET}: point the import at your agent, fill the four TODO values in the first Action.")
-    print(f"    2. {_DIM}python{_RESET} {out_path}")
-    print(f"    3. {_DIM}gjallar verify --probes{_RESET} http://localhost:8080   (prove it works)")
-    print(f"    4. {_DIM}GJALLAR_PUBLIC_URL=<url> gjallar publish{_RESET} <url> --email you@biz.com")
+    print(f"    1. Open {_BOLD}{out_path}{_RESET}: point the import at your agent, describe what it does in the first Action.")
+    print(f"    2. {_DIM}python{_RESET} {out_path}   (leave it running)")
+    print(f"    3. {_DIM}gjallar verify{_RESET} http://localhost:8080   (check it answers)")
+    # Steps 4 and 5 were one line until 0.20.0, and that line was wrong twice
+    # over: it published a localhost URL the registry cannot fetch, and it put
+    # GJALLAR_PUBLIC_URL on the publish command, which never reads it. The
+    # variable belongs in the AGENT's environment — the adapter reads it at
+    # start-up to turn on strict signature checking. Same arc the TypeScript
+    # wrap prints.
+    print(f"    4. deploy with {_DIM}GJALLAR_PUBLIC_URL=<your https url>{_RESET} set in the agent's environment")
+    print(f"    5. {_DIM}gjallar publish{_RESET} <your https url> --email you@biz.com")
     print()
 
 
@@ -778,8 +829,9 @@ def main(argv: list[str] | None = None) -> int:
 
     login_p = sub.add_parser(
         "login", help="authenticate the CLI against the Gjallar API "
-                      "(default: http://localhost:8000, override with "
-                      "$GJALLAR_API_BASE)",
+                      "(default: https://api.gjallarai.com; set "
+                      "GJALLAR_ENV=development for http://localhost:8000, "
+                      "or override with $GJALLAR_API_BASE)",
     )
     login_p.set_defaults(func=cmd_login)
 
@@ -820,7 +872,12 @@ def main(argv: list[str] | None = None) -> int:
     wrap_p.add_argument("--description")
     wrap_p.add_argument("--capabilities", help="comma-separated list")
     wrap_p.add_argument("--industry", help="industry term (free-form)")
-    wrap_p.add_argument("--system", help="system prompt (agent personality)")
+    wrap_p.add_argument(
+        "--system",
+        help="system prompt for the generated agent (openrouter only — every "
+             "other framework takes its system prompt from the agent you are "
+             "wrapping)",
+    )
     # Accepted and ignored. It used to mean "don't call the hosted
     # analyzer"; nothing calls one any more, so the flag's intent is
     # already satisfied. Kept (and hidden) so the scripts and READMEs that
@@ -846,21 +903,9 @@ def main(argv: list[str] | None = None) -> int:
     dev_p.set_defaults(func=cmd_dev)
 
     verify_p = sub.add_parser(
-        "verify", help="probe a running agent for Gjallar compliance"
+        "verify", help="check a running agent for Gjallar compliance"
     )
     verify_p.add_argument("url", help="base URL of the running agent (e.g. http://localhost:8080)")
-    verify_p.add_argument(
-        "--probes",
-        action="store_true",
-        help="run capability probes end-to-end against the live agent "
-             "(auto-imports main.py / gjallar_deploy.py to read its `agent`).",
-    )
-    verify_p.add_argument(
-        "--probes-from",
-        metavar="MODULE:ATTR",
-        default=None,
-        help="explicit module:attr pointing at the built agent (implies --probes).",
-    )
     verify_p.set_defaults(func=cmd_verify)
 
     spec_p = sub.add_parser(
@@ -870,15 +915,11 @@ def main(argv: list[str] | None = None) -> int:
     spec_p.set_defaults(func=cmd_spec)
 
     publish_p = sub.add_parser(
-        "publish", help="publish a verified agent-app to the network (probe-gated registration)"
+        "publish", help="register the agent on the network with the capabilities it declares"
     )
     publish_p.add_argument("url", help="base URL of the running agent")
     publish_p.add_argument("--email", required=True, help="contact email for the registration")
     publish_p.add_argument("--business", help="business name (default: the url)")
-    publish_p.add_argument(
-        "--probes-from", metavar="MODULE:ATTR", default=None,
-        help="module:attr of the built agent (default: import main.py / gjallar_deploy.py)",
-    )
     from gjallar._publish_cmd import cmd_publish
     publish_p.set_defaults(func=cmd_publish)
 

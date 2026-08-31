@@ -1,18 +1,19 @@
 /**
- * `gjallar verify` — probe a running agent for Gjallar unified-contract
- * compliance. Mirrors the registration-time probes in gjallar-api's
+ * `gjallar verify` — check a running agent against the Gjallar unified
+ * contract. Mirrors the registration-time checks in gjallar-api's
  * registration.py so a verify-passing agent is also a registration-passing
  * agent. Port of the Python SDK's `_verify_cmd.py`.
+ *
+ * Removed in 0.20.0: the `--probes` section, which ran the operator's own
+ * capability probes — their question, their answer key, their machine. Nothing
+ * downstream ever saw the result. What remains is the check that means
+ * something to a third party, because the registry independently repeats it:
+ * the endpoint answers a real call.
  */
 
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { ensureLogin } from "../account-gate.js";
-import { CapabilityState } from "../capabilities.js";
-import { runProbes, writeReport } from "../probes.js";
-import type { ProbePost, ProbeableSpec } from "../probes.js";
 import {
   CARD_FAIL_S,
   CARD_OK_S,
@@ -34,8 +35,32 @@ import {
 
 export interface VerifyArgs {
   url: string;
-  probes?: boolean;
-  probesFrom?: string | null;
+}
+
+/**
+ * Pull the agent's reply text out of an A2A `message/send` result.
+ *
+ * Handles the A2A 1.0 artifact shape and the direct `{response: ...}` shape
+ * the SDK's own server also accepts. Returns "" when neither carries text —
+ * which is the case worth reporting, so it must not throw.
+ */
+function extractReply(body: Record<string, unknown>): string {
+  const result = body["result"];
+  if (isDict(result)) {
+    const artifacts = result["artifacts"];
+    if (Array.isArray(artifacts) && isDict(artifacts[0])) {
+      const parts = (artifacts[0] as Record<string, unknown>)["parts"];
+      if (Array.isArray(parts)) {
+        const text = parts
+          .map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : ""))
+          .join("");
+        if (text) return text;
+      }
+    }
+    if (typeof result["response"] === "string") return result["response"];
+  }
+  if (typeof body["response"] === "string") return body["response"];
+  return "";
 }
 
 /** Shared recording surface handed to each verify probe. */
@@ -145,7 +170,21 @@ async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void
     } else if (!("result" in body)) {
       ctx.emit("FAIL", "message/send", "response has neither result nor error");
     } else {
-      ctx.emit("PASS", "message/send", "");
+      // The shape being right is not the same as the agent having answered.
+      // This is the one thing verify can honestly prove to a third party — a
+      // real call got a real reply — so check the reply is actually there.
+      // WARN, not FAIL: a handler may legitimately say nothing to a nonsense
+      // input, and this command reports facts rather than inventing a refusal.
+      const reply = extractReply(body);
+      if (reply.trim()) {
+        ctx.emit("PASS", "message/send", `(${reply.length} chars back)`);
+      } else {
+        ctx.emit(
+          "WARN",
+          "message/send",
+          "answered with an empty reply — the endpoint is up but returned no text",
+        );
+      }
     }
   } catch (exc) {
     ctx.emit("FAIL", "message/send", excLabel(exc));
@@ -332,103 +371,5 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
 
   printAgentNotRunningHint(base, results, html404Seen);
 
-  const shapeRc = nFail === 0 ? 0 : 1;
-
-  // Behavioral probes (opt-in via --probes). Additive: runs after the shape
-  // checks above. A probe FAILING makes verify exit non-zero even if every
-  // shape check passed — "the server is up" is not the same as "it does what
-  // it claims" (lecture-09/10).
-  const target = args.probesFrom ?? null;
-  if (args.probes || target) {
-    const probeRc = await runProbesSection(base, target ?? "auto");
-    if (probeRc !== 0) return probeRc;
-  }
-
-  return shapeRc;
-}
-
-/** Resolve the agent's capability specs and probe the live agent end-to-end. */
-async function runProbesSection(base: string, target: string): Promise<number> {
-  let specs: Record<string, ProbeableSpec>;
-  try {
-    specs = await resolveSpecs(target);
-  } catch (exc) {
-    // bad --probes-from target, report cleanly
-    print(`\n  --probes: could not import the agent from ${pyRepr(target)}: ${excLabel(exc)}`);
-    print("  pass --probes-from FILE#EXPORT pointing at your built agent.");
-    return 1;
-  }
-  if (Object.keys(specs).length === 0) {
-    print("\n  no capability probes declared (nothing to verify --probes).");
-    print("  declare CapabilitySpec(id=..., probe=Probe(...)) to make capabilities provable.");
-    print("  (the wire Capability model cannot carry a probe — it would be silently dropped.)");
-    return 0;
-  }
-
-  const post: ProbePost = async (body) => {
-    const r = await postJson(`${base}/a2a`, body, 30_000);
-    return (await r.json()) as unknown;
-  };
-
-  print("\n  capability        probe                              state");
-  print("  ───────────────────────────────────────────────────────────");
-  const report = await runProbes(specs, { post });
-  const marks: Record<string, string> = {
-    passing: "✓ passing",
-    failing: "✗ failing",
-    unverifiable: "• unverifiable",
-  };
-  for (const r of report.results) {
-    const mark = marks[r.state] ?? r.state;
-    print(`  ${r.id.padEnd(16)}  ${r.probeInput.slice(0, 30).padEnd(32)}  ${mark}`);
-    if (r.state !== CapabilityState.PASSING && r.what) {
-      print(`      what: ${r.what}`);
-      print(`      why:  ${r.why}`);
-      print(`      fix:  ${r.fix}`);
-    }
-  }
-
-  const generatedAt = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  const out = writeReport(report, { generatedAt });
-  const nPass = report.results.filter((r) => r.state === CapabilityState.PASSING).length;
-  print(`\n  probes: ${nPass}/${report.results.length} capabilities passing`);
-  print(`  report: ${out}`);
-  return report.passed ? 0 : 1;
-}
-
-/**
- * Import the operator's built agent and return its capability-spec registry.
- *
- * `target` is `"auto"` (import ./main.js / ./gjallar_deploy.js / ./agent.js
- * and read the `agent` export) or an explicit `"file#export"` reference
- * (export name defaults to `agent`; a default export is accepted too).
- */
-export async function resolveSpecs(
-  target: string | null,
-): Promise<Record<string, ProbeableSpec>> {
-  type AgentLike = { capabilitySpecs?: Record<string, ProbeableSpec> } | undefined;
-
-  if (target === null || target === "auto") {
-    for (const candidate of ["main.js", "gjallar_deploy.js", "agent.js"]) {
-      let mod: Record<string, unknown>;
-      try {
-        mod = (await import(pathToFileURL(resolve(candidate)).href)) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      const obj = (mod["agent"] ?? mod["default"]) as AgentLike;
-      if (obj && obj.capabilitySpecs) return obj.capabilitySpecs;
-    }
-    return {};
-  }
-
-  const hash = target.indexOf("#");
-  const file = hash === -1 ? target : target.slice(0, hash);
-  const exportName = (hash === -1 ? "" : target.slice(hash + 1)) || "agent";
-  const mod = (await import(pathToFileURL(resolve(file)).href)) as Record<string, unknown>;
-  const obj = (mod[exportName] ?? (exportName === "agent" ? mod["default"] : undefined)) as AgentLike;
-  if (obj === undefined || obj === null) {
-    throw new Error(`module ${pyRepr(file)} has no export ${pyRepr(exportName)}`);
-  }
-  return obj.capabilitySpecs ?? {};
+  return nFail === 0 ? 0 : 1;
 }

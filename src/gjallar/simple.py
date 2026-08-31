@@ -223,12 +223,10 @@ def build_agent(
     is sent by Gjallar as a structured prompt through your normal
     handler (or ``eval_llm`` if you pass one).
     """
-    # Split declared capabilities into the card-shape list (unchanged wire) and
-    # the builder-local verification registry (the probe). The registry
-    # is never serialized into the card — see capabilities.normalize_capabilities.
+    # Normalize declared capabilities into the wire card's shape.
     from gjallar.capabilities import normalize_capabilities
 
-    normalized_caps, capability_specs = normalize_capabilities(capabilities)
+    normalized_caps = normalize_capabilities(capabilities)
 
     agent = GjallarAgent(
         name=name,
@@ -243,10 +241,6 @@ def build_agent(
         version=version,
         provider=provider,
     )
-
-    # Stash the verification registry on the agent so verify --probes and
-    # agent.verify_capabilities() can reach it.
-    agent._capability_specs = capability_specs
 
     # Resolve the harness policy: explicit ``harness=`` config wins; convenience
     # kwargs override individual fields. Secure defaults apply when nothing is
@@ -380,9 +374,16 @@ def serve(
     """Run a Gjallar-compliant agent. Blocks until the process is stopped.
 
     Only ``name`` and ``handler`` are truly required in spirit — everything
-    else has sensible defaults. ``capabilities`` is strongly recommended
-    because the Gjallar orchestrator routes by capability match; leaving
-    it empty means the agent will only be discovered by description overlap.
+    else has sensible defaults.
+
+    ``description`` is the field that decides whether anyone finds this agent.
+    A customer's question is matched against a single vector built from the
+    agent's name, description, industry and agent-level tags, so a thin
+    description is a thin funnel. ``capabilities`` are your claim in your own
+    words: they are what a person reads when the network offers your agent,
+    and their descriptions and tags can raise your score once you are already
+    a candidate. They cannot make you one — so declare them, but do not spend
+    the description's budget on them.
 
     ``port`` resolution order (first match wins):
       1. ``port=`` kwarg passed by the caller

@@ -10,7 +10,7 @@
  * the JavaScript ecosystem. The Python templates wrap Python frameworks (ADK,
  * CrewAI, the Assistants API, Bedrock); wrapping those from Node is
  * meaningless, so the *structure* is ported — framework detection, a TODO'd
- * import of the operator's agent, a forwarding handler, an Action + Probe
+ * import of the operator's agent, a forwarding handler, an Action
  * scaffold, `publicUrl` from the environment — while the frameworks are the
  * JS ones. Every framework call below was confirmed against the vendor's
  * current documentation; none of them are guessed.
@@ -59,7 +59,7 @@ export interface AdapterContext {
   description: string;
   /** Free-form industry term (goes on the card). */
   industry: string;
-  /** Declared capability ids; the first becomes the probed `Action`. */
+  /** Declared capability ids; the first becomes a full `Action`. */
   capabilities: readonly string[];
   /** Emit TypeScript (type annotations + casts) or plain JavaScript. */
   lang: ProjectLang;
@@ -381,49 +381,57 @@ export function renderAgentImportBlock(framework: FrameworkId, lang: ProjectLang
 }
 
 // ---------------------------------------------------------------------------
-// Action + Probe scaffold
+// Action scaffold
 // ---------------------------------------------------------------------------
 
 const PLACEHOLDER_CAPABILITY = "your_capability_id";
 
 /**
- * Declared capabilities, with the first one grown into a probed `Action`.
+ * Declared capabilities, with the first one grown into a full `Action`.
  *
- * The probe is deliberately left as an unsatisfiable TODO string: an
- * unedited scaffold FAILS `gjallar verify --probes` and blocks
- * `gjallar publish`. A scaffold that passed before the operator wrote a real
- * assertion would be a fake green — the one outcome the verifiable-capability
- * design exists to prevent.
+ * The `probe: new Probe({...})` block this used to emit was removed in 0.20.0
+ * along with `Probe` itself. It wrote an unsatisfiable TODO into the
+ * operator's own repo for the sole purpose of making `publish` refuse until
+ * they edited it — a gate that inconvenienced honest operators and stopped
+ * nobody, since the operator wrote the answer key too.
+ *
+ * What remains carries real weight, but not the weight this comment used to
+ * claim. Per-capability `description` and `tags` are embedded in their own
+ * rows and read only while scoring agents a card-level search already
+ * returned. The text that decides whether an agent enters that candidate pool
+ * is the AGENT-level `description`. The comment emitted below says so,
+ * because it is written into the operator's own repository and will outlive
+ * any doc page we publish.
  */
 function renderActions(capabilities: readonly string[]): string[] {
   const ids = capabilities.length > 0 ? capabilities : [PLACEHOLDER_CAPABILITY];
   const [first, ...rest] = ids as [string, ...string[]];
   return [
     ...commentBlock([
-      "What this agent can do, and how the network finds it. Each capability",
-      'is embedded as "name. description. tags", so `description` and `tags`',
-      "are the entire search signal — write them in the words your customer",
-      "would use, not the words your code uses. A bare id on its own embeds",
-      "as one title-cased word and matches almost nothing.",
+      "What this agent can do. Two fields, two different jobs.",
       "",
-      "The first capability is also declared verifiable: `gjallar verify",
-      "--probes` runs its probe against the live agent, and `gjallar publish`",
-      "refuses to ship a capability whose probe fails.",
+      "The agent-level `description` in defineAgent() below is the text a",
+      "customer's question is matched against — it is what decides whether",
+      "you are found at all. The per-capability `description` and `tags`",
+      'here are embedded separately as "name. description. tags" and read',
+      "while scoring agents that search already returned: they can raise",
+      "your score once you are a candidate, they cannot make you one. A",
+      "bare id on its own embeds as one title-cased word and adds almost",
+      "nothing either way.",
+      "",
+      "These are your own claim about what this agent does, shown to people",
+      "as your claim. The network does not verify or rate them — the person",
+      "reading them decides whether to use you.",
     ]),
     "const actions = [",
     "  new Action({",
     `    id: ${lit(first)},`,
-    "    // TODO (2 of 2): fill in all four. Until you edit them the probe",
-    "    // fails on purpose, which is what stops an unedited scaffold from",
-    "    // publishing. The note beside each field is what belongs in it.",
+    "    // TODO (2 of 2): fill in both. The note beside each field is what",
+    "    // belongs in it.",
     `    description: ${lit(`TODO: what ${first} does, in your customer's words`)}, // 1-2 sentences, e.g. "Book, change or cancel a table"`,
     `    tags: [${lit("TODO: a search term")}, ${lit("TODO: another")}], // 3-6 terms a customer would type, e.g. "booking", "table"`,
-    "    probe: new Probe({",
-    `      exampleInput: ${lit("TODO: an example user message")}, // a message a real user would send, e.g. "Book for 2 at 7pm"`,
-    `      expect: Probe.contains(${lit("TODO: text the reply must contain")}), // the least that proves it worked, e.g. "confirm"`,
-    "    }),",
     "  }),",
-    ...rest.map((id) => `  ${lit(id)}, // TODO: grow into an Action like the one above to make it provable`),
+    ...rest.map((id) => `  ${lit(id)}, // TODO: grow into an Action like the one above so it can be found`),
     "];",
   ];
 }
@@ -445,7 +453,7 @@ function renderHandlerSignature(spec: AdapterSpec, lang: ProjectLang): string {
 
 function renderSdkImports(spec: AdapterSpec, lang: ProjectLang): string[] {
   const lines = [
-    `import { Action, Probe, defineAgent, resolvePort, setGjallarLogLevel } from ${lit(
+    `import { Action, defineAgent, resolvePort, setGjallarLogLevel } from ${lit(
       SDK_PACKAGE,
     )};`,
   ];
@@ -468,8 +476,8 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
       "",
       "Generated by `gjallar wrap`. Next steps:",
       "  1. point the import below at your agent",
-      "  2. make the probe real",
-      `  3. run it, then \`gjallar verify --probes <url>\` and \`gjallar publish\``,
+      "  2. describe each capability in your customer's words",
+      `  3. run it, then \`gjallar verify <url>\` and \`gjallar publish\``,
     ]),
     [`// agent: ${slugify(ctx.name)}`],
     ['import { pathToFileURL } from "node:url";', "", ...renderSdkImports(spec, lang), ...spec.imports],
@@ -497,8 +505,7 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
     ],
     [
       ...commentBlock([
-        "Running this file starts the agent; importing it (what",
-        "`gjallar verify --probes` does to read your probes) must not.",
+        "Running this file starts the agent; importing it must not.",
       ]),
       "if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {",
       '  setGjallarLogLevel("info");',

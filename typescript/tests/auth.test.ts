@@ -127,20 +127,33 @@ const loginOpts = (extra: DeviceLoginOptions = {}): DeviceLoginOptions => ({
 // --- API base ----------------------------------------------------------------
 
 describe("apiBase", () => {
-  it("defaults to localhost:8000 like the Python SDK", () => {
+  it("defaults to production like the Python SDK", () => {
+    // 0.20.0: everyone who installs from npm hits this path and almost none
+    // of them run a Gjallar backend locally. Anti-regression — do not make
+    // localhost the default again.
     vi.stubEnv("GJALLAR_API_BASE", "");
     vi.stubEnv("GJALLAR_ENV", "");
-    expect(apiBase()).toBe("http://localhost:8000");
-  });
-
-  it("honors GJALLAR_ENV=production", () => {
-    vi.stubEnv("GJALLAR_API_BASE", "");
-    vi.stubEnv("GJALLAR_ENV", "PRODUCTION");
     expect(apiBase()).toBe("https://api.gjallarai.com");
   });
 
+  it("honors GJALLAR_ENV=development as the localhost opt-in", () => {
+    vi.stubEnv("GJALLAR_API_BASE", "");
+    vi.stubEnv("GJALLAR_ENV", "DEVELOPMENT");
+    expect(apiBase()).toBe("http://localhost:8000");
+  });
+
+  it("sends GJALLAR_ENV=production and typos to production", () => {
+    // Only the word `development` may select localhost. A typo landing on
+    // production fails visibly; landing on localhost fails invisibly.
+    vi.stubEnv("GJALLAR_API_BASE", "");
+    for (const value of ["production", "dev", "develop", "staging"]) {
+      vi.stubEnv("GJALLAR_ENV", value);
+      expect(apiBase()).toBe("https://api.gjallarai.com");
+    }
+  });
+
   it("lets GJALLAR_API_BASE win and strips trailing slashes", () => {
-    vi.stubEnv("GJALLAR_ENV", "production");
+    vi.stubEnv("GJALLAR_ENV", "development");
     vi.stubEnv("GJALLAR_API_BASE", "https://staging.example.com//");
     expect(apiBase()).toBe("https://staging.example.com");
   });

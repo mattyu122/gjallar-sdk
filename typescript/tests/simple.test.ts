@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GjallarAgent } from "../src/agent.js";
-import { Action, Probe } from "../src/capabilities.js";
+import { Action } from "../src/capabilities.js";
 import { HarnessConfig } from "../src/harness/config.js";
 import { buildAgent, defineAgent, resolvePort, serve } from "../src/simple.js";
 
@@ -325,16 +325,12 @@ describe("defineAgent", () => {
     const agent = defineAgent({
       name: "Bella",
       publicUrl: "https://bella.example.com",
-      actions: [
-        new Action({
-          id: "menu",
-          probe: new Probe({ exampleInput: "x", expect: Probe.contains("ok") }),
-        }),
-      ],
+      actions: [new Action({ id: "menu", description: "Show the menu" })],
       brain: () => "ok",
     });
     expect(agent.harnessConfig!.publicUrl).toBe("https://bella.example.com");
-    expect("menu" in agent.capabilitySpecs).toBe(true);
-    expect(agent.getCard("https://bella.example.com").capabilities[0]!["id"]).toBe("menu");
+    const cap = agent.getCard("https://bella.example.com").capabilities[0]!;
+    expect(cap["id"]).toBe("menu");
+    expect(cap["description"]).toBe("Show the menu");
   });
 });

@@ -314,6 +314,32 @@ def _default_did_fetch(url: str) -> dict:
     return _json.loads(raw)
 
 
+def _warn_on_did_id_mismatch(issuer_did: str, doc: dict) -> None:
+    """Log when a fetched DID document names a DID other than the one asked for.
+
+    did:web says a document's own ``id`` must equal the DID that resolved it, so
+    a mismatch means the issuer is misconfigured — most often a deploy running
+    older config than the host it answers on. Gjallar's own production served
+    ``did:web:gjallar.io`` from gjallarai.com for weeks and nothing anywhere
+    said so, which is why this exists.
+
+    Deliberately a WARNING, not a rejection. The key we are about to use came
+    from whatever host the DID names, so honouring it is no less safe than
+    before this check existed; refusing instead would take every strict-mode
+    agent offline the moment the issuer's deploy lagged its config, turning a
+    cosmetic misconfiguration into an outage. Loud, not fatal.
+    """
+    declared = doc.get("id") if isinstance(doc, dict) else None
+    if declared and declared != issuer_did:
+        logger.warning(
+            "DID document mismatch: resolved %s but the document calls itself "
+            "%s. Using its key anyway. The issuer is probably running older "
+            "config than the host it answers on; a spec-compliant third-party "
+            "resolver would reject this document outright.",
+            issuer_did,
+            declared,
+        )
+
 def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> bytes:
     """Resolve Gjallar's canonical Ed25519 public key from its DID document.
 
@@ -338,6 +364,7 @@ def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) ->
             return key
         try:
             doc = fetch(_did_web_to_url(issuer_did))
+            _warn_on_did_id_mismatch(issuer_did, doc)
             key = extract_ed25519_key_from_did(doc)
         except Exception:
             _DID_FAIL_CACHE[issuer_did] = now

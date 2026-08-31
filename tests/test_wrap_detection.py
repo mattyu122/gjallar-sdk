@@ -409,10 +409,12 @@ def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
     assert cli.cmd_wrap(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text
-    # The first capability ships as a live probed Action (TS-wrap parity), so
-    # an unedited scaffold fails verify --probes instead of silently passing.
+    # The first capability ships as a full Action with description/tags TODOs
+    # (TS-wrap parity) — those are what the registry embeds, so they are what
+    # decides whether this agent is ever found.
     assert "TODO (2 of 2)" in text
-    assert "Probe.contains" in text
+    assert "description=" in text
+    assert "tags=" in text
     out = capsys.readouterr().out
     assert "detected: google-adk" in out
     assert "override with:" in out

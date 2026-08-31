@@ -8,7 +8,11 @@ import tempfile
 
 import pytest
 
-from gjallar.adapters import ADAPTER_TEMPLATES, render_actions_literal
+from gjallar.adapters import (
+    ADAPTER_TEMPLATES,
+    render_actions_literal,
+    render_system_kwarg,
+)
 
 
 def _render(framework: str) -> str:
@@ -20,6 +24,7 @@ def _render(framework: str) -> str:
         industry=repr("restaurant"),
         actions_block=render_actions_literal(["reservations", "menu"]),
         agent_import_block="# TODO: import your agent\nmy_agent = None",
+        system_block=render_system_kwarg(None, "Bella"),
     )
 
 
@@ -90,7 +95,7 @@ def test_openrouter_target_renders_and_points_openai_at_openrouter():
     endpoint. Pin the endpoint, the env var, and the handler wiring."""
     src = _render("openrouter")
     ast.parse(src)
-    assert "from gjallar import Action, Probe, define_agent, openai" in src
+    assert "from gjallar import Action, define_agent, openai" in src
     assert 'base_url="https://openrouter.ai/api/v1"' in src
     assert 'os.environ["OPENROUTER_API_KEY"]' in src
     assert "brain=handler" in src
@@ -140,13 +145,19 @@ def test_openrouter_full_pipeline_render_is_valid_and_complete():
         industry=repr("restaurant"),
         actions_block=render_actions_literal(["reservations", "menu"]),
         agent_import_block=_render_agent_import_block("openrouter"),
+        system_block=render_system_kwarg(None, "Bella"),
     )
     ast.parse(src)
     assert "YOUR_MODULE" not in src
     # TODO numbering stays coherent even without an import TODO: the API-key
-    # TODO is (1 of 2), the first Action's probe is (2 of 2).
+    # TODO is (1 of 2), the first Action's copy is (2 of 2). The system-prompt
+    # placeholder is deliberately NOT numbered — it is a value the operator
+    # still owes (``init``'s "TODO:" convention), not a structural edit, so
+    # adding it must not renumber the two that are.
     assert "TODO (1 of 2)" in src
     assert "TODO (2 of 2)" in src
+    assert "TODO (3 of 3)" not in src
+    assert 'system="TODO: You are Bella.' in src
 
 
 def test_openrouter_is_not_auto_detected():

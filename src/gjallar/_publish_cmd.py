@@ -1,25 +1,34 @@
-"""``gjallar publish`` — gate on verified probes, then register the agent-app.
+"""``gjallar publish`` — register the agent on the Gjallar network.
 
 Posts to ``POST /api/v1/registry/apply``, which REQUIRES AUTHENTICATION: the
-server fetches a card from a URL you name and, where the capability audit is
-enabled, sends generated invocations to the agent it names, so an application
-has to be attributable to an account. Credentials come from ``gjallar login``
-(the device-code flow in ``gjallar.auth``), NOT from an environment variable —
-that flow already persists a refresh token and renews it transparently, so a
-developer never pastes or re-pastes a bearer string. The registration is filed
-under that account's verified email, not the ``--email`` you pass (which the
-server treats as advisory).
+server fetches a card from a URL you name and calls the agent it names, so an
+application has to be attributable to an account. Credentials come from
+``gjallar login`` (the device-code flow in ``gjallar.auth``), NOT from an
+environment variable — that flow already persists a refresh token and renews it
+transparently, so a developer never pastes or re-pastes a bearer string. The
+registration is filed under that account's verified email, not the ``--email``
+you pass (which the server treats as advisory).
 
-We run the SDK probes FIRST so a published agent is one whose actions actually
-passed — the harness owns that gate, the developer does not self-assert it.
+What publish does NOT do, as of 0.20.0: gate on locally-run probes. It used to
+run the operator's own probes and refuse to register if any failed. That gate
+was removed because it never bought anyone anything — the operator wrote both
+the question and the answer key, and the result never left their laptop (probes
+were stripped from the wire card, so the registry never saw one). What it DID
+do was block honest publishes: ``gjallar init`` scaffolds no probes, so publish
+refused outright, and an agent that correctly set ``GJALLAR_PUBLIC_URL`` ran its
+signature gate in strict mode and 401'd its own unsigned probes.
+
+Publish now does what it says: it submits what the agent declares. The
+capabilities on the card are the operator's claim, presented to people as the
+operator's claim, and they decide. An agent that misbehaves is demoted off the
+network afterwards — enforcement is post-hoc, on the network's own evidence.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 
-from gjallar._probe_runner import run_probes
+from gjallar._api_base import _api_base
 
 _NO_TOKEN_HELP = """  publish needs you to be signed in.
 
@@ -31,9 +40,46 @@ _NO_TOKEN_HELP = """  publish needs you to be signed in.
   Only `gjallar init`, `dev` and `spec` work signed out; `wrap` and
   `verify` will start the device-code flow for you."""
 
+_NO_CAPABILITIES_WARNING = """  warning: your card declares no capabilities.
 
-def _api_base() -> str:
-    return os.environ.get("GJALLAR_API_BASE", "http://localhost:8000").rstrip("/")
+  Capabilities are how people find you. The network matches a person's
+  plain-language question against what each agent SAYS it does, so an agent
+  that says nothing is an agent nobody is routed to.
+
+  This is a warning, not a refusal — publishing continues. To fix it, add
+  capabilities to your agent and redeploy:
+
+      define_agent(..., capabilities=["reservations", "menu"])"""
+
+_UNREADABLE_CARD_WARNING = """  warning: could not read your card to check what it declares ({reason}).
+
+  Publishing continues — the registry fetches the card itself and will tell
+  you if it cannot reach it. If registration comes back needing fixes, start
+  by confirming the card is served at the URL above."""
+
+
+def _unreachable_help(api_base: str, exc: Exception) -> str:
+    """Message for "the registry did not answer at all".
+
+    Names the RESOLVED base URL, which is the whole point: this command used
+    to carry its own ``_api_base`` that read only ``GJALLAR_API_BASE``, so an
+    operator logged into production published into localhost and got a raw
+    ``ConnectError`` traceback naming a URL they never chose. The resolved
+    URL plus the env var that chose it is the difference between a bug report
+    and a one-line fix.
+    """
+    return (
+        f"\n  publish failed: could not reach the Gjallar API at {api_base}\n"
+        f"  ({type(exc).__name__}: {exc})\n\n"
+        "  the URL above is what your environment resolved to:\n"
+        "    GJALLAR_API_BASE   — explicit URL, wins everything\n"
+        "    GJALLAR_ENV=development — use a backend on http://localhost:8000\n"
+        "    neither set        — https://api.gjallarai.com (the default)\n\n"
+        "  if that URL is right, the service may be down — retry shortly.\n"
+        "  if it is not, set GJALLAR_API_BASE (or unset GJALLAR_ENV) and\n"
+        "  re-run `gjallar login` so your token matches the environment you\n"
+        "  are publishing into."
+    )
 
 
 def _auth_headers() -> dict[str, str] | None:
@@ -59,22 +105,23 @@ def publish(
     base: str,
     contact_email: str,
     business_name: str,
-    specs: dict,
-    probe_post: Callable[[dict], dict],
     http_post: Callable[..., object],
+    declared_capabilities: list | None = None,
 ) -> int:
-    """Probe-gate then register. ``probe_post`` runs a probe against the live
-    agent; ``http_post(url, json=..., headers=...)`` posts to the registry. Both
-    are injected so this is unit-testable without a network."""
+    """Register the agent at ``base`` with the Gjallar registry.
+
+    ``http_post(url, json=..., headers=...)`` is injected so this is
+    unit-testable without a network.
+
+    ``declared_capabilities`` is what the agent's card says it can do, read by
+    the caller. An empty list earns a WARNING and publishing proceeds — an
+    agent with no capabilities is undiscoverable, which is the operator's
+    problem to weigh, not ours to veto. ``None`` means the caller could not
+    read the card at all and has already said so.
+    """
     base = base.rstrip("/")
-    report = run_probes(specs, post=probe_post)
-    failing = [r for r in report.results if r.state.value == "failing"]
-    if failing:
-        print(f"\n  publish refused — {len(failing)} capability probe(s) FAILING:")
-        for r in failing:
-            print(f"    ✗ {r.id}: {r.why}")
-        print("  fix the agent (or the probe), re-run `gjallar verify --probes`, then publish.")
-        return 1
+    if declared_capabilities is not None and not declared_capabilities:
+        print(f"\n{_NO_CAPABILITIES_WARNING}\n")
 
     payload = {
         "agent_card_url": f"{base}/.well-known/gjallar.json",
@@ -85,9 +132,18 @@ def publish(
     if headers is None:
         print(_NO_TOKEN_HELP)
         return 1
-    resp = http_post(
-        f"{_api_base()}/api/v1/registry/apply", json=payload, headers=headers,
-    )
+    api_base = _api_base()
+    try:
+        resp = http_post(
+            f"{api_base}/api/v1/registry/apply", json=payload, headers=headers,
+        )
+    except Exception as exc:  # noqa: BLE001 — narrowed to transport errors below
+        import httpx
+
+        if not isinstance(exc, httpx.TransportError):
+            raise
+        print(_unreachable_help(api_base, exc))
+        return 1
     if resp.status_code in (401, 403):
         print(
             f"  publish refused: HTTP {resp.status_code} — the registry rejected "
@@ -101,33 +157,63 @@ def publish(
     # The registry returns the row under "id"; "registration_id" was never a
     # field on the response, so this printed "registration None" every time.
     registration_id = data.get("id") or data.get("registration_id") or "?"
+    n = len(declared_capabilities or [])
     print(f"\n  published — registration {registration_id} ({data.get('status')}).")
+    if n:
+        print(f"  submitted {n} declared capabilit{'y' if n == 1 else 'ies'}.")
+    print(
+        "  the network lists what your agent says it does, in your words, as\n"
+        "  your claim. It does not verify or rate those claims — people read\n"
+        "  them and decide. An agent that misbehaves is removed."
+    )
     return 0
 
 
-def cmd_publish(args) -> int:
-    """CLI entry: resolve specs (like ``verify --probes``), probe the live agent,
-    then register."""
+def _read_declared_capabilities(base: str) -> tuple[list | None, str]:
+    """Read the capability list off the agent's own card.
+
+    Returns ``(capabilities, reason)`` — ``(None, reason)`` when the card could
+    not be read. Deliberately reads the CARD rather than importing the
+    operator's Python module: the card is the artifact the registry will
+    actually fetch, and reading it works identically for an agent written in
+    any language.
+    """
     import httpx
 
-    from gjallar._verify_cmd import _resolve_specs
+    try:
+        resp = httpx.get(f"{base}/.well-known/gjallar.json", timeout=10)
+    except httpx.HTTPError as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+    if resp.status_code != 200:
+        return None, f"HTTP {resp.status_code}"
+    try:
+        card = resp.json()
+    except ValueError as exc:
+        return None, f"invalid JSON: {exc}"
+    if not isinstance(card, dict):
+        return None, "card is not a JSON object"
+    caps = card.get("capabilities")
+    if caps is None:
+        return [], ""
+    if not isinstance(caps, list):
+        return None, "card 'capabilities' is not a list"
+    return caps, ""
+
+
+def cmd_publish(args) -> int:
+    """CLI entry: read what the agent declares, then register it."""
+    import httpx
 
     base = args.url.rstrip("/")
-    specs = _resolve_specs(getattr(args, "probes_from", None) or "auto")
-    if not specs:
-        print("  no verifiable capabilities declared — nothing to publish as verified.")
-        print("  declare Action(id=..., probe=Probe(...)) so publish can prove the agent works.")
-        return 1
-
-    def _probe_post(body: dict) -> dict:
-        return httpx.post(f"{base}/a2a", json=body, timeout=30).json()
+    capabilities, reason = _read_declared_capabilities(base)
+    if capabilities is None:
+        print(f"\n{_UNREADABLE_CARD_WARNING.format(reason=reason)}\n")
 
     return publish(
         base=base,
         contact_email=args.email,
         business_name=args.business or args.url,
-        specs=specs,
-        probe_post=_probe_post,
+        declared_capabilities=capabilities,
         http_post=lambda url, json, headers: httpx.post(
             url, json=json, headers=headers, timeout=30,
         ),

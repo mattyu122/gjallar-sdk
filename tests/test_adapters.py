@@ -1,17 +1,18 @@
-"""Tests for adapter templates (Phase 2 Day 1: industry + system placeholders).
+"""Tests for the adapter templates behind ``gjallar wrap``.
 
-The adapter templates in ``adapters.py`` are rendered with ``str.format()``
-to produce ``gjallar_deploy.py`` files for users wrapping an existing
-agent. Phase 2 adds two more placeholders (``industry`` and ``system``)
-on top of the existing ``name``/``description``/``capabilities`` slots,
-and switches the rendering convention so the caller passes Python source
-literals (via ``repr()``) rather than raw values — that way an LLM-produced
-string can never break the rendered file with stray quotes or newlines.
+The templates in ``adapters.py`` are rendered with ``str.format()`` to produce
+the ``gjallar_deploy.py`` a developer receives. The caller passes Python source
+literals (via ``repr()``) rather than raw values, so an operator-supplied name,
+description or system prompt can never break out of its string literal.
 
-These tests pin both invariants:
-  1. Every template accepts the 6 placeholders the renderer supplies.
-  2. After rendering, the output is syntactically valid Python — even for
-     adversarial values containing quotes, newlines, and backslashes.
+These tests pin four invariants:
+  1. Every template accepts the placeholders the renderer supplies.
+  2. Rendered output is syntactically valid Python — even for adversarial
+     values containing quotes, newlines, and backslashes.
+  3. No template passes ``system=`` to ``serve()`` / ``define_agent()``, which
+     do not accept it.
+  4. openrouter — the one target whose generated file IS the agent — renders a
+     ``system=`` prompt onto its ``openai()`` brain, and no other target does.
 """
 
 from __future__ import annotations
@@ -24,7 +25,13 @@ from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     SUPPORTED_FRAMEWORKS,
     render_actions_literal,
+    render_system_kwarg,
 )
+
+# ``system_block`` is referenced only by the openrouter template, but the
+# renderer supplies it to every template (``str.format`` ignores an unused
+# kwarg), so the tests render the same way the CLI does.
+_SYSTEM_BLOCK = render_system_kwarg(None, "Test Agent")
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
@@ -44,25 +51,126 @@ def test_template_has_required_placeholders(framework):
         )
 
 
-@pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
-def test_template_omits_system_placeholder(framework):
-    """Regression: ``serve()`` at simple.py:212 does NOT accept a ``system=``
-    kwarg. Templates that emit one render to a file that crashes at import
-    with ``TypeError: serve() got an unexpected keyword argument 'system'``.
+def _render(framework: str, *, system_block: str | None = None) -> str:
+    """Render one template the way ``cmd_wrap`` renders it."""
+    template, _, _ = ADAPTER_TEMPLATES[framework]
+    return template.format(
+        name=repr("Test Agent"),
+        name_slug="test-agent",
+        description=repr("Test."),
+        industry=repr("general"),
+        actions_block=render_actions_literal(["a", "b"]),
+        agent_import_block="from agent import root_agent as my_agent  # noqa",
+        system_block=_SYSTEM_BLOCK if system_block is None else system_block,
+    )
 
-    Before 0.7.0a2 every framework template emitted ``system={system},`` —
-    every wrap user hit the TypeError on first ``python gjallar_deploy.py``.
-    Pin the fix.
+
+@pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
+def test_template_never_passes_system_to_the_gjallar_builder(framework):
+    """Regression: neither ``serve()`` nor ``define_agent()`` accepts a
+    ``system=`` kwarg. A template that passes one renders to a file that
+    crashes at import with ``TypeError: got an unexpected keyword argument
+    'system'``.
+
+    Before 0.7.0a2 every framework template emitted ``system={system},`` into
+    the builder call and every wrap user hit that TypeError on their first
+    ``python gjallar_deploy.py``. Pin the fix at the level that actually
+    matters: parse the rendered file and check the builder call's keywords,
+    rather than banning the substring ``system=`` file-wide.
+
+    The substring ban was the original form of this test. It had to go once
+    ``--system`` started rendering a real prompt, because ``system=`` is
+    legitimate on the openrouter template's ``openai(...)`` brain — which is
+    an LLM helper, not a Gjallar builder, and does accept it. The AST check
+    below is strictly stronger: it would have caught the 0.7.0a1 bug too, and
+    it also catches a ``system`` smuggled in via ``**{...}`` spelling that a
+    substring search would miss.
     """
     template, _, _ = ADAPTER_TEMPLATES[framework]
     assert "{system}" not in template, (
-        f"Template for {framework} still has the {{system}} placeholder. "
-        f"serve() does not accept system=; rendering with system= will "
-        f"crash the generated file."
+        f"Template for {framework} still has the bare {{system}} placeholder. "
+        f"The renderer supplies {{system_block}}, not {{system}}."
     )
-    assert "system=" not in template, (
-        f"Template for {framework} still emits a system= kwarg literal. "
-        f"serve() does not accept system=."
+    tree = ast.parse(_render(framework))
+    builders = {"serve", "define_agent", "build_agent"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        fname = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+        if fname not in builders:
+            continue
+        kwargs = {kw.arg for kw in node.keywords}
+        assert "system" not in kwargs, (
+            f"Template for {framework} passes system= to {fname}(), which "
+            f"does not accept it. The system prompt belongs on the brain "
+            f"helper (claude()/openai()), never on the builder."
+        )
+        assert None not in kwargs, (
+            f"Template for {framework} splats **kwargs into {fname}(), which "
+            f"defeats this check. Render explicit keywords."
+        )
+
+
+def test_openrouter_template_renders_the_system_prompt_on_the_brain():
+    """openrouter is the one target whose generated file IS the agent, so it
+    is the one target whose ``system=`` gjallar owns.
+
+    Without this, an operator publishes ``openai()``'s stock default — "You
+    are a helpful agent on the Gjallar network" — as the entire personality of
+    a product they are claiming is theirs.
+    """
+    tree = ast.parse(_render("openrouter"))
+    brain = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "openai"
+    )
+    kwargs = {kw.arg: kw.value for kw in brain.keywords}
+    assert "system" in kwargs, (
+        "openrouter must render system= onto its openai() brain; without it "
+        "the published agent ships the SDK's stock persona."
+    )
+    value = kwargs["system"]
+    assert isinstance(value, ast.Constant) and isinstance(value.value, str)
+    assert value.value.startswith("TODO:"), (
+        "With no --system given, the placeholder must announce itself as a "
+        "TODO value the operator still owes — the same convention "
+        "`gjallar init` uses."
+    )
+
+
+def test_openrouter_system_prompt_carries_an_operator_supplied_value():
+    """A ``--system`` value reaches the file verbatim, as an inert literal."""
+    block = render_system_kwarg("You book tables. Never quote prices.", "Bella")
+    tree = ast.parse(_render("openrouter", system_block=block))
+    brain = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "openai"
+    )
+    system = next(kw.value for kw in brain.keywords if kw.arg == "system")
+    assert system.value == "You book tables. Never quote prices."
+
+
+@pytest.mark.parametrize(
+    "framework", sorted(set(SUPPORTED_FRAMEWORKS) - {"openrouter"})
+)
+def test_non_openrouter_templates_render_no_system_prompt(framework):
+    """The other nine forward to an agent the operator already configured.
+
+    A system prompt written here would be dead text at best and a silent
+    override of their own configuration at worst, so no template outside
+    openrouter may render one — even though the renderer hands every template
+    the same ``system_block``.
+    """
+    assert "system=" not in _render(framework), (
+        f"{framework} rendered a system= kwarg. Only openrouter, whose "
+        f"generated file is the whole agent, may carry one."
     )
 
 
@@ -84,6 +192,7 @@ def test_template_renders_to_valid_python(framework):
             ]
         ),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
+        system_block=_SYSTEM_BLOCK,
     )
     # Crucial: rendered file must be syntactically valid Python.
     ast.parse(rendered)
@@ -113,6 +222,7 @@ def test_template_serve_kwargs_match_runtime_signature(framework):
         industry=repr("general"),
         actions_block=render_actions_literal(["a", "b"]),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
+        system_block=_SYSTEM_BLOCK,
     )
     tree = ast.parse(rendered)
 
@@ -182,6 +292,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
         industry=repr("general"),
         actions_block=render_actions_literal(["a"]),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
+        system_block=_SYSTEM_BLOCK,
     )
     # None of the optional kwargs should appear (commented OR uncommented)
     # in the rendered template body. We check both forms to catch a
@@ -262,6 +373,7 @@ def test_template_handles_adversarial_strings(framework):
             ["benign cap", 'evil"); import os; ("']
         ),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
+        system_block=_SYSTEM_BLOCK,
     )
     # Should parse cleanly without executing any injected code.
     parsed = ast.parse(rendered)
@@ -274,27 +386,42 @@ def test_template_handles_adversarial_strings(framework):
 
 
 def test_render_actions_literal_promotes_first_capability():
-    """The first id becomes a live probed ``Action``; the rest stay strings.
+    """The first id becomes a full ``Action``; the rest stay strings.
 
-    Parity with TS ``renderActions``: the TODO values are deliberately
-    unsatisfiable, so once the import TODO is completed an otherwise-unedited
-    scaffold FAILS ``verify --probes``, and ``publish`` refuses either way —
-    instead of the old silent "no capability probes declared" with exit 0.
+    Parity with TS ``renderActions``. The promoted Action carries description
+    and tags TODOs — those are what the registry embeds, so they decide
+    whether this agent is ever matched to a customer's question. The
+    ``probe=Probe(...)`` block that used to be emitted here went with
+    ``Probe`` in 0.20.0.
     """
     block = render_actions_literal(["reservations", "menu"])
     assert "TODO (2 of 2)" in block
     assert "Action(" in block
     assert "id='reservations'" in block or 'id="reservations"' in block
-    assert "Probe.contains" in block
-    assert "TODO: text the reply must contain" in block
+    assert "description=" in block
+    assert "tags=" in block
     # The un-promoted capability survives as a bare string with its own nudge.
     assert "'menu'" in block and "grow into an Action" in block
     # The block must be valid as a module-level statement.
     ast.parse(block)
 
 
-def test_render_actions_literal_executes_to_a_live_probed_action():
-    """EXECUTE the block against the real Action/Probe — do not just parse it.
+def test_render_actions_literal_emits_no_probe_scaffold():
+    """The generated file lands in the operator's own repo.
+
+    Emitting a probe there wrote an unsatisfiable TODO into their source for
+    the sole purpose of making ``publish`` refuse until they edited it — a
+    gate that inconvenienced honest operators and stopped nobody, since the
+    operator wrote the answer key too.
+    """
+    block = render_actions_literal(["reservations", "menu"])
+    assert "Probe" not in block
+    assert "probe=" not in block
+    assert "expect=" not in block
+
+
+def test_render_actions_literal_executes_to_a_live_action():
+    """EXECUTE the block against the real Action — do not just parse it.
 
     String-presence checks pass even when the whole Action is commented back
     out (every marker string survives inside a comment), and ``ast.parse``
@@ -302,12 +429,12 @@ def test_render_actions_literal_executes_to_a_live_probed_action():
     commented example carried ``behavior=``, dropped in 0.10, and nothing
     noticed because nothing executed it. This test is the guard for both:
     a regression to the commented form leaves ``actions`` without a live
-    Action, and a kwarg rename on Action/Probe raises right here instead of
-    at import time in every operator's generated file.
+    Action, and a kwarg rename on Action raises right here instead of at
+    import time in every operator's generated file.
     """
-    from gjallar import Action, Probe
+    from gjallar import Action
 
-    namespace: dict = {"Action": Action, "Probe": Probe}
+    namespace: dict = {"Action": Action}
     exec(render_actions_literal(["reservations", "menu"]), namespace)
 
     actions = namespace["actions"]
@@ -316,12 +443,13 @@ def test_render_actions_literal_executes_to_a_live_probed_action():
         "the commented-example form?"
     )
     assert actions[0].id == "reservations"
-    assert actions[0].probe is not None, "promoted Action lost its probe"
+    assert actions[0].description, "promoted Action lost its description TODO"
+    assert actions[0].tags, "promoted Action lost its tags TODO"
     assert actions[1] == "menu"
 
 
 def test_render_actions_literal_empty_uses_placeholder():
-    """No declared capabilities still yields one probed Action to edit."""
+    """No declared capabilities still yields one Action to edit."""
     block = render_actions_literal([])
     assert "your_capability_id" in block
     ast.parse(block)
@@ -334,10 +462,18 @@ def test_render_actions_literal_survives_adversarial_ids():
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
-def test_template_imports_action_and_probe(framework):
-    """The live promoted Action needs its names imported in every template."""
+def test_template_imports_action(framework):
+    """The live promoted Action needs its name imported in every template."""
     template, _, _ = ADAPTER_TEMPLATES[framework]
-    assert "from gjallar import Action, Probe, define_agent" in template, (
-        f"Template for {framework} does not import Action/Probe for the "
+    assert "from gjallar import Action, define_agent" in template, (
+        f"Template for {framework} does not import Action for the "
         f"promoted first capability."
     )
+
+
+@pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
+def test_template_does_not_import_probe(framework):
+    """No template may import a name the package no longer exports — that is
+    an ImportError in the operator's generated file, on their first run."""
+    template, _, _ = ADAPTER_TEMPLATES[framework]
+    assert "Probe" not in template, f"Template for {framework} still mentions Probe"

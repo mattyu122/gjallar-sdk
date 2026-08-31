@@ -471,8 +471,21 @@ def test_build_agent_rejects_removed_on_evaluate_kwarg():
 def test_public_exports_present():
     import gjallar
 
-    for name in ("Capability", "CapabilitySpec", "Probe", "Assertion", "HarnessConfig"):
+    for name in ("Capability", "CapabilitySpec", "Action", "HarnessConfig"):
         assert hasattr(gjallar, name), name
+
+
+def test_probe_surface_is_gone():
+    """0.20.0 removed the probe apparatus from the public API.
+
+    Asserted explicitly so a re-export cannot quietly reintroduce a name whose
+    whole premise — the operator grades their own exam — we rejected.
+    """
+    import gjallar
+
+    for name in ("Probe", "Assertion", "CapabilityState"):
+        assert not hasattr(gjallar, name), f"{name} must not be re-exported"
+        assert name not in gjallar.__all__, f"{name} must not be in __all__"
 
 
 def test_build_agent_accepts_security_kwargs():
@@ -495,17 +508,18 @@ def test_rate_limit_none_disables_via_kwarg():
 
 
 def test_define_agent_wires_actions_public_url_and_brain():
-    from gjallar import Action, Probe, define_agent
+    from gjallar import Action, define_agent
 
     agent = define_agent(
         name="Bella",
         public_url="https://bella.example.com",
-        actions=[Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok")))],
+        actions=[Action(id="menu", description="Show the menu")],
         brain=lambda m: "ok",
     )
     assert agent._harness_config.public_url == "https://bella.example.com"
-    assert "menu" in agent._capability_specs
-    assert agent.get_card("https://bella.example.com")["capabilities"][0]["id"] == "menu"
+    cap = agent.get_card("https://bella.example.com")["capabilities"][0]
+    assert cap["id"] == "menu"
+    assert cap["description"] == "Show the menu"
 
 
 def test_build_agent_public_url_flows_into_harness_config():

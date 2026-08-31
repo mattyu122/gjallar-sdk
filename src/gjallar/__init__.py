@@ -27,7 +27,7 @@ __version__ = "0.20.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
-from gjallar.capabilities import Action, Assertion, CapabilitySpec, Probe
+from gjallar.capabilities import Action, CapabilitySpec
 from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
@@ -52,15 +52,14 @@ __all__ = [
     # Power-user API
     "GjallarAgent",
     # Verifiable capabilities (iteration 1)
-    # Capability = wire model (id/name/description/tags); CapabilitySpec = the
-    # rich primitive that carries the probe (never on the card).
+    # Capability = wire model (id/name/description/tags); CapabilitySpec is the
+    # same declaration as a plain dataclass, and Action adds `scopes`.
+    # `Probe`/`Assertion` were removed in 0.20.0 — see capabilities.py.
     "Capability",
     "CapabilitySpec",
     "Action",
     "Model",
     "model",
-    "Probe",
-    "Assertion",
     # Security/reliability harness (iteration 1) — secure defaults + escape hatches
     "HarnessConfig",
     # Protocol models (used by class-based GjallarAgent agents)

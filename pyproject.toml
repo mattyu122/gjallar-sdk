@@ -55,7 +55,9 @@ gjallar = "gjallar.cli:main"
 [project.urls]
 Homepage = "https://gjallarai.com"
 Documentation = "https://gjallarai.com/docs"
-Repository = "https://github.com/mattyu122/agentstore"
+# No Repository link: the source repos are private, so the old
+# github.com/mattyu122/agentstore entry rendered a dead link on the PyPI
+# page. Add one back the day a public mirror exists.
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/gjallar"]

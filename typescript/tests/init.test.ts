@@ -87,14 +87,17 @@ describe("cmdInit scaffold shape", () => {
     expect(code).toBe(0);
 
     const main = read("bella-italia", "main.js");
-    expect(main).toContain('import { serve, Action, Probe } from "gjallar-sdk";');
+    expect(main).toContain('import { serve } from "gjallar-sdk";');
     expect(main).toContain('name: "Bella Italia"');
     expect(main).toContain('capabilities: ["reservations", "menu"]');
     expect(main).toContain("ANTHROPIC_API_KEY");
     expect(main).toContain("https://api.anthropic.com/v1/messages");
-    // The Action + Probe upgrade path ships commented out, not as dead code.
-    expect(main).toContain("//     new Action({");
-    expect(main).toContain("//       probe: new Probe({");
+    // `Probe` was removed from the package in 0.20.0. The scaffold must not
+    // name it in an import: ESM resolves named imports at link time, so a
+    // stale `Probe` here crashes `node main.js` before the handler ever runs.
+    expect(main).not.toContain("Probe");
+    expect(main).not.toContain("new Action({");
+    expect(main).not.toContain("--probes");
 
     for (const f of ["package.json", ".gitignore", "Dockerfile", ".env.example", "README.md"]) {
       expect(existsSync(join(tmp, "bella-italia", f)), `missing ${f}`).toBe(true);
@@ -127,6 +130,22 @@ describe("cmdInit scaffold shape", () => {
     expect(main).toContain("/chat/completions");
     expect(stdout()).toContain("export OPENAI_API_KEY=...");
   });
+
+  // Parity with Python's test_cmd_init_marks_the_system_prompt_as_a_todo.
+  // The scaffold promises that any value starting with "TODO:" still needs
+  // the operator's attention. The system prompt shapes every single response,
+  // so shipping it as a finished-looking "You are X." made it the one field
+  // that promise did not cover.
+  it.each(["claude", "openai"])(
+    "marks the %s scaffold's system prompt as a TODO",
+    async (provider) => {
+      expect(await cmdInit(args({ name: "Bella", provider, dir: "x" }))).toBe(0);
+      const main = read("x", "main.js");
+      expect(main).toContain(
+        'const SYSTEM = "TODO: You are Bella. Add 2-3 sentences',
+      );
+    },
+  );
 
   it("ships an echo handler stub for the custom provider", async () => {
     expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);

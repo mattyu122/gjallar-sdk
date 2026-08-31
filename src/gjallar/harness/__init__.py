@@ -51,9 +51,14 @@ def _parse_rate(spec: str) -> tuple[int, float]:
 class HarnessConfig:
     """Tunable, secure-by-default policy for the harness pipeline.
 
-    ``signature_mode`` ``"auto"`` resolves to ``strict`` for remote callers and
-    ``warn`` on localhost, so ``gjallar dev`` stays frictionless while real
-    deployments are protected. Pass ``"open"`` to disable verification entirely.
+    ``signature_mode`` ``"auto"`` resolves from THIS AGENT'S OWN CONFIG, not
+    from the caller's address: ``public_url`` set → ``strict`` (a declared
+    deployment, fail-closed); ``public_url`` unset → ``warn`` (local dev, with
+    a one-time "signatures NOT enforced" log). An IP-based localhost rule was
+    rejected because behind a same-host reverse proxy every peer address is
+    127.0.0.1, so it would fail open in exactly the production topology it was
+    meant to protect. See ``harness/signature.py``. Pass ``"open"`` to disable
+    verification entirely.
     """
 
     max_body_bytes: int | None = 1_048_576  # 1 MB hard cap on the raw HTTP body

@@ -1,14 +1,19 @@
 """URL resolution for every command that talks to the Gjallar API.
 
-These six tests moved here verbatim from ``test_analyzer.py`` when the
-hosted wrap analyzer was removed. They were never really analyzer tests:
-``auth.py`` resolves the device-login endpoints through this helper, so
-the anti-regressions below (localhost-first until production deploys, a
-typo in ``GJALLAR_ENV`` never routing to production) protect login, not
-analysis.
+These tests moved here verbatim from ``test_analyzer.py`` when the hosted
+wrap analyzer was removed. They were never really analyzer tests: ``auth.py``
+resolves the device-login endpoints through this helper and ``_publish_cmd.py``
+resolves ``/registry/apply`` through it, so the anti-regressions below protect
+login and publish, not analysis.
+
+Flipped in 0.20.0 from localhost-first to production-first. The old default
+made the *published* CLI unusable: someone who `pip install gjallar`s has no
+backend on their own machine, so `gjallar login` dialled localhost:8000 and
+handed them a connection-refused. Localhost is now opted INTO.
 """
 from gjallar._api_base import (
     DEFAULT_API_BASE,
+    DEVELOPMENT_API_BASE,
     PRODUCTION_API_BASE,
     _api_base,
 )
@@ -18,21 +23,19 @@ from gjallar._api_base import (
 # ─────────────────────────────────────────────────────────────────
 
 
-def test_api_base_defaults_to_localhost_pre_pmf(monkeypatch):
-    """0.9.1+: ``DEFAULT_API_BASE`` is ``http://localhost:8000`` while
-    Gjallar is pre-PMF, even though production now exists at
-    ``api.gjallarai.com``.
+def test_api_base_defaults_to_production(monkeypatch):
+    """A fresh install with no env vars set reaches production.
 
-    Anti-regression: do NOT make production the default. Reaching it stays
-    opt-in via ``GJALLAR_ENV=production`` or an explicit
-    ``GJALLAR_API_BASE``, so a fresh install keeps working offline against
-    a local backend instead of failing against a remote one.
+    Anti-regression: do NOT make localhost the default again. Everyone who
+    installs this package from PyPI hits this path, and almost none of them
+    are running a Gjallar backend locally.
     """
     monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
-    assert _api_base() == DEFAULT_API_BASE
-    assert DEFAULT_API_BASE == "http://localhost:8000", (
-        "DEFAULT_API_BASE must stay localhost-first until production "
-        "deploys. See 0.9.1 CHANGELOG."
+    monkeypatch.delenv("GJALLAR_ENV", raising=False)
+    assert _api_base() == PRODUCTION_API_BASE
+    assert DEFAULT_API_BASE == "https://api.gjallarai.com", (
+        "DEFAULT_API_BASE names the default and must track it. See 0.20.0 "
+        "CHANGELOG."
     )
 
 
@@ -47,40 +50,46 @@ def test_api_base_strips_trailing_slash(monkeypatch):
 
 
 # ─────────────────────────────────────────────────────────────────
-# GJALLAR_ENV — production shortcut (0.9.2+)
+# GJALLAR_ENV — localhost opt-in (0.20.0+)
 # ─────────────────────────────────────────────────────────────────
 
 
-def test_gjallar_env_production_picks_production_url(monkeypatch):
-    """``GJALLAR_ENV=production`` is a well-known shortcut to the
-    production URL. Symmetric with the backend's ``GJALLAR_ENV``
-    env-file selection — operators flip ONE env var to point both
-    SDK and backend at the same environment.
-    """
-    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
-    monkeypatch.setenv("GJALLAR_ENV", "production")
-    assert _api_base() == PRODUCTION_API_BASE.rstrip("/")
-
-
 def test_gjallar_env_development_picks_localhost(monkeypatch):
-    """``GJALLAR_ENV=development`` (explicit) and unset both pick
-    localhost. Anti-regression: unknown / typo values (e.g. ``prod``,
-    ``staging``) must NOT silently route to production — they fall
-    back to development for safety.
+    """``GJALLAR_ENV=development`` is the well-known shortcut to a local
+    backend. Symmetric with the backend's own ``GJALLAR_ENV`` env-file
+    selection — a Gjallar developer flips ONE env var to point both SDK
+    and backend at the same environment.
     """
     monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
-    for env_value in ("development", "staging", "prod", "PROD", ""):
+    for env_value in ("development", "DEVELOPMENT", "Development"):
         monkeypatch.setenv("GJALLAR_ENV", env_value)
-        assert _api_base() == "http://localhost:8000", (
-            f"GJALLAR_ENV={env_value!r} must NOT pick production URL"
+        assert _api_base() == DEVELOPMENT_API_BASE, (
+            f"GJALLAR_ENV={env_value!r} is the opt-in and is matched "
+            "case-insensitively"
+        )
+    assert DEVELOPMENT_API_BASE == "http://localhost:8000"
+
+
+def test_gjallar_env_production_and_typos_pick_production(monkeypatch):
+    """``production``, unknown values, and typos all resolve to production.
+
+    Anti-regression: only the word ``development`` may select localhost. A
+    typo landing on production fails visibly (a real server answers) instead
+    of invisibly (connection refused to a port nobody is listening on).
+    """
+    monkeypatch.delenv("GJALLAR_API_BASE", raising=False)
+    for env_value in ("production", "dev", "develop", "local", "staging", ""):
+        monkeypatch.setenv("GJALLAR_ENV", env_value)
+        assert _api_base() == PRODUCTION_API_BASE, (
+            f"GJALLAR_ENV={env_value!r} must NOT pick the localhost URL"
         )
 
 
 def test_gjallar_api_base_wins_over_env_mode(monkeypatch):
     """Explicit ``GJALLAR_API_BASE`` always wins, even when
-    ``GJALLAR_ENV=production`` is also set. Operator's explicit URL
+    ``GJALLAR_ENV=development`` is also set. Operator's explicit URL
     is the highest-priority signal.
     """
     monkeypatch.setenv("GJALLAR_API_BASE", "https://my-staging.example")
-    monkeypatch.setenv("GJALLAR_ENV", "production")
+    monkeypatch.setenv("GJALLAR_ENV", "development")
     assert _api_base() == "https://my-staging.example"

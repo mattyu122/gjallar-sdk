@@ -1,51 +1,47 @@
 """Action + scopes packaging primitive (agent-as-app increment 1).
 
-Pricing was intentionally removed: agents prove usage first; a settlement layer
-is a separate, later increment. These tests also guard that no ``price`` key
-leaks back onto the card.
+Pricing was intentionally removed: a settlement layer is a separate, later
+increment. These tests guard that no ``price`` key leaks back onto the card.
+
+``probe`` was removed in 0.20.0 for a different reason — it was verification
+theatre, an exam the operator wrote and marked themselves — so these tests also
+guard that no ``probe`` key comes back onto the card either.
 """
 
 from __future__ import annotations
 
-from gjallar.capabilities import (
-    Action,
-    CapabilityState,
-    Probe,
-    normalize_capabilities,
-)
+from gjallar.capabilities import Action, normalize_capabilities
 
 # --- Task 1: Action ----------------------------------------------------------
 
 
-def test_action_is_capabilityspec_compatible():
+def test_action_carries_card_copy_and_scopes():
     a = Action(
         id="book",
-        probe=Probe(example_input="book for 2", expect=Probe.contains("confirm")),
+        description="Book a table and confirm it back.",
+        tags=("booking", "table"),
         scopes=("calendar:write",),
     )
-    assert a.probe.expect.check("confirmed")[0] is True
-    assert a.state == CapabilityState.NOT_STARTED
+    assert a.id == "book"
+    assert a.description == "Book a table and confirm it back."
+    assert a.tags == ("booking", "table")
     assert a.scopes == ("calendar:write",)
 
 
-def test_action_without_probe_is_unverifiable():
-    assert Action(id="x").state == CapabilityState.UNVERIFIABLE
-
-
-def test_action_has_no_price_attribute():
-    # Pricing is removed — Action must not carry a price field.
-    assert not hasattr(Action(id="x"), "price")
+def test_action_has_no_price_or_probe_attribute():
+    # Pricing is removed; probes are removed. Neither may return as a field.
+    a = Action(id="x")
+    assert not hasattr(a, "price")
+    assert not hasattr(a, "probe")
+    assert not hasattr(a, "state")
 
 
 # --- Task 2: normalize emits scopes onto the card ----------------------------
 
 
-def test_action_emits_scopes_into_card_and_registry():
-    card, registry = normalize_capabilities([
-        Action(
-            id="book", probe=Probe(example_input="book", expect=Probe.contains("ok")),
-            scopes=("calendar:write",),
-        ),
+def test_action_emits_scopes_into_card():
+    card = normalize_capabilities([
+        Action(id="book", scopes=("calendar:write",)),
         "menu",  # plain capability: no scopes
     ])
     book = next(c for c in card if c["id"] == "book")
@@ -56,11 +52,7 @@ def test_action_emits_scopes_into_card_and_registry():
     menu = next(c for c in card if c["id"] == "menu")
     assert "scopes" not in menu
 
-    assert "book" in registry and registry["book"].probe is not None
-
 
 def test_action_without_scopes_emits_clean_card_entry():
-    card, _ = normalize_capabilities([
-        Action(id="menu", probe=Probe(example_input="x", expect=Probe.contains("ok"))),
-    ])
+    card = normalize_capabilities([Action(id="menu")])
     assert card == [{"id": "menu", "name": "Menu"}]  # no empty scopes/price keys
