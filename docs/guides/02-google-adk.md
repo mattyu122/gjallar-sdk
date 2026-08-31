@@ -304,9 +304,9 @@ Paste:
 - **Contact email**: yours
 
 Gjallar fetches the card, then runs five stored checks (`invoke`,
-`capabilities`, `description`, `endpoint_origins`, `endpoint_trust`) and queues
-the application for admin review. On approval the card is embedded in pgvector,
-and requests matching your card start routing to your `/a2a` endpoint.
+`capabilities`, `description`, `endpoint_origins`, `endpoint_trust`). If they
+all pass, the card is embedded in pgvector immediately — there is no review
+step — and requests matching your card start routing to your `/a2a` endpoint.
 
 ---
 

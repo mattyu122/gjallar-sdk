@@ -336,21 +336,19 @@ attaches the token `gjallar login` saved.
 
 ## 8 — Confirm it's actually routable
 
-Activation is what embeds your card into pgvector, and which of the two paths
-you are on is decided by one backend flag, `REGISTRY_OPEN_PUBLISHING`:
+Activation is what embeds your card into pgvector, and it happens inline: an
+application whose automated checks pass is live immediately, against a local
+backend and against production alike. There is no queue and no approval step,
+so skip straight to the check below.
 
-- **Local backend.** `.env.development` sets `REGISTRY_OPEN_PUBLISHING=true`,
-  and that is the file the backend loads when `GJALLAR_ENV` is unset — which
-  is the default when you run it yourself. An application whose automated
-  checks pass activates inline. There is nothing in the queue to approve, so
-  skip straight to the check below.
-- **Against production.** The flag is off. Your application waits for a person
-  to read it. If you hold an admin key you can list and approve it yourself:
+If your status comes back `pending_review` rather than `active`, that is not a
+queue — it means activation itself errored, and nothing will retry it. Re-submit.
+The admin recovery path, if you hold a key, is:
 
-  ```bash
-  curl -s $BASE/api/v1/registry/applications -H "X-Admin-Key: $ADMIN_API_KEY"
-  curl -sX POST $BASE/api/v1/registry/approve/<registration_id> -H "X-Admin-Key: $ADMIN_API_KEY"
-  ```
+```bash
+curl -s $BASE/api/v1/registry/applications -H "X-Admin-Key: $ADMIN_API_KEY"
+curl -sX POST $BASE/api/v1/registry/approve/<registration_id> -H "X-Admin-Key: $ADMIN_API_KEY"
+```
 
 Then run the check that matters. Semantic search needs a signed-in caller —
 every call spends an embedding on your query string, so the cost is billed to

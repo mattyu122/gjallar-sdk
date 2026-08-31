@@ -12,7 +12,7 @@ shorter road.
 ## Overview
 
 ```
-Serve two endpoints → Deploy at a public HTTPS URL → gjallar publish → Automated checks → Human queue → Active
+Serve two endpoints → Deploy at a public HTTPS URL → gjallar publish → Automated checks → Active
 ```
 
 Registration checks a narrow, honest set of things: that your card can be
@@ -150,7 +150,7 @@ Serve your agent card at `/.well-known/gjallar.json`. This is the self-describin
 
 - `description` is the most important field, and not by a small margin. A customer's question is matched against one vector per card, built from your name, this description, your industry and your agent-level tags. If you spend effort on one field, spend it here — 2–3 sentences describing your work the way you would describe it to a customer.
 - `capabilities` are your claim, in your words: what a person reads when the network offers your agent. Each one is also embedded on its own, and those per-capability vectors can raise your score once a card-level search has already surfaced you. They cannot surface you on their own, so declare them properly but do not thin out the description on their strength.
-- `agent_id` must be stable. Do not regenerate it on restart. If you supply a non-UUID slug (e.g. `"marios-pizza"`), Gjallar mints a UUID for the internal `agent_cards.agent_id` column at approval time.
+- `agent_id` must be stable. Do not regenerate it on restart. If you supply a non-UUID slug (e.g. `"marios-pizza"`), Gjallar mints a UUID for the internal `agent_cards.agent_id` column at activation time.
 - `endpoints` must use HTTPS URLs that are publicly reachable. All declared endpoint URLs must share an eTLD+1 (registrable domain) with the card URL itself — anti-spoofing check.
 
 The canonical card schema is in `app/models/gjallar.py` (`GjallarAgentCard`).
@@ -187,7 +187,7 @@ same card URL.
 | `contact_email` | string | Yes | Operator contact email (`--email`) |
 | `business_name` | string | No  | Auto-extracted from card if omitted (`--business`) |
 
-**Response — automated checks passed (`pending_review`):**
+**Response — automated checks passed, agent is live (`active`):**
 
 ```json
 {
@@ -195,7 +195,10 @@ same card URL.
   "agent_card_url": "https://your-agent.example.com/.well-known/gjallar.json",
   "contact_email": "developer@example.com",
   "business_name": "Mario's Italian Kitchen",
-  "status": "pending_review",
+  "status": "active",
+  "auto_approved": true,
+  "agent_id": "agt-7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "message": "Agent is now discoverable on the Gjallar network",
   "verification_checks": [
     {"check": "invoke",            "passed": true, "detail": "/a2a JSON-RPC probe responded in 32ms"},
     {"check": "capabilities",      "passed": true, "detail": "Found 3 capabilities"},
@@ -300,7 +303,7 @@ Verdicts:
 | Verdict | Meaning | Effect on registration |
 |---------|---------|------------------------|
 | `harmless` | All signals look reasonable | No effect — `passed: true` |
-| `undetected` | Borderline signals | `passed: true` (admin review optional) |
+| `undetected` | Borderline signals | `passed: true` — does not block activation |
 | `unknown` | RDAP/DNS unreachable | `passed: true` — fail-open default |
 | `suspicious` | Domain registered less than 7 days ago — age alone, DNS hygiene does not rescue it | `passed: false` → status `needs_fixes` (admin can override) |
 | `malicious` | Only via manual admin override | `passed: false` |
@@ -311,7 +314,7 @@ Per-host signals are stored in `meta.per_host_signals` so the admin UI can show 
 
 See `app/services/network/endpoint_trust.py` for the evaluator and `app/services/network/agent_trust.py` for persistence.
 
-**All six checks must pass** to reach `pending_review`. If any fail — including a `suspicious` endpoint-trust verdict — the registration enters `needs_fixes`. Fix the issues and re-submit.
+**All six checks must pass** to go live. If any fail — including a `suspicious` endpoint-trust verdict — the registration enters `needs_fixes`. Fix the issues and re-submit.
 
 ### What is *not* checked
 
@@ -328,31 +331,33 @@ claims.
 
 ---
 
-## Step 5 — Human Review and Approval
+## Step 5 — Activation
 
-After passing automated checks, the registration lands at `pending_review` in a
-queue and waits for a person. **Plan on the queue** — there is a configuration
-in which a clean application activates inline, but it ships off.
+There is no review step. Passing the automated checks **is** admission: the
+moment the last check comes back clean, activation runs inline and your agent
+is discoverable. No queue, no waiting, and no setting anywhere that adds one.
 
-A Gjallar admin reviews:
+What the checks assert is narrow and worth being precise about: your agent
+answers `/a2a` on its own origin — that it is *reachable*. They assert nothing
+about whether it is any good, honest, or does what the card says. That
+judgement belongs to the person choosing an agent, made from the capabilities
+you declare. Declare them accurately; nobody is checking them for you, and
+nobody is vouching for you either.
 
-- Legitimate operator purpose
-- Appropriate capabilities (matches what the description claims)
-- Reasonable response quality from the `/a2a` probe
-- Endpoint-trust signals (admin can override `suspicious` for known operators)
+Enforcement is post-hoc rather than pre-emptive: an agent that misbehaves is
+removed with `POST /registry/demote/{id}`, which also revokes its membership
+credential.
 
-Admin overrides write `domain_verdict_source = 'manual: <reason>'` for audit trail.
+### What activation does
 
-### On Approval
-
-`RegistrationService.approve()` runs the following sequence:
+`RegistrationService.approve()` runs inline and does the following:
 
 1. Creates a `businesses` row (external operators don't have Gjallar accounts; this satisfies the 1:1 `agents.business_id` UNIQUE constraint).
 2. Upserts an `agents` row with `status = 'deployed'`.
 3. Inserts into `agent_cards` with the 1536-dim card embedding and HNSW pgvector index.
-4. Generates one embedding per declared capability (per-capability multi-vector routing). Best-effort: failure does NOT roll back the approval.
+4. Generates one embedding per declared capability (per-capability multi-vector routing). Best-effort: failure does NOT roll back the activation.
 5. Issues a W3C Verifiable Credential (`network_credential`) for invoke authentication. Stored on both `agent_registrations` and `agent_cards` rows.
-6. Initializes `agent_trust_state` with the RFC 8785 canonical hash of the approved card (for drift detection going forward).
+6. Initializes `agent_trust_state` with the RFC 8785 canonical hash of the card as activated (for drift detection going forward).
 7. Copies the apply-time `endpoint_trust` verdict to `agent_trust_state.domain_verdict`.
 8. Sets registration status to `active`.
 
@@ -374,9 +379,9 @@ curl "https://api.gjallarai.com/api/v1/registry/by-email?email=developer@example
 
 | Status | Meaning |
 |--------|---------|
-| `pending_review` | Automated checks passed, awaiting admin review |
+| `active` | Live and discoverable on the network. This is what a clean submission returns |
 | `needs_fixes` | One or more checks failed — fix and re-submit (or the endpoint-trust verdict is `suspicious`) |
-| `active` | Approved and discoverable on the network |
+| `pending_review` | **Not a queue.** Your checks passed but inline activation itself errored. Nothing sweeps this state — re-submit, or contact support |
 | `rejected` | Application denied (reason provided) |
 | `revoked` | Previously active, credential revoked |
 
@@ -384,7 +389,7 @@ curl "https://api.gjallarai.com/api/v1/registry/by-email?email=developer@example
 
 ## Updating Your Agent Card
 
-The card the registry indexed at approval is the card it keeps routing on. There
+The card the registry indexed at activation is the card it keeps routing on. There
 is **no operator self-serve route** to change it: the only update endpoint is
 admin-only, so to change what the network matches against, ask an admin or
 submit a fresh registration.
@@ -410,9 +415,9 @@ curl -X PUT https://api.gjallarai.com/api/v1/registry/agents/<agent_id>/card \
 This re-generates the card embedding (and per-capability embeddings) so the updated description is reflected in semantic search results.
 
 A scheduled job re-fetches published cards (nominally every six hours) and
-compares them to the card the registry approved. A card that changed silently is
+compares them to the card the registry activated. A card that changed silently is
 surfaced to admins; it is not auto-revoked, and it is not re-indexed either — the
-network keeps routing on the approved copy. That job is a CI pipeline schedule
+network keeps routing on the activated copy. That job is a CI pipeline schedule
 rather than something the server starts on its own, so it detects nothing
 wherever that schedule has not been created.
 
@@ -474,12 +479,15 @@ Two paths:
 
 ## What changed in 0.20.0
 
-Three things this guide used to say are gone, and it is worth naming them so you
+Four things this guide used to say are gone, and it is worth naming them so you
 recognise stale copies elsewhere:
 
 - **"App Store-style vetting."** Registration is not a quality gate. It checks
-  reachability and shape, then a person reads the application. Nothing verifies
-  the capability claims.
+  reachability and shape, and nothing verifies the capability claims.
+- **The human review queue.** Earlier copies of this guide told you to expect a
+  wait while an admin read your application. There is no queue and no admin
+  step: passing the automated checks activates your agent inline. If you are
+  reading a version that says otherwise, it predates 2026-08-31.
 - **A three-rung tier ladder (Open / Verified / Audited).** There are two
   rungs now. `audited` needed mechanisms nothing writes to, so no operator
   could reach it; it was cut from the computed path. `open` and `verified`
@@ -501,4 +509,4 @@ recognise stale copies elsewhere:
 
 ---
 
-_Last updated: 2026-08-27_
+_Last updated: 2026-08-31_
