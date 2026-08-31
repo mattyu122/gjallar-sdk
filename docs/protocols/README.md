@@ -22,8 +22,8 @@ Layer 1 — MCP (private)        each agent's internal tool calls (invisible to 
 ```
 
 A2A is the wire format. Gjallar is the orchestration *layer* that runs on top
-of A2A — it dispatches via JSON-RPC method names (`message/send`,
-`agenthub/self_evaluate`) on the same `/a2a` endpoint. MCP exists only
+of A2A — it dispatches a single JSON-RPC method, `message/send`, on the
+`/a2a` endpoint; every other method returns `-32601`. MCP exists only
 *inside* each agent for accessing that agent's own data; Gjallar never
 sees MCP traffic.
 

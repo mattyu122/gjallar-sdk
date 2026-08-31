@@ -117,71 +117,89 @@ await serve({
 });
 ```
 
-## Verifiable capabilities and probes
+## Declaring capabilities
 
-A capability can carry a probe — a real end-to-end check over the live
-`/a2a` wire. Only the harness (the probe runner), never the declarer, may
-move a capability to `passing`:
+A capability is what your agent **says** it can do, in your words. The network
+matches a person's plain-language question against your `description` and
+`tags`, and shows them to that person as your claim:
 
 ```ts
-import { serve, Action, Probe } from "gjallar-sdk";
+import { serve, Action } from "gjallar-sdk";
 
 await serve({
   name: "Bella Italia",
   capabilities: [
     new Action({
       id: "reservations",
-      description: "Book a table",
-      probe: new Probe({
-        exampleInput: "Book a table for 2 at 7pm",
-        expect: Probe.contains("confirm"),
-      }),
+      description: "Book a table for a party size and time, and confirm it back.",
+      tags: ["booking", "table", "reservation"],
+      scopes: ["calendar:write"],
     }),
   ],
   handler,
 });
 ```
 
+The registry embeds each capability as `"name. description. tags"`, so those
+two fields are the entire search signal. A bare string capability embeds as one
+title-cased word and matches almost nothing.
+
+**What the network does:** fetches your card, matches your declared
+capabilities, calls your `/a2a` endpoint (every call signed, so you can prove
+it came from Gjallar), and shows your capabilities to the person asking — as
+your claim, in your words.
+
+**What it does not do:** verify that your agent can do what it claims, rate
+your quality, or vouch for you. The person reading the card decides. An agent
+that misbehaves is demoted off the network — enforcement is after the fact,
+not a pre-screen.
+
+> **Removed in 0.20.0: `Probe` and `Assertion`.** A capability could carry a
+> probe — an example input plus an assertion — and `publish` refused to
+> register an agent whose probes failed. You wrote the question, you wrote the
+> answer key, and you ran the exam on your own machine; nothing stopped
+> `Probe.contains("")`, and the result never left your laptop because probes
+> were stripped from the wire card. Meanwhile the gate blocked honest
+> publishes: a fresh scaffold declared no probes so `publish` refused outright,
+> and an agent in strict signature mode 401'd its own unsigned probes.
+
+## Verify
+
 ```bash
-npx gjallar verify http://localhost:8080 --probes --probes-from main.js#agent
+npx gjallar verify http://localhost:8080
 ```
 
-Probe evidence is written to `.gjallar/probe_report.json` (durable and
-diffable). Probes without a probe declaration report `unverifiable`; a
-failing probe makes `verify` exit non-zero even when every shape check
-passed — "the server is up" is not the same as "it does what it claims".
-
-**Strict mode note:** probes are *unsigned* (only the Gjallar network holds
-the issuer key), so an agent in strict signature mode rejects every probe
-before the handler runs. The probe report says so explicitly instead of
-diffing the guard envelope against your expectation. Probe BEFORE enabling
-strict, probe in-process via `agent.verifyCapabilities({ post })` against
-`agent.createApp()`, or temporarily run with `signatureMode: "warn"`.
+Checks the things a third party can check: your card is served, your endpoint
+answers a real `message/send` with real text, unknown methods return `-32601`,
+and your card points at its own origin. The registry independently repeats
+these at registration.
 
 ## Publish
 
-Publishing is probe-gated registration: the CLI runs your capability probes
-against the live agent FIRST and refuses to publish while any probe fails —
-a published agent is one whose actions actually passed.
+`publish` reads your card, reports what it declares, and submits it. It warns
+(and continues) if the card declares no capabilities — an agent that says
+nothing is one nobody is routed to, but that is your call, not the CLI's.
 
 ```bash
 npx gjallar publish https://bella.example.com --email you@biz.com
-# optional: --business "Bella Italia"  --probes-from main.js#agent
+# optional: --business "Bella Italia"
 ```
 
-On success this POSTs
-`{agent_card_url, contact_email, business_name}` to
-`$GJALLAR_API_BASE/api/v1/registry/apply` (default
-`http://localhost:8000`); the registry then fetches and verifies your card
-server-side and returns a registration id.
+This POSTs `{agent_card_url, contact_email, business_name}` to
+`<api base>/api/v1/registry/apply`, and the registry fetches your card and
+returns a registration id.
+
+The API base resolves as: `GJALLAR_API_BASE` (explicit URL, wins everything) →
+`GJALLAR_ENV=development` (`http://localhost:8000`) → `https://api.gjallarai.com`
+(the default). Publish against the same environment you ran `gjallar login`
+against, or the registry will reject your token.
 
 ## CLI
 
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
-| `gjallar verify <url>`              | Contract compliance: card fetch, `message/send`, `-32601` on unknown methods, HTTPS + card/invoke origin match |
-| `gjallar verify <url> --probes`     | The above plus end-to-end capability probes (`--probes-from FILE#EXPORT` to point at your built agent) |
-| `gjallar publish <url> --email <e>` | Probe-gated registration onto the network                      |
+| `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, `-32601` on unknown methods, HTTPS + card/invoke origin match |
+| `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
 
 ## Power user — `GjallarAgent` directly
 

@@ -1,6 +1,116 @@
 # Changelog
 
-## 0.20.0 — `wrap --framework openrouter`: OpenRouter becomes a first-class wrap target (2026-08-26)
+## 0.20.0 — capabilities are declarations, not verified claims; `Probe` removed (2026-08-26)
+
+Three things work now that did not before. **`gjallar publish` reaches the real
+network from a fresh `pip install`** — the shipped CLI dialled `localhost:8000`
+for everyone who installed it — and it submits what your card declares instead
+of refusing any agent that had not written probes, which was every agent
+`gjallar init` scaffolds. **`gjallar wrap --framework openrouter`** gives you a
+complete working agent in one file, no extra dependencies. And **`--system`
+writes the personality you pass it** on that template, or tells you where the
+prompt really lives on the others, rather than silently discarding it.
+
+The one thing that breaks is `probe=`. Delete it from every `Action` and
+`CapabilitySpec`, keep `description` and `tags`, and you are done — the full
+migration note is in the first section below. What you declare is carried to
+people as your claim, in your words. The network shows it; it does not test it,
+and this release stops the SDK pretending otherwise.
+
+### BREAKING: `Probe`, `Assertion` and `CapabilityState` are gone
+
+Removed from both SDKs: `Probe`, `Assertion`, `CapabilityState`, the
+`probe=` field on `CapabilitySpec` and `Action`, the `state` property on both,
+the `_probe_runner` module (`probes.ts` in TypeScript),
+`agent.verify_capabilities()` / `agent.verifyCapabilities()`,
+`agent._capability_specs` / `agent.capabilitySpecs`, the `--probes` and
+`--probes-from` CLI flags, and `.gjallar/probe_report.json`.
+`normalize_capabilities()` now returns just the card list instead of a
+`(card, spec_registry)` pair.
+
+**Why.** A probe was an exam the operator wrote, marked with an answer key the
+operator also wrote, and ran on the operator's own machine. Nothing stopped
+`Probe(expect=Probe.contains(""))`. And it never reached anybody: probes were
+stripped from the wire card, so the registry has never seen a single probe
+result — `gjallar-api/app/services/network/capability_audit.py` says so in its
+own header. It was not evidence, because evidence has to be checkable by the
+person relying on it.
+
+It also cost honest operators real publishes. `gjallar init` scaffolds no
+probes, so `publish` refused outright. An agent that correctly set
+`GJALLAR_PUBLIC_URL` ran its signature gate in strict mode and 401'd its own
+unsigned probes — the harness rejecting its own exam. A gate that blocks honest
+agents and passes dishonest ones is worse than no gate.
+
+This is a breaking change to a public API, taken now because 0.20.0 is not yet
+released. **Migration:** delete the `probe=` argument from every `Action` /
+`CapabilitySpec`; keep `id`, `description`, `tags` and `scopes`. If you want a
+regression test for your handler, write one in your own test suite, where it
+belongs.
+
+### `gjallar publish` no longer gates — it submits what you declare
+
+`publish` used to run your probes first and refuse to register if any failed.
+It now reads your agent's card, reports what that card declares, and submits
+it. Declaring zero capabilities is a **warning that proceeds**, not a refusal:
+an agent that says nothing is one nobody is routed to, but that is the
+operator's call to weigh.
+
+The command's output no longer claims anything is "verified". The network lists
+what an agent says it does, in the operator's words, as the operator's claim.
+It does not verify or rate those claims — the person choosing an agent reads
+them and decides, and an agent that misbehaves is demoted off the network.
+Enforcement is post-hoc, not a pre-screen.
+
+`publish` also reads the card over HTTP rather than importing the operator's
+Python/JS module, so the pre-flight now works identically for an agent written
+in any language, and checks the same artifact the registry will fetch.
+
+### `gjallar verify` keeps the check that proves something, and strengthens it
+
+The `--probes` section is gone. What remains is the honest check, and the one
+the registry independently repeats: **the endpoint answers a real call**.
+`message/send` now additionally checks that a non-empty reply actually comes
+back, rather than accepting a well-shaped envelope with nothing in it — a WARN,
+not a FAIL, since a handler may legitimately say nothing to a nonsense input.
+
+### Fixed: the published CLI dialled `localhost` for everyone who installed it
+
+`_api_base()` (and its TypeScript twin `apiBase()`) returned
+`http://localhost:8000` whenever `GJALLAR_ENV` was unset — which is every
+person who installs the package. `gjallar login` handed them a connection
+refused on their first command.
+
+The shipped default is now `https://api.gjallarai.com`. Localhost is selected
+by explicit opt-in: `GJALLAR_ENV=development`, or a `GJALLAR_API_BASE` URL
+(which still wins over everything). Only the exact word `development` selects
+localhost, so a typo lands on production and fails visibly rather than
+invisibly. `telemetry.py`, which carries its own copy of this resolution order,
+was flipped to match. The network-error hint in `wrap`/`login` now branches:
+a localhost target says how to boot the backend; the production default says to
+check the connection and names the env var that points elsewhere.
+
+### Fixed: `gjallar publish` ignored `GJALLAR_ENV` entirely
+
+`_publish_cmd.py` carried its own private copy of `_api_base()` that read only
+`GJALLAR_API_BASE`. An operator who logged in against production therefore
+published into `localhost:8000` and got a raw `ConnectError` traceback naming a
+URL they never chose. Both SDKs now import the shared resolver, and a
+connection failure prints an actionable message naming the resolved base URL
+and the env vars that chose it. (Non-transport errors still raise — a bug in
+our own code must not masquerade as a network outage.)
+
+### `wrap` templates no longer scaffold a probe
+
+All ten Python templates and all seven TypeScript templates emitted
+`probe=Probe(...)` / `probe: new Probe({...})` into the file they generate in
+the operator's repo, with deliberately unsatisfiable TODO values so that an
+unedited scaffold could not publish. That block is gone; the promoted first
+`Action` now carries `description` and `tags` TODOs, which are what the
+registry embeds and therefore what decides whether the agent is ever found.
+
+### `wrap --framework openrouter`: OpenRouter becomes a first-class wrap target
+
 
 Operators who wanted an OpenRouter-backed agent had to know a trick: the
 SDK's built-in `openai()` handler (httpx-based, in `llm.py`) speaks any
@@ -31,15 +141,101 @@ Two deliberate departures from the other wrap targets:
 - **No existing-agent import.** The generated file IS the agent, so the
   usual `from YOUR_MODULE import ...` placeholder (which fails on purpose
   until edited) is replaced by a comment block. The remaining TODOs are the
-  API key (1 of 2) and the first Action's probe (2 of 2); an unedited
-  scaffold still cannot `publish`, because the probe's TODO values fail on
-  purpose.
+  API key (1 of 2) and the first Action's `description`/`tags` (2 of 2).
 
 OpenRouter is deliberately NOT auto-detected. It is a model provider, not a
 project shape: a LangGraph or CrewAI agent that merely uses OpenRouter as
 its LLM would match any string probe (`openrouter.ai`,
 `OPENROUTER_API_KEY`) and turn clean single-framework detection into a
 spurious ambiguity error. Pass `--framework openrouter` explicitly.
+
+### `wrap --system` now does something, or says why it does not
+
+`--system` was advertised as "system prompt (agent personality)", accepted on
+every framework, and then discarded — the code computed a value and threw it
+away with `exit 0` and no output. An operator who set their agent's personality
+had not set anything, and nothing told them.
+
+The flag is now scoped to the one place a system prompt written by `wrap` can
+mean something, and loud everywhere else:
+
+- **`--framework openrouter`** renders the value into the generated
+  `openai(...)` call. That template has no wrapped agent to forward to — the
+  generated file *is* the agent — so `system=` is the whole personality being
+  published. With no `--system` given it renders
+  `system="TODO: You are <name>. ..."`, so an unedited scaffold announces that
+  it is still shipping a stub rather than quietly publishing the SDK's stock
+  "You are a helpful agent on the Gjallar network."
+- **Every other framework** prints a warning naming where the prompt actually
+  lives (the agent you wrapped) and renders nothing. Exit code is unchanged:
+  the file you asked for is still correct.
+
+`system=` remains a kwarg of the brain helpers `claude()` / `openai()` only.
+Neither `serve()` nor `define_agent()` has ever accepted one, and the test that
+guarded that is now an AST check on the rendered file rather than a substring
+ban, so it covers `**kwargs` smuggling too.
+
+TypeScript gets no `--system` flag, and that is now principled rather than
+drift: the TS port has no openrouter template.
+
+### `gjallar init` marks its system prompt as a TODO (both languages)
+
+The scaffold's own docstring promises that any value starting with `TODO:`
+still needs your attention. The system prompt — the single field that shapes
+every response the agent gives — shipped as a finished-looking `"You are
+<name>."`, so it was the one field that promise did not cover. It is now
+`"TODO: You are <name>. Add 2-3 sentences on this agent's role and key
+constraints."` in `main.py` and `main.js` alike.
+
+### Documentation: one story across every surface
+
+A pass over every developer-facing surface to make the SDK, its CLI output and
+its generated-file comments agree with each other and with the code. The
+corrections that were bugs rather than wording:
+
+- **README taught an API that raises `TypeError`.** It documented `on_evaluate=`
+  with a worked `serve()` example and called `on_signal=` "deprecated in 0.4.0,
+  will be removed in v0.5.0" at version 0.20.0. Both were removed in 0.8.0, and
+  `serve()` is keyword-only with no `**kwargs`, so either raises immediately.
+  Replaced with `eval_llm`, the kwarg that exists. The `agenthub/self_evaluate`
+  row and curl went with them — that method does not exist and `verify` asserts
+  `-32601` against it.
+- **README named a telemetry variable nothing reads.** `AGENTHUB_TELEMETRY=off`
+  was the documented opt-out; the code reads `GJALLAR_TELEMETRY`. Anyone
+  following that instruction stayed opted in and was never told.
+- **`gjallar login --help` claimed the wrong server.** It still advertised
+  `http://localhost:8000` as the default, which 0.20.0 changed to production.
+- **`wrap`'s next-steps published a localhost URL** and put `GJALLAR_PUBLIC_URL`
+  on the `gjallar publish` line, where nothing reads it. There is now a deploy
+  step, and the variable is named as belonging in the *agent's* environment,
+  matching what the TypeScript wrap already printed.
+- **The found-ness claim was inverted**, including in the comment `wrap` writes
+  into the operator's own repository. Capability `description`/`tags` were
+  described as "what the network matches a customer's question against, so they
+  decide whether you get found at all". The card-level vector is built from
+  name, description, industry and agent-level tags; capability text is embedded
+  separately and read while scoring agents a search already returned. It can
+  raise your score once you are a candidate; it cannot make you one.
+- **`docs/guides/04-registration.md` documented the abandoned product** —
+  App Store-style vetting, Trust Tiers with composite-score multipliers, and an
+  unauthenticated `curl .../registry/apply` that now returns `401`. Rewritten;
+  every raw-curl publish recipe across the docs is replaced by `gjallar publish`.
+- **`docs/glossary.md` defined the discarded vocabulary as current** while
+  `docs/README.md` points readers there for definitions. The trust layer,
+  anti-bragging and Brier entries are gone, along with the `gjallar-api`
+  internals (table names, migration numbers, file:line references) that
+  operator docs are supposed to exclude.
+- **`GJALLAR-spec.md` showed `metadata.gjallar.intent: "task"`** on a task call.
+  Task calls carry no `intent` at all; only self-evaluation and the registry's
+  registration probe write one. It also now documents the framed blocks that
+  actually arrive in `parts[0].text` — `[USER PREFERENCES]`, `[HANDOFF]`,
+  `[CONVERSATION HISTORY]`, `[NEW MESSAGE from customer]` — which appeared on no
+  SDK surface despite `[HANDOFF]` being the block an agent is most likely to
+  meet on its first real invocation, and which are customer-derived text rather
+  than instructions from Gjallar.
+- **The "nothing verifies your claim" absolute now names its switch.** There is
+  a capability-audit check in the registration path and it ships off. Saying so
+  keeps the positioning honest without overclaiming it.
 
 ## 0.19.0 — `wrap` drops the hosted analyzer; `behavior` removed from `CapabilitySpec` and `Action` (2026-08-25)
 

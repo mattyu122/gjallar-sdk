@@ -15,7 +15,7 @@ this document has a bug (fix it).
    `../tests/vectors/invocation_proof.json`).
 2. **Zero runtime dependencies.** Node ≥18 built-ins only: `node:crypto`
    (Ed25519 verify, sha256, sha1 for uuid5), `node:http` (server), global
-   `fetch` (DID resolution, probes, publish), `node:async_hooks`
+   `fetch` (DID resolution, verify, publish), `node:async_hooks`
    (AsyncLocalStorage for the history-callback context). base58btc decode and
    UUIDv5 are hand-rolled (small, pinned below).
 3. **Secure defaults + escape hatches** — the harness philosophy. Same
@@ -29,8 +29,8 @@ this document has a bug (fix it).
 | File | Ports | Exports (public API) |
 |---|---|---|
 | `models.ts` | `models.py` | `Session {id, taskId}`, `Capability {id, name, description?, tags?}` wire type |
-| `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Probe`, `Assertion` (contains/regex/predicate/jsonSchema factories), `CapabilityState`, `Action`, `Price`, `normalizeCapabilities()` |
-| `agent.ts` | `agent.py` | `GjallarAgent` (getCard, handleInvoke, handleEvalInvoke, verifyCapabilities, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
+| `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Action` (adds `scopes`), `normalizeCapabilities()` → card array. `Probe`/`Assertion`/`CapabilityState` removed in 0.20.0; `Price` never shipped |
+| `agent.ts` | `agent.py` | `GjallarAgent` (getCard, handleInvoke, handleEvalInvoke, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
 | `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeyFromDid`, `resolveIssuerKey` (TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `verifyInvocationProof` |
 | `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate` |
 | `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
@@ -40,7 +40,6 @@ this document has a bug (fix it).
 | `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
-| `probes.ts` | `_probe_runner.py` | `runProbes(specs, {post})` incl. **guard-rejection detection** (strict-mode 401 → targeted what/why/fix, `missing_proof` special-cased), `writeReport` (`.gjallar/probe_report.json`) |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 8 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/dev.ts` | `_dev_cmd.py` | `gjallar dev [--entry FILE]` — spawns `node <entry>` (default `main.js`) |

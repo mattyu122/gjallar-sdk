@@ -63,7 +63,6 @@ Gjallar sends bodies that are strictly A2A 1.0 conformant:
     "metadata": {
       "gjallar": {
         "contextId": "conv-7af3-...",
-        "signalConfidence": 0.83,
         "category": "restaurant",
         "locale": "en-US",
         "turnIndex": 0,
@@ -80,7 +79,7 @@ Gjallar sends bodies that are strictly A2A 1.0 conformant:
 |-------|-------|------------------|
 | `params.message.*` | A2A 1.0 spec | `messageId`, `role`, `parts`, `contextId`, `taskId`, `kind` |
 | `params.configuration.*` | A2A 1.0 spec | `acceptedOutputModes`, `blocking`, `historyLength` |
-| `params.metadata.gjallar.*` | Gjallar extension | `contextId` (mirrored), `signalConfidence`, `category`, `locale`, `turnIndex`, `invocationProof` |
+| `params.metadata.gjallar.*` | Gjallar extension | `contextId` (mirrored), `category`, `locale`, `turnIndex`, `invocationProof`, plus `intent` on a self-evaluate send and `callback` when a history token is issued |
 
 The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusable on any A2A network: non-Gjallar callers simply omit the block, and our agents' A2A-standard fields still work.
 

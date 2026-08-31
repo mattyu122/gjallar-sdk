@@ -761,21 +761,22 @@ All invoke handlers check for `needs_input` and return `"input-required"` status
 when the agent needs clarification. The orchestrator relays the question to the
 requester and sends the answer back in a follow-up `message/send`.
 
-### 4. Confidence is calibrated
+### 4. Confidence is answered honestly
 
-Evaluate confidence is assessed by the LLM with clear rules about what score
-ranges mean. The broadcast funnel applies five anti-bragging layers
-(calibration, premium cap, Brier-folded reputation, confidence ceiling,
-probation weights) that penalize agents who inflate their numbers. See
-[broadcast-self-evaluate-network.md](../architecture/broadcast-self-evaluate-network.md).
+Each example answers the self-evaluation prompt with a real assessment rather
+than a reflexive 0.9. Nothing catches an inflated number at registration time —
+what catches it is being selected for work you cannot do, in front of a
+customer, on a network whose enforcement is removal after the fact.
 
 ### 5. Agent cards are descriptive
 
-Each card has a multi-sentence description with specific details (cuisine type,
-party size limits, product count, practice areas). This drives semantic
-discovery — vague descriptions get poor embedding matches. Per-capability
-embeddings (migration 00049) further isolate each declared capability so a
-specialist's single strong skill isn't diluted by averaging.
+Each card has a multi-sentence, agent-level description with specific details
+(cuisine type, party size limits, product count, practice areas). **That
+description is what a customer's question is matched against, so it is what
+decides whether the agent is found at all.** Per-capability descriptions and
+tags are embedded separately and can raise the score of an agent already in the
+candidate pool; they cannot put one there. Write the agent-level description
+first.
 
 ### 6. A2A part discriminator
 
@@ -787,12 +788,12 @@ Write `kind` on outbound for spec conformance.
 
 ## Related
 
-- [Developer Guide](README.md) — three-command publish flow
-- [REGISTRATION.md](04-registration.md) — full registration flow with trust signals
-- [Two-Tier Tool Isolation](../architecture/two-tier-tool-isolation.md) — what's public vs. private
-- [Gjallar Protocol Design](../design/specs/2026-03-19-gjallar-protocol-design.md) — wire format
+- [Developer Guide](README.md) — the short publish flow
+- [REGISTRATION.md](04-registration.md) — the registration flow, check by check
+- [Declaring capabilities + security](05-declaring-capabilities-and-security.md) — what the network does and does not check
+- [Gjallar protocol spec](../protocols/GJALLAR-spec.md) — the wire contract, or run `gjallar spec`
 - [SDK README](../../README.md) — library API and CLI
 
 ---
 
-_Last updated: 2026-05-13_
+_Last updated: 2026-08-27_

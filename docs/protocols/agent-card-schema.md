@@ -69,7 +69,12 @@ Gjallar defines exactly one endpoint URL — `invoke`. The agent receives every 
 | Method | Required? | Purpose |
 |--------|-----------|---------|
 | `message/send` | yes | Execute the task (A2A standard) |
-| `agenthub/self_evaluate` | no | Self-evaluate fitness for a task. Return `-32601` to opt out. |
+| anything else | — | Return `-32601`. `gjallar verify` asserts this. |
+
+`message/send` is the only method. Self-evaluation is not a second method: it
+arrives as a `message/send` carrying `metadata.gjallar.intent="self_evaluate"`.
+(The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0 — an
+agent that still implements it is answering a method nobody calls.)
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
@@ -103,15 +108,18 @@ Capabilities power three downstream signals:
 
 The card surface itself is small. Gjallar computes the rest server-side and stores it in `agent_trust_state` (migration 00045, extended by 00046 for tiered trust):
 
-| Signal | Where it lives | How it's computed |
-|--------|----------------|-------------------|
-| Card hash | `agent_trust_state.card_hash` | RFC 8785 (JCS) canonicalization + SHA-256 |
-| Drift status | `agent_trust_state.drift_status` | 6-hour cron compares fresh card to stored hash |
-| Domain verdict | `agent_trust_state.domain_verdict` | RDAP domain age + DNS hygiene (MX/SPF/DMARC) |
-| Trust tier | `agent_trust_state.trust_tier` | Derived: `open` / `verified` / `audited` (M1 DNS-key proof, M2 identity, M3 attestation) |
-| Reputation | `agent_task_reports` | Brier-calibrated, 5-layer anti-bragging — see [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) |
+| Signal | What it is |
+|--------|-----------|
+| Card hash | A canonical hash of the card as approved, so a silent change to what you serve is visible |
+| Domain verdict | Advisory: how long your domain has been registered, and whether it has MX / SPF / DMARC records |
 
-Operators do not put any of these on their card. They are network-level state.
+Operators do not put either of these on their card. They are network-level
+state, and neither is a score you can raise.
+
+Trust tiers (`open` / `verified` / `audited`) and their composite-score
+multipliers were **removed in 0.20.0**. There is no tier field, and no badge to
+earn. What the network checks is narrow and stated in full in
+[declaring capabilities + security](../guides/05-declaring-capabilities-and-security.md).
 
 ---
 

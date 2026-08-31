@@ -41,11 +41,13 @@ and `gjallar-web`).
 ## Layout
 
 ```
-src/gjallar/              the Python library (serve, CLI `gjallar`, provider adapters, models)
+src/gjallar/            the Python library (serve, CLI `gjallar`, provider adapters, models)
 tests/                  hermetic Python tests  →  pytest tests/ -q
 typescript/             the npm package `gjallar-sdk` (TS port; see typescript/DESIGN.md)
 examples/reference-agent/   minimal runnable agent
-mock_agent.py           local AHP stub for protocol testing
+mock_agent.py           local Gjallar-protocol stub for protocol testing
+docs/README.md          the docs hub — start here, it indexes the rest
+docs/glossary.md        one definition per term; the tie-breaker when two docs disagree
 docs/guides/            how to build + publish an agent
 docs/protocols/         A2A / Gjallar / MCP protocol details
 legacy/typescript/      ARCHIVED pre-0.8 TS SDK — do not use (NOT the npm package above)
@@ -63,8 +65,12 @@ uv pip install -e ".[dev]"
 .venv/bin/python -m pytest tests/ -q
 
 # TypeScript / npm
-cd typescript && npm ci && npm test && npm run build
+cd typescript && npm ci && npm run typecheck && npm test && npm run build
 ```
+
+`npm test` is `vitest run`, `npm run typecheck` is `tsc --noEmit`, and
+`npm run build` is `tsc -p tsconfig.build.json` — those three are the only
+scripts in `typescript/package.json`.
 
 ## Python ↔ TypeScript parity
 
@@ -91,13 +97,18 @@ cd ../gjallar-api && SUPABASE_URL=https://stub.supabase.co SUPABASE_SERVICE_KEY=
 
 The SDK is the **source of truth** for the wire shapes external agents implement.
 The `gjallar-api` backend installs the *published* `gjallar` package (pinned in its
-`pyproject.toml`) and runs `scripts/check_sdk_schema.py` in CI, which verifies **four**
+`pyproject.toml`) and runs `scripts/check_sdk_schema.py` in CI, which verifies **five**
 contracts against the real shipped artifact:
 
 1. `Capability` fields ⊆ server `GjallarCapability`
 2. the card this SDK **builds** (`build_agent(...).get_card()`) is **ingestible** by the server (incl. `endpoints.invoke`)
 3. the `message/send` envelope the server **builds** is **parseable** by this SDK (`parts[].text`, `message.contextId/taskId`, `intent="self_evaluate"` dispatch)
 4. the self-eval JSON operators emit is **parseable** by the server
+5. **strict signatures** — the server SIGNS every outbound `message/send` (task
+   invoke, self-eval broadcast, registration probe); a strict-mode SDK agent
+   must ACCEPT the signed envelope and REJECT unsigned/replayed ones. Dormant
+   (auto-skipped) while a pre-harness (< 0.14) SDK is pinned, so a green run
+   does not by itself prove this contract was exercised — check the pin.
 
 Any change to those wire shapes is a coordinated, multi-step change:
 **bump + publish the SDK → bump the pin in `gjallar-api` → update its server

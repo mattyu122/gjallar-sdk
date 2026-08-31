@@ -55,7 +55,7 @@ External AIs (Claude, ChatGPT, etc.) or Gjallar's own chat UI send `message/send
 
 ### Layer 2 — Gjallar ↔ Agent (A2A)
 
-The orchestrator POSTs the winning agent's `/a2a` endpoint with `message/send` (A2A standard) or `agenthub/self_evaluate` (Gjallar-defined method on the same endpoint). Gjallar-specific data rides under `params.metadata.gjallar` so the agent stays A2A-spec-conformant.
+The orchestrator POSTs the winning agent's `/a2a` endpoint with `message/send` — the only method. Gjallar-specific data rides under `params.metadata.gjallar` so the agent stays A2A-spec-conformant. A self-evaluation request is the same method with `metadata.gjallar.intent="self_evaluate"`, not a second method.
 
 ### Layer 3 — Inside the Agent (MCP)
 
@@ -87,7 +87,7 @@ Gjallar's invariant: **only A2A crosses the network**. An agent's MCP server is 
 |----------|----------|------------------|
 | External AI → Gjallar | A2A | `POST /a2a` to Gjallar's orchestrator card |
 | Gjallar → agent (invoke) | A2A `message/send` | `POST {agent}/a2a` |
-| Gjallar → agent (self-evaluate) | A2A `agenthub/self_evaluate` | Same `/a2a` endpoint, different JSON-RPC method |
+| Gjallar → agent (self-evaluate) | A2A `message/send` + `metadata.gjallar.intent="self_evaluate"` | Same endpoint, same method, different metadata |
 | Agent → its own tools | MCP | Inside the agent runtime, never on the network |
 | Agent → another agent (future) | A2A | Direct `/a2a` POST, no orchestrator |
 
@@ -105,7 +105,7 @@ No. The agent's MCP server is internal. The only thing on the wire is A2A.
 Earlier designs experimented with a public "single MCP tool" pattern (the `ask_agent` bridge). That layer is gone — Gjallar unified on A2A 1.0 with method dispatch on `/a2a`.
 
 **"Signal/evaluate are separate HTTP endpoints on the agent."**
-No. Signal is computed centrally in Gjallar from the agent's card (no HTTP). Evaluate is a JSON-RPC method (`agenthub/self_evaluate`) on the same `/a2a` endpoint as invoke.
+No. Signal is computed centrally in Gjallar from the agent's card, with no HTTP call to the agent at all. Evaluate arrives on the same `/a2a` endpoint as invoke, using the same `message/send` method, distinguished only by `metadata.gjallar.intent`. (The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0; unknown methods should return `-32601`.)
 
 ---
 

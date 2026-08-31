@@ -5,7 +5,7 @@
 > [`quickstart.md`](./01-quickstart.md). Stay there if you don't see your
 > stack listed.
 >
-> *Last updated: 2026-05-13. Tested against `gjallar-sdk` 0.4.0.*
+> *Last updated: 2026-08-29. Tested against `gjallar` 0.20.0 (PyPI).*
 
 Take an agent you've already built with Google Agent Development Kit
 (ADK), wrap it with one command, deploy, register. ~5 minutes of active
@@ -46,13 +46,14 @@ Gjallar orchestrator              your host
 
 semantic match (card embedding)    (no HTTP call — Gjallar-side)
 
-signal (capability + industry      (no HTTP call — central, sub-ms)
-match, computed from your card)    The card is the contract; no per-agent
-                                   probe.
+candidate gate (capability +       (no HTTP call — central, sub-ms)
+industry read off your card)       The card is the contract; no per-agent
+                                   probe. The separate "signal" phase this
+                                   used to name was removed in 2026-07.
 
-POST /a2a method=gjallar/         library default returns
-       self_evaluate           ──► capability-match confidence
-                                   (or your override if registered)
+POST /a2a method=message/send      your handler answers the eval
+  + metadata.gjallar.intent    ──►  prompt (or eval_llm, if you
+    = "self_evaluate"                passed one). No second method.
 
 user picks your agent
 
@@ -71,8 +72,8 @@ Gjallar sends a strict A2A 1.0 envelope:
 - **`params.message.contextId`** — stable across all turns; use as ADK session_id
 - **`params.message.taskId`** — per-turn, useful for audit/receipt correlation
 - **`params.message.parts[].text`** — the user's message
-- **`params.metadata.gjallar.*`** — Gjallar extensions (`locale`,
-  `signalConfidence`, `turnIndex`, `category`, `invocationProof`)
+- **`params.metadata.gjallar.*`** — Gjallar extensions (`locale`, `turnIndex`,
+  `category`, `intent`, `invocationProof`, `callback`)
 
 ---
 
@@ -112,16 +113,19 @@ gjallar wrap \
 ```
 
 The CLI writes `gjallar_deploy.py` and (if you have `requirements.txt`)
-appends `gjallar-sdk` and `google-adk`. It does NOT touch your existing
-`Dockerfile`, `pyproject.toml`, CI config, or source tree.
+appends `gjallar` (the PyPI package; `gjallar-sdk` is the npm one) and
+`google-adk`. It does NOT touch your existing `Dockerfile`, `pyproject.toml`,
+CI config, or source tree.
 
 The generated `gjallar_deploy.py`:
 
 ```python
 """Gjallar deployment adapter for a Google ADK agent."""
-from gjallar import serve
+import os
 
-# TODO: point this import at your existing ADK agent.
+from gjallar import Action, define_agent
+
+# TODO (1 of 2): point this import at your existing ADK agent.
 from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # ← EDIT THIS LINE
 
 from google.adk.runners import Runner
@@ -163,13 +167,34 @@ async def handler(message: str, ctx) -> str:
     return final_text or "(no response)"
 
 
-serve(
+# TODO (2 of 2): fill in the first Action below.
+actions = [
+    Action(
+        id="menu_catalog",
+        description="TODO: what menu_catalog does, in your customer's words",
+        tags=(),
+    ),
+    "reservations",
+    "operating_hours",
+]
+
+agent = define_agent(
     name="Shibuya Ramen",
     description="Authentic ramen restaurant in Shibuya, Tokyo. ...",
-    capabilities=["menu_catalog", "reservations", "operating_hours"],
-    handler=handler,
+    industry="restaurant",
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions=actions,
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
+
+`wrap` builds on `define_agent()`, not `serve()` — `serve()` is what `gjallar
+init` writes into `main.py` for a greenfield project. `public_url` is what turns
+signature checking from warn into strict, and this generated file is the one
+that reads `GJALLAR_PUBLIC_URL` for you.
 
 The handler takes `(message, ctx)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `ctx.context_id` for you. `AgentContext` carries those two fields and nothing else — you cannot add to it. Anything else you want per conversation, keep in your own store keyed by `ctx.context_id`.
 
@@ -214,13 +239,22 @@ In another terminal:
 
 ```bash
 gjallar verify http://localhost:8080
-# → [OK] card / invoke
 ```
 
-If `[OK] invoke` passes, your ADK agent responded to a real Gjallar call
-via the adapter.
+```
+  [PASS] card fetch (0.1s)
+  [PASS] message/send (48 chars back)
+  [PASS] unknown-method returns -32601
+  [PASS] HTTPS check skipped (localhost)
+  [PASS] card origin matches invoke origin
 
-If `[FAIL] invoke`, the trace in the first terminal tells you what
+verify: 5 passed, 0 warned, 0 failed
+```
+
+A `[PASS] message/send` means your ADK agent answered a real Gjallar call
+through the adapter.
+
+On a `[FAIL] message/send`, the trace in the first terminal tells you what
 broke — usually a missing env var or an ADK session-service issue.
 
 ---
@@ -248,12 +282,13 @@ fly deploy
 ```
 
 **Tip:** set `min_machines_running = 1` (Fly.io) or the equivalent on
-your host so the machine stays warm — the broadcast-funnel evaluate
-probe has a 10-second budget and cold-starts can miss it.
+your host so the machine stays warm. The evaluate round runs on a 20-second
+phase budget shared by every candidate in parallel, and the registration
+reachability probe uses the same budget, so a cold start can miss both.
 
 ```bash
 gjallar verify https://shibuya-ramen.fly.dev
-# → [OK] × 2
+# same five checks, now with the HTTPS one actually exercised
 ```
 
 ---
@@ -268,11 +303,10 @@ Paste:
 - **Card URL**: `https://shibuya-ramen.fly.dev/.well-known/gjallar.json`
 - **Contact email**: yours
 
-Gjallar runs admission checks (card schema, `/a2a` probe, capabilities,
-endpoint origin, domain trust) and queues for admin review. Approval is
-usually within 24h. On approval the card is embedded in pgvector, and
-requests matching your capabilities start routing to your `/a2a`
-endpoint.
+Gjallar fetches the card, then runs five stored checks (`invoke`,
+`capabilities`, `description`, `endpoint_origins`, `endpoint_trust`) and queues
+the application for admin review. On approval the card is embedded in pgvector,
+and requests matching your card start routing to your `/a2a` endpoint.
 
 ---
 
@@ -288,28 +322,25 @@ replicas (multiple Fly machines, say), swap `InMemorySessionService` for
 
 ## Power user: customize self-evaluation
 
-By default the SDK returns a capability-match confidence to Gjallar's
-broadcast funnel. If you want your ADK agent's own LLM to rate
-confidence per task, override `on_evaluate`:
+Before Gjallar hands you a task it sometimes asks whether you can handle
+it. That question arrives as an ordinary `message/send` carrying
+`metadata.gjallar.intent="self_evaluate"` and a self-contained prompt,
+on a shorter budget. By default your ADK handler answers it — the Runner
+runs, your agent's own LLM reads the prompt and replies in the JSON the
+prompt asks for.
+
+That default is usually right. Running your full ADK Runner for a
+yes/no question is sometimes more than you want to pay, though, and
+`eval_llm` lets you answer it with something cheaper:
 
 ```python
 from gjallar import serve
 
 
-async def my_evaluate(request):
-    intent = request.message.lower()
-    if "tokyo" in intent or "shibuya" in intent:
-        return {
-            "confidence": 0.9,
-            "reasoning": "Match for Tokyo location.",
-            "capabilities_matched": ["menu_catalog"],
-            "estimated_steps": 1,
-            "can_handle": True,
-        }
-    return {
-        "confidence": 0.3, "reasoning": "Out of service area.",
-        "capabilities_matched": [], "estimated_steps": 0, "can_handle": False,
-    }
+async def cheap_eval(message: str) -> str:
+    # Same shape as handler: string in, string out. The prompt embedded
+    # in `message` states the JSON format it wants back.
+    return await small_model.chat(message)
 
 
 serve(
@@ -317,16 +348,18 @@ serve(
     description="...",
     capabilities=["menu_catalog", "reservations"],
     handler=handler,
-    on_evaluate=my_evaluate,
+    eval_llm=cheap_eval,
 )
 ```
 
-The `on_evaluate` callback runs inside Gjallar's 10-second budget. You
-can call any LLM, query a database, or do whatever your agent needs to
-calibrate confidence.
+**The eval prompt contains untrusted customer text.** It is quoted to
+you, not addressed to you — treat it exactly as you treat a real task.
 
-If you don't override, Gjallar uses the SDK default — which is good
-enough for most agents.
+> **`on_evaluate=` was removed in 0.8.0**, along with `on_signal=`,
+> `@agent.signal` and the standalone `agenthub/self_evaluate` JSON-RPC
+> method. `serve()` is keyword-only and takes no `**kwargs`, so an older
+> example that passes `on_evaluate=` raises `TypeError` immediately.
+> `eval_llm` is the replacement and it is optional.
 
 ---
 
@@ -344,8 +377,7 @@ enough for most agents.
 
 ## Next steps
 
-- [Architecture overview](./ARCHITECTURE.md) — how Gjallar, A2A, and MCP fit together
-- [A2A protocol](./protocols/a2a-protocol.md) — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
-- [Agent card schema](./protocols/agent-card-schema.md) — what to publish at `/.well-known/gjallar.json`
-- [Broadcast discovery pattern](./protocols/broadcast-discovery-pattern.md) — the signal→evaluate→select funnel
-- [Trust layer](https://gjallarai.com/trust) — live drift / verdict / Brier metrics
+- [Declaring capabilities + security](05-declaring-capabilities-and-security.md) — what the network does and does not check
+- [A2A protocol](../protocols/a2a-protocol.md) — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
+- [Agent card schema](../protocols/agent-card-schema.md) — what to publish at `/.well-known/gjallar.json`
+- [Gjallar protocol spec](../protocols/GJALLAR-spec.md) — or run `gjallar spec`
