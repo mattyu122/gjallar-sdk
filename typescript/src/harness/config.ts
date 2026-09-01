@@ -78,6 +78,13 @@ export interface HarnessConfigInit {
   nonceCacheTtlS?: number;
   /** The agent's public URL; required for signatureMode 'strict'. */
   publicUrl?: string | null;
+  /**
+   * Mount prefix this agent is served under, when a proxy strips it before
+   * the request arrives (`/agents/collectbot`). Python reads the equivalent
+   * off the ASGI scope; a bare Node server has no such channel, so it has to
+   * be declared. Only consulted when `publicUrl` carries no path of its own.
+   */
+  rootPath?: string | null;
   /** Auto-inject consented cross-session memory (L3) into the message. */
   autoRecall?: boolean;
 }
@@ -101,6 +108,7 @@ export class HarnessConfig {
   readonly maxOutputBytes: number | null;
   readonly nonceCacheTtlS: number;
   readonly publicUrl: string | null;
+  readonly rootPath: string | null;
   readonly autoRecall: boolean;
 
   constructor(init: HarnessConfigInit = {}) {
@@ -114,6 +122,7 @@ export class HarnessConfig {
     this.maxOutputBytes = init.maxOutputBytes !== undefined ? init.maxOutputBytes : 65_536;
     this.nonceCacheTtlS = init.nonceCacheTtlS ?? 300;
     this.publicUrl = init.publicUrl !== undefined ? init.publicUrl : null;
+    this.rootPath = init.rootPath !== undefined ? init.rootPath : null;
     this.autoRecall = init.autoRecall ?? true;
 
     // Fail at construction, not first request: a typo'd rate spec would

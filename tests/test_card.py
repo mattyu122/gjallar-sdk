@@ -120,3 +120,105 @@ def test_spec_only_agent_card_unchanged():
         capabilities=[Action(id="menu")],
     ).get_card("https://x.com")
     assert json.dumps(spec_only, sort_keys=True) == json.dumps(plain, sort_keys=True)
+
+
+# ---------------------------------------------------------------------------
+# public_url wins over the request-derived base_url
+#
+# Behind a TLS-terminating proxy the container is reached over plain http, and
+# uvicorn only honours X-Forwarded-Proto from 127.0.0.1 — so the request says
+# http even though the world reached us over https. A card built from that
+# advertises http:// and fails registration. These lock the fix: a declared
+# public_url is authoritative for the card's advertised origin.
+# ---------------------------------------------------------------------------
+
+
+def test_public_url_overrides_request_derived_base_url():
+    agent = build_agent(
+        name="Bella",
+        capabilities=["menu"],
+        handler=lambda m: "ok",
+        public_url="https://bella.example.com",
+    )
+    # What a TLS-terminating proxy actually hands the app.
+    card = agent.get_card("http://10.0.0.7:8080")
+    assert card["endpoints"]["invoke"] == "https://bella.example.com/a2a"
+
+
+def test_public_url_trailing_slash_does_not_double_up():
+    agent = build_agent(
+        name="Bella",
+        capabilities=["menu"],
+        handler=lambda m: "ok",
+        public_url="https://bella.example.com/",
+    )
+    assert agent.get_card("http://x")["endpoints"]["invoke"] == "https://bella.example.com/a2a"
+
+
+def test_without_public_url_the_request_base_url_is_still_used():
+    """Local dev keeps working — no public_url means no override."""
+    agent = build_agent(name="Bella", capabilities=["menu"], handler=lambda m: "ok")
+    card = agent.get_card("http://127.0.0.1:8080")
+    assert card["endpoints"]["invoke"] == "http://127.0.0.1:8080/a2a"
+
+
+def test_both_well_known_cards_agree_on_the_origin():
+    """The gjallar card and the A2A compatibility card must never disagree."""
+    from fastapi.testclient import TestClient
+
+    agent = build_agent(
+        name="Bella",
+        capabilities=["menu"],
+        handler=lambda m: "ok",
+        public_url="https://bella.example.com",
+    )
+    client = TestClient(agent.create_app())
+    gjallar_card = client.get("/.well-known/gjallar.json").json()
+    a2a_card = client.get("/.well-known/agent.json").json()
+    assert gjallar_card["endpoints"]["invoke"] == "https://bella.example.com/a2a"
+    assert a2a_card["url"] == gjallar_card["endpoints"]["invoke"]
+
+
+# ---------------------------------------------------------------------------
+# root_path: a declared public_url replaces base_url entirely, so the ASGI
+# mount prefix (uvicorn --root-path /svc, behind a path-stripping proxy) has
+# to survive separately or the advertised invoke URL 404s. The prefix comes
+# from server configuration, never a request header, so honouring it does not
+# reintroduce a request-controlled origin.
+# ---------------------------------------------------------------------------
+
+
+def _invoke_of(agent, root_path=""):
+    from fastapi.testclient import TestClient
+
+    app = agent.create_app()
+    if root_path:
+        app.root_path = root_path
+    client = TestClient(app, root_path=root_path)
+    return client.get("/.well-known/gjallar.json").json()["endpoints"]["invoke"]
+
+
+def _agent(public_url=None):
+    kwargs = {"public_url": public_url} if public_url else {}
+    return build_agent(name="B", capabilities=["x"], handler=lambda m: "ok", **kwargs)
+
+
+def test_root_path_survives_an_origin_only_public_url():
+    assert _invoke_of(_agent("https://host.example.com"), "/svc") == (
+        "https://host.example.com/svc/a2a"
+    )
+
+
+def test_public_url_that_already_carries_the_path_is_not_doubled():
+    assert _invoke_of(_agent("https://host.example.com/svc"), "/svc") == (
+        "https://host.example.com/svc/a2a"
+    )
+
+
+def test_no_root_path_leaves_an_origin_only_public_url_alone():
+    assert _invoke_of(_agent("https://host.example.com")) == "https://host.example.com/a2a"
+
+
+def test_root_path_without_public_url_is_unchanged():
+    """Pre-existing behaviour: base_url already carries the prefix."""
+    assert _invoke_of(_agent(), "/svc") == "http://testserver/svc/a2a"

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.21.0 — `public_url` now reaches the card (2026-09-01)
+
+`public_url` used to do only half its job. It resolved the signature gate to
+strict, but the card kept deriving `endpoints.invoke` from the incoming
+request — and behind a TLS-terminating proxy (App Runner, Cloud Run, Fly) the
+container is reached over plain http, because uvicorn only honours
+`X-Forwarded-Proto` from `127.0.0.1`. So a correctly-configured agent published
+`http://<its own host>/a2a` and was refused at registration on both rules at
+once: remote agents must be https, and the card's origin must match its invoke
+endpoint. The only way out was to wrap the ASGI app yourself and rewrite the
+request scope. That is gone: a declared `public_url` is now what the card
+advertises, on both SDKs.
+
+The same wiring carries a **mount prefix**. An agent served under a path —
+`https://api.acme.com/agents/collectbot`, alongside an existing API — kept its
+prefix from the request before and lost it the moment `public_url` took over.
+`get_card` takes a `root_path` (Python reads it off the ASGI scope
+automatically; on Node declare `rootPath` on `HarnessConfig` or pass it to
+`serve()`), and a `public_url` that already carries a path is taken whole
+rather than having the prefix applied twice.
+
+Nothing to change in your code. If you were rewriting the request scope to
+work around the old behaviour, you can delete that layer.
+
 ## 0.20.0 — capabilities are declarations, not verified claims; `Probe` removed (2026-08-26)
 
 Three things work now that did not before. **`gjallar publish` reaches the real

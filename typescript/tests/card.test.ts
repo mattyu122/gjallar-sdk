@@ -265,3 +265,72 @@ describe("onInvoke legacy adapter", () => {
     expect(await agent.handleInvoke("hi", { contextId: "s", taskId: "" })).toBe("42");
   });
 });
+
+/**
+ * publicUrl wins over the request-derived baseUrl — mirrors Python's
+ * tests/test_card.py "public_url wins over the request-derived base_url".
+ *
+ * Behind a TLS-terminating proxy the container is reached over plain http, so
+ * a card built from the request advertises http:// and fails registration.
+ * rootPath is the mount prefix: an origin-only publicUrl keeps it, one that
+ * already carries a path is taken whole.
+ */
+describe("publicUrl overrides the request-derived baseUrl", () => {
+  const withPublicUrl = (publicUrl: string | null) => {
+    const agent = new GjallarAgent({ name: "Bella", capabilities: [{ id: "menu" }] });
+    agent.harnessConfig = { publicUrl } as never;
+    return agent;
+  };
+
+  it("overrides what a TLS-terminating proxy hands the app", () => {
+    const card = withPublicUrl("https://bella.example.com").getCard("http://10.0.0.7:8080");
+    expect(card.endpoints.invoke).toBe("https://bella.example.com/a2a");
+  });
+
+  it("does not double a trailing slash", () => {
+    const card = withPublicUrl("https://bella.example.com/").getCard("http://x");
+    expect(card.endpoints.invoke).toBe("https://bella.example.com/a2a");
+  });
+
+  it("falls back to baseUrl when no publicUrl is set", () => {
+    const agent = new GjallarAgent({ name: "Bella", capabilities: [{ id: "menu" }] });
+    expect(agent.getCard("http://127.0.0.1:8080").endpoints.invoke).toBe(
+      "http://127.0.0.1:8080/a2a",
+    );
+  });
+
+  it("keeps the mount prefix for an origin-only publicUrl", () => {
+    const card = withPublicUrl("https://host.example.com").getCard("http://x", "/svc");
+    expect(card.endpoints.invoke).toBe("https://host.example.com/svc/a2a");
+  });
+
+  it("does not apply the prefix twice when publicUrl already carries the path", () => {
+    const card = withPublicUrl("https://host.example.com/svc").getCard("http://x", "/svc");
+    expect(card.endpoints.invoke).toBe("https://host.example.com/svc/a2a");
+  });
+});
+
+/**
+ * rootPath must be reachable on Node. Python reads the mount prefix off the
+ * ASGI scope; a bare node:http server has no such channel, so it is declared
+ * on HarnessConfig and threaded through serve(). Without that wiring the
+ * rootPath parameter existed but nothing ever supplied it — a documented
+ * feature that was inert on this SDK.
+ */
+describe("rootPath is wired through on Node", () => {
+  it("is carried on HarnessConfig and reaches the card", () => {
+    const agent = new GjallarAgent({ name: "Bella", capabilities: [{ id: "menu" }] });
+    agent.harnessConfig = { publicUrl: "https://host.example.com", rootPath: "/svc" } as never;
+    expect(agent.getCard("http://x", agent.harnessConfig?.rootPath ?? "").endpoints.invoke).toBe(
+      "https://host.example.com/svc/a2a",
+    );
+  });
+
+  it("defaults to no prefix when unset", () => {
+    const agent = new GjallarAgent({ name: "Bella", capabilities: [{ id: "menu" }] });
+    agent.harnessConfig = { publicUrl: "https://host.example.com" } as never;
+    expect(agent.getCard("http://x", agent.harnessConfig?.rootPath ?? "").endpoints.invoke).toBe(
+      "https://host.example.com/a2a",
+    );
+  });
+});

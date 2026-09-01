@@ -11,6 +11,11 @@ import { composePipeline } from "../dist/harness/pipeline.js";
 import { createGjallarApp } from "../dist/server.js";
 
 const PUBLIC_URL = "https://cross.example.com";
+// What a TLS-terminating proxy actually hands the app. Passing this as the
+// card's baseUrl — rather than PUBLIC_URL — is what makes the cross-check
+// exercise the publicUrl override. Handing in PUBLIC_URL made both branches
+// return the same card, so a broken override on either side passed green.
+const PROXY_BASE_URL = "http://10.0.0.7:8080";
 
 const pubB64 = process.env.GJALLAR_XCHECK_PUBKEY;
 if (!pubB64) {
@@ -40,6 +45,6 @@ const server = app.listen(0, "127.0.0.1");
 server.on("listening", () => {
   const { port } = server.address();
   console.log(
-    JSON.stringify({ port, card: agent.getCard(PUBLIC_URL) }),
+    JSON.stringify({ port, card: agent.getCard(PROXY_BASE_URL) }),
   );
 });

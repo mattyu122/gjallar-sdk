@@ -225,13 +225,43 @@ class GjallarAgent:
     # Agent Card Generation
     # =========================================================================
 
-    def get_card(self, base_url: str = "") -> dict[str, Any]:
+    def _public_url(self) -> str | None:
+        """The agent's declared public origin, if one was configured."""
+        cfg = self._harness_config
+        return getattr(cfg, "public_url", None) if cfg is not None else None
+
+    def get_card(self, base_url: str = "", root_path: str = "") -> dict[str, Any]:
         """Generate the Gjallar agent card (/.well-known/gjallar.json).
 
         This is the self-describing document that lets Gjallar discover
         and interact with your agent. Auto-served at GET /.well-known/gjallar.json.
+
+        ``public_url`` wins over *base_url* whenever it is set. *base_url* is
+        derived from the incoming request, and behind a TLS-terminating proxy
+        (App Runner, Cloud Run, Fly) the container is reached over plain http —
+        uvicorn only honours ``X-Forwarded-Proto`` from ``127.0.0.1``, so the
+        request says http even though the world reached us over https. A card
+        built from that advertises ``http://`` and fails registration on both
+        the https rule and the card/invoke same-origin rule. The declared
+        public URL cannot be moved by a request, so it is the safe source.
+
+        *root_path* is the ASGI mount prefix (``uvicorn --root-path /svc``).
+        A ``public_url`` that already carries a path is taken as the whole
+        base and the prefix is not applied again; an origin-only
+        ``public_url`` keeps the prefix, so an agent behind a path-stripping
+        proxy still advertises the path callers must actually use. The prefix
+        comes from server configuration rather than a request header, so
+        honouring it does not reintroduce request-controlled origins.
         """
-        base = base_url.rstrip("/")
+        public = self._public_url()
+        if public:
+            base = public.rstrip("/")
+            from urllib.parse import urlparse
+
+            if not urlparse(public).path.strip("/"):
+                base += root_path.rstrip("/")
+        else:
+            base = base_url.rstrip("/")
         return {
             "gjallar": "1.0",
             "agent_id": self.agent_id,

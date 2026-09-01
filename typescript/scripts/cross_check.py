@@ -39,6 +39,8 @@ import httpx
 
 TS_DIR = Path(__file__).resolve().parent.parent
 PUBLIC_URL = "https://cross.example.com"
+# Mirrors scripts/cross-agent.mjs — what a TLS-terminating proxy hands the app.
+PROXY_BASE_URL = "http://10.0.0.7:8080"
 TEXT = "Book a table for 4 at 7pm"
 
 failures: list[str] = []
@@ -93,13 +95,18 @@ def main() -> int:
 
         import gjallar  # the PUBLISHED wheel pinned by gjallar-api
 
+        # public_url is set here on purpose, and the card is built from the
+        # PROXY base url the node fixture also uses. Building without it made
+        # both SDKs fall back to base_url and emit identical cards, so a
+        # publicUrl override broken on one side passed this check green.
         py_agent = gjallar.build_agent(
             name="Cross Probe",
             capabilities=["reservations", {"id": "menu", "name": "Menu"}],
             industry="restaurant",
             handler=lambda m: "ok",
+            public_url=PUBLIC_URL,
         )
-        py_card = py_agent.get_card(PUBLIC_URL)
+        py_card = py_agent.get_card(PROXY_BASE_URL)
         if node_card == py_card:
             check("node card deep-equals published-Python card", True)
         else:

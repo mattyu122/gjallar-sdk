@@ -1,17 +1,12 @@
 {
   "name": "gjallar-sdk",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "TypeScript/Node.js SDK for building Gjallar Protocol compatible agents — wire-aligned with the Python `gjallar` package.",
   "license": "MIT",
   "type": "module",
-  "repository": {
-    "type": "git",
-    "url": "git+https://gitlab.com/agentstore/gjallar-sdk.git",
-    "directory": "typescript"
-  },
-  "homepage": "https://gitlab.com/agentstore/gjallar-sdk/-/tree/main/typescript",
+  "homepage": "https://gjallarai.com/docs",
   "bugs": {
-    "url": "https://gitlab.com/agentstore/gjallar-sdk/-/issues"
+    "url": "https://discord.gg/67s9BCQWe2"
   },
   "engines": {
     "node": ">=18.0.0"

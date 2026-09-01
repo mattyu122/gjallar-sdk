@@ -315,7 +315,7 @@ async function handleRequest(
       sendJson(res, 405, { detail: "Method Not Allowed" });
       return;
     }
-    sendJson(res, 200, agent.getCard(baseUrl));
+    sendJson(res, 200, agent.getCard(baseUrl, agent.harnessConfig?.rootPath ?? ""));
     return;
   }
 
@@ -325,12 +325,14 @@ async function handleRequest(
       sendJson(res, 405, { detail: "Method Not Allowed" });
       return;
     }
-    const card = agent.getCard(baseUrl);
-    // A2A format
+    const card = agent.getCard(baseUrl, agent.harnessConfig?.rootPath ?? "");
+    // A2A format. The origin is read back off the card rather than rebuilt
+    // from baseUrl: getCard prefers the declared publicUrl, and the two cards
+    // must never disagree about where this agent is reached.
     sendJson(res, 200, {
       name: card.name,
       description: card.description,
-      url: `${baseUrl}/a2a`,
+      url: card.endpoints.invoke,
       capabilities: {
         streaming: false,
         pushNotifications: false,

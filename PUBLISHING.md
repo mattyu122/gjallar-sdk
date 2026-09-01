@@ -165,6 +165,34 @@ The Gjallar protocol has its own version field in the agent card
 
 ---
 
+## Package metadata: every outward link must be publicly reachable
+
+The source repos are private. A registry page is read by strangers who will
+never have access to them, so a link to GitLab or GitHub is not a link — it
+is a redirect to a sign-in wall. Both registries now point only at surfaces
+anyone can open:
+
+| Field | Python (`pyproject.toml`) | TypeScript (`typescript/package.json`) |
+|-------|---------------------------|----------------------------------------|
+| Home | `Homepage = https://gjallarai.com` | `"homepage": "https://gjallarai.com/docs"` |
+| Docs | `Documentation = https://gjallarai.com/docs` | (npm has one slot; it holds the docs URL) |
+| Issues | — | `"bugs": "https://discord.gg/67s9BCQWe2"` |
+| Source | deliberately absent | deliberately absent |
+
+Check this table whenever you touch either file, and change both together.
+This drifted once: `pyproject.toml` had the rule written into a comment
+beside the fields, npm's `package.json` is strict JSON and could not carry
+that comment, so it kept `repository`, `homepage` and `bugs` pointing at
+`gitlab.com/agentstore/gjallar-sdk` long after PyPI was fixed. Every
+TypeScript developer who clicked Homepage or Repository on npmjs.com landed
+on `gitlab.com/users/sign_in`. The rule now lives here, outside both files,
+because that is the only place that governs both.
+
+Do not restore `repository` to point at a private remote. Add one back the
+day a public mirror exists, in both files at once.
+
+---
+
 ## Testing before you release
 
 Always run the full test suite in a fresh venv before tagging.

@@ -137,6 +137,8 @@ export interface BuildAgentOptions {
   /** `undefined` = keep the config default; `null` = DISABLE the guard. */
   maxMessageBytes?: number | null;
   publicUrl?: string | null;
+  /** Mount prefix a proxy strips before the request arrives, e.g. "/agents/foo". */
+  rootPath?: string | null;
 }
 
 /** Rebuild a (frozen) HarnessConfig with field overrides — the port of
@@ -226,6 +228,11 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   // enforcement. Mirrors defineAgent's wiring.
   if (opts.publicUrl != null) {
     overrides.publicUrl = opts.publicUrl;
+  }
+  // Without this the rootPath half of the card fix is unreachable on Node:
+  // there is no ASGI scope to read the prefix from, so it must be declared.
+  if (opts.rootPath != null) {
+    overrides.rootPath = opts.rootPath;
   }
   if (Object.keys(overrides).length > 0) {
     cfg = replaceHarnessConfig(cfg, overrides);

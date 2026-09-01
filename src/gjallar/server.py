@@ -153,21 +153,35 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     # Gjallar Agent Card
     # -----------------------------------------------------------------
 
+    def _root_path(request: Request) -> str:
+        """The ASGI mount prefix, from server config rather than any header.
+
+        ``request.base_url`` already carries it, but a declared ``public_url``
+        replaces base_url entirely — so the prefix has to be handed to
+        ``get_card`` separately or a path-stripping proxy deployment
+        advertises an invoke URL that 404s.
+        """
+        return str(request.scope.get("root_path") or "")
+
     @app.get("/.well-known/gjallar.json")
     async def get_agent_card(request: Request) -> dict:
         base_url = str(request.base_url).rstrip("/")
-        return agent.get_card(base_url)
+        return agent.get_card(base_url, _root_path(request))
 
     # Also serve A2A agent card for compatibility
     @app.get("/.well-known/agent.json")
     async def get_a2a_card(request: Request) -> dict:
         base_url = str(request.base_url).rstrip("/")
-        card = agent.get_card(base_url)
+        card = agent.get_card(base_url, _root_path(request))
+        # Read the origin back off the card rather than from base_url: get_card
+        # prefers the declared public_url, and the two cards must never
+        # disagree about where this agent is reached.
+        invoke = card["endpoints"]["invoke"]
         # A2A format
         return {
             "name": card["name"],
             "description": card["description"],
-            "url": f"{base_url}/a2a",
+            "url": invoke,
             "capabilities": {
                 "streaming": False,
                 "pushNotifications": False,

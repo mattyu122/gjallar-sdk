@@ -252,9 +252,35 @@ export class GjallarAgent {
    *
    * This is the self-describing document that lets Gjallar discover and
    * interact with your agent. Auto-served at GET /.well-known/gjallar.json.
+   *
+   * `publicUrl` wins over `baseUrl` whenever it is set. `baseUrl` is derived
+   * from the incoming request, and behind a TLS-terminating proxy (App
+   * Runner, Cloud Run, Fly) the container is reached over plain http — so the
+   * request says http even though the world reached us over https. A card
+   * built from that advertises `http://` and fails registration on both the
+   * https rule and the card/invoke same-origin rule. The declared public URL
+   * cannot be moved by a request, so it is the safe source.
+   *
+   * `rootPath` is the mount prefix. A `publicUrl` that already carries a path
+   * is taken as the whole base and the prefix is not applied again; an
+   * origin-only `publicUrl` keeps the prefix, so an agent behind a
+   * path-stripping proxy still advertises the path callers must use.
    */
-  getCard(baseUrl = ""): AgentCard {
-    const base = baseUrl.replace(/\/+$/, "");
+  getCard(baseUrl = "", rootPath = ""): AgentCard {
+    const publicUrl = this.harnessConfig?.publicUrl ?? null;
+    let base: string;
+    if (publicUrl) {
+      base = publicUrl.replace(/\/+$/, "");
+      let declaredPath = "";
+      try {
+        declaredPath = new URL(publicUrl).pathname.replace(/^\/+|\/+$/g, "");
+      } catch {
+        declaredPath = "";
+      }
+      if (!declaredPath) base += rootPath.replace(/\/+$/, "");
+    } else {
+      base = baseUrl.replace(/\/+$/, "");
+    }
     // Python: `self.provider or {...}` — an empty provider object also
     // falls back to the organization default.
     const provider =
