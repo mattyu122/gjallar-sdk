@@ -33,6 +33,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import inspect
+import logging
+import os
 import threading
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
@@ -42,6 +44,13 @@ from gjallar.models import AgentContext
 
 # A user handler returns either a plain string (sync) or an awaitable of string.
 Handler = Callable[..., str | Awaitable[str]]
+
+logger = logging.getLogger("gjallar")
+
+# The agent's public URL, read when neither ``public_url=`` nor ``harness=``
+# names one. Setting it is how a deployment flips signature_mode='auto' to
+# strict without editing the code that calls serve()/build_agent().
+PUBLIC_URL_ENV = "GJALLAR_PUBLIC_URL"
 
 # Sentinel distinguishing "caller did not pass this kwarg" from "caller passed
 # None" (None is a meaningful value — it DISABLES a guard). Used by the harness
@@ -156,6 +165,24 @@ def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str]:
     return _adapter
 
 
+def _public_url_from_env() -> str | None:
+    """The deployment's public URL from ``GJALLAR_PUBLIC_URL``, or None.
+
+    Called only when no explicit ``public_url`` was given (kwarg or ``harness=``),
+    mirroring ``_api_base()``'s explicit-wins order. An empty value counts as
+    unset, so ``GJALLAR_PUBLIC_URL= python main.py`` does not flip the gate to
+    strict with a URL that can never match a proof. The value is logged
+    because it silently changes the signature gate from warn to strict, and
+    an operator debugging 401s needs to know which knob did that.
+    """
+    from_env = os.environ.get(PUBLIC_URL_ENV) or None
+    if from_env is not None:
+        logger.info(
+            "public_url %r from %s -> signature gate strict", from_env, PUBLIC_URL_ENV,
+        )
+    return from_env
+
+
 def build_agent(
     *,
     name: str,
@@ -260,9 +287,16 @@ def build_agent(
     # public_url is how signature_mode='auto' resolves to strict — without a
     # kwarg here the flagship serve()/build_agent() path could never reach
     # enforcement (and guide 05's serve(public_url=...) snippet raised
-    # TypeError). Mirrors define_agent's wiring.
+    # TypeError). Mirrors define_agent's wiring. When neither the kwarg nor
+    # ``harness=`` names one, GJALLAR_PUBLIC_URL fills it in so a deployment
+    # can turn on strict without a code change. Explicit always wins: the env
+    # is consulted only when both explicit routes are empty.
     if public_url is not None:
         overrides["public_url"] = public_url
+    elif cfg.public_url is None:
+        env_public_url = _public_url_from_env()
+        if env_public_url is not None:
+            overrides["public_url"] = env_public_url
     if overrides:
         from dataclasses import replace
 

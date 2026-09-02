@@ -11,8 +11,12 @@ These tests pin four invariants:
      values containing quotes, newlines, and backslashes.
   3. No template passes ``system=`` to ``serve()`` / ``define_agent()``, which
      do not accept it.
-  4. openrouter — the one target whose generated file IS the agent — renders a
-     ``system=`` prompt onto its ``openai()`` brain, and no other target does.
+  4. The provider-backed targets (``SYSTEM_PROMPT_FRAMEWORKS``: anthropic,
+     openai, openrouter) — whose generated file IS the agent — render a
+     ``system=`` prompt onto their ``claude()`` / ``openai()`` brain, and no
+     other target does.
+  5. ``render_adapter_source`` — the one render path ``init`` and ``wrap``
+     share — produces exactly what the templates produce by hand.
 """
 
 from __future__ import annotations
@@ -23,10 +27,18 @@ import pytest
 
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
+    CHOOSE_ONLY_FRAMEWORKS,
     SUPPORTED_FRAMEWORKS,
+    SYSTEM_PROMPT_FRAMEWORKS,
     render_actions_literal,
+    render_adapter_source,
     render_system_kwarg,
+    slugify,
 )
+from gjallar.cli import _render_agent_import_block
+
+# The llm.py helper each provider-backed template calls to build its brain.
+_BRAIN_OF = {"anthropic": "claude", "openai": "openai", "openrouter": "openai"}
 
 # ``system_block`` is referenced only by the openrouter template, but the
 # renderer supplies it to every template (``str.format`` ignores an unused
@@ -112,26 +124,37 @@ def test_template_never_passes_system_to_the_gjallar_builder(framework):
         )
 
 
-def test_openrouter_template_renders_the_system_prompt_on_the_brain():
-    """openrouter is the one target whose generated file IS the agent, so it
-    is the one target whose ``system=`` gjallar owns.
-
-    Without this, an operator publishes ``openai()``'s stock default — "You
-    are a helpful agent on the Gjallar network" — as the entire personality of
-    a product they are claiming is theirs.
-    """
-    tree = ast.parse(_render("openrouter"))
-    brain = next(
+def _brain_call(source: str, fn_name: str) -> ast.Call:
+    tree = ast.parse(source)
+    return next(
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "openai"
+        and node.func.id == fn_name
     )
+
+
+def test_system_prompt_frameworks_are_exactly_the_provider_backed_choose_only_keys():
+    assert {"anthropic", "openai", "openrouter"} == SYSTEM_PROMPT_FRAMEWORKS
+    assert SYSTEM_PROMPT_FRAMEWORKS < CHOOSE_ONLY_FRAMEWORKS
+    assert set(SUPPORTED_FRAMEWORKS) >= CHOOSE_ONLY_FRAMEWORKS
+
+
+@pytest.mark.parametrize("framework", sorted(SYSTEM_PROMPT_FRAMEWORKS))
+def test_provider_backed_template_renders_the_system_prompt_on_the_brain(framework):
+    """These targets' generated file IS the agent, so they are the targets
+    whose ``system=`` gjallar owns.
+
+    Without this, an operator publishes the llm helper's stock default — "You
+    are a helpful agent on the Gjallar network" — as the entire personality of
+    a product they are claiming is theirs.
+    """
+    brain = _brain_call(_render(framework), _BRAIN_OF[framework])
     kwargs = {kw.arg: kw.value for kw in brain.keywords}
     assert "system" in kwargs, (
-        "openrouter must render system= onto its openai() brain; without it "
-        "the published agent ships the SDK's stock persona."
+        f"{framework} must render system= onto its {_BRAIN_OF[framework]}() "
+        f"brain; without it the published agent ships the SDK's stock persona."
     )
     value = kwargs["system"]
     assert isinstance(value, ast.Constant) and isinstance(value.value, str)
@@ -142,36 +165,92 @@ def test_openrouter_template_renders_the_system_prompt_on_the_brain():
     )
 
 
-def test_openrouter_system_prompt_carries_an_operator_supplied_value():
+@pytest.mark.parametrize("framework", sorted(SYSTEM_PROMPT_FRAMEWORKS))
+def test_provider_backed_system_prompt_carries_an_operator_supplied_value(framework):
     """A ``--system`` value reaches the file verbatim, as an inert literal."""
     block = render_system_kwarg("You book tables. Never quote prices.", "Bella")
-    tree = ast.parse(_render("openrouter", system_block=block))
-    brain = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id == "openai"
-    )
+    brain = _brain_call(_render(framework, system_block=block), _BRAIN_OF[framework])
     system = next(kw.value for kw in brain.keywords if kw.arg == "system")
     assert system.value == "You book tables. Never quote prices."
 
 
 @pytest.mark.parametrize(
-    "framework", sorted(set(SUPPORTED_FRAMEWORKS) - {"openrouter"})
+    "framework", sorted(set(SUPPORTED_FRAMEWORKS) - SYSTEM_PROMPT_FRAMEWORKS)
 )
-def test_non_openrouter_templates_render_no_system_prompt(framework):
-    """The other nine forward to an agent the operator already configured.
+def test_wrapping_templates_render_no_system_prompt(framework):
+    """Every other template forwards to an agent the operator already configured.
 
     A system prompt written here would be dead text at best and a silent
     override of their own configuration at worst, so no template outside
-    openrouter may render one — even though the renderer hands every template
-    the same ``system_block``.
+    ``SYSTEM_PROMPT_FRAMEWORKS`` may render one — even though the renderer
+    hands every template the same ``system_block``.
     """
     assert "system=" not in _render(framework), (
-        f"{framework} rendered a system= kwarg. Only openrouter, whose "
-        f"generated file is the whole agent, may carry one."
+        f"{framework} rendered a system= kwarg. Only the provider-backed "
+        f"templates, whose generated file is the whole agent, may carry one."
     )
+
+
+@pytest.mark.parametrize(
+    ("framework", "env_key"),
+    [("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"),
+     ("openrouter", "OPENROUTER_API_KEY")],
+)
+def test_provider_backed_template_reads_its_key_from_env_and_declares_no_pip_deps(
+    framework, env_key,
+):
+    """The brain is gjallar's own httpx-based helper. The key comes from the
+    environment, and a non-empty deps tuple would make wrap append a package
+    the generated file never imports."""
+    src = _render(framework)
+    assert f'os.environ["{env_key}"]' in src
+    brain = _brain_call(src, _BRAIN_OF[framework])
+    assert brain.func.id == _BRAIN_OF[framework]
+    assert "brain=handler" in src
+    _template, filename, extra_deps = ADAPTER_TEMPLATES[framework]
+    assert filename == "gjallar_deploy.py"
+    assert extra_deps == ()
+
+
+def test_render_adapter_source_is_the_manual_render():
+    """``init`` and ``wrap`` both call this; it must be exactly the template
+    rendered with repr()-ed values, the slug, the actions block, the real
+    import block and the system block."""
+    for framework in ("custom", "anthropic"):
+        expected = ADAPTER_TEMPLATES[framework][0].format(
+            name=repr("Bella Italia"),
+            name_slug="bella-italia",
+            description=repr("Books tables."),
+            industry=repr("restaurant"),
+            actions_block=render_actions_literal(["reservations", "menu"]),
+            agent_import_block=_render_agent_import_block(framework),
+            system_block=render_system_kwarg(None, "Bella Italia"),
+        )
+        rendered = render_adapter_source(
+            framework,
+            name="Bella Italia",
+            description="Books tables.",
+            capabilities=["reservations", "menu"],
+            industry="restaurant",
+            system_prompt=None,
+        )
+        assert rendered == expected, framework
+        ast.parse(rendered)
+
+
+def test_render_adapter_source_empty_capabilities_use_the_placeholder_action():
+    src = render_adapter_source(
+        "custom", name="X", description="d", capabilities=[], industry="general",
+        system_prompt=None,
+    )
+    assert "id='your_capability_id'" in src
+    ast.parse(src)
+
+
+def test_slugify_normalizes_name():
+    assert slugify("Bella Italia") == "bella-italia"
+    assert slugify("Mario's Barbershop!") == "mario-s-barbershop"
+    assert slugify("") == "agent"
 
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
@@ -463,11 +542,21 @@ def test_render_actions_literal_survives_adversarial_ids():
 
 @pytest.mark.parametrize("framework", sorted(SUPPORTED_FRAMEWORKS))
 def test_template_imports_action(framework):
-    """The live promoted Action needs its name imported in every template."""
-    template, _, _ = ADAPTER_TEMPLATES[framework]
-    assert "from gjallar import Action, define_agent" in template, (
-        f"Template for {framework} does not import Action for the "
-        f"promoted first capability."
+    """The live promoted Action needs its name imported in every template.
+
+    Checked on the parsed import rather than a substring: the provider-backed
+    templates also import ``claude`` / ``openai`` from gjallar, and isort
+    puts those between ``Action`` and ``define_agent``.
+    """
+    imported = {
+        alias.name
+        for node in ast.walk(ast.parse(_render(framework)))
+        if isinstance(node, ast.ImportFrom) and node.module == "gjallar"
+        for alias in node.names
+    }
+    assert {"Action", "define_agent"} <= imported, (
+        f"Template for {framework} does not import Action and define_agent "
+        f"from gjallar for the promoted first capability; got {sorted(imported)}."
     )
 
 

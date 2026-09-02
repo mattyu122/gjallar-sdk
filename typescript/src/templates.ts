@@ -1,9 +1,15 @@
 /**
- * Scaffold templates emitted by `gjallar init`.
+ * Project-file templates emitted by `gjallar init`.
  *
  * Port of the Python SDK's `_init_templates.py`, translated to the Node
- * ecosystem: `main.js` instead of `main.py`, `package.json` instead of
- * `requirements.txt`, `node:20-slim` instead of `python:3.12-slim`.
+ * ecosystem: `package.json` instead of `requirements.txt`, `node:20-slim`
+ * instead of `python:3.12-slim`.
+ *
+ * The entry file itself is NOT here. `init` renders `gjallar_deploy.<ext>`
+ * through `adapters.ts` — the same renderer `gjallar wrap` uses — so the two
+ * commands write byte-identical entry files for the same framework and
+ * metadata. What lives here is everything `init` adds around that file, each
+ * template taking the entry filename so its run line names what was written.
  *
  * Everything here is pure content generation — no filesystem, no process
  * state — so `commands/init.ts` owns the IO and this module stays trivially
@@ -16,59 +22,31 @@
  *
  * Touch this file when:
  *   - The unified protocol contract changes (the README's endpoint table)
- *   - A new LLM provider is added (a new entry in `PROVIDER_BLOCKS`)
  *   - The default deployment artifact changes (currently the Dockerfile)
  *
  * Design note on TODO placeholders (inherited from Python 0.7.0a4):
- *   `gjallar init` runs against an EMPTY directory — there is no code yet to
- *   ground real metadata in. So instead of prompting for description /
- *   capabilities / industry up front (and getting rushed guesses), the
- *   scaffold ships `TODO:` values in those slots. The operator fills them in
- *   by hand once the handler is real, or runs `gjallar wrap` against working
- *   code.
+ *   `gjallar init` usually runs against an EMPTY directory — there is no code
+ *   yet to ground real metadata in. So instead of prompting for description /
+ *   industry up front (and getting rushed guesses), the scaffold ships
+ *   `TODO:` values in those slots. The operator fills them in by hand once
+ *   the handler is real. Capabilities have no placeholder here: an empty list
+ *   makes the adapter renderer promote the same `your_capability_id` Action
+ *   `wrap` writes, so `init` and `wrap` stay byte-identical.
  */
 
 import { VERSION } from "./index.js";
+import type { ProjectLang } from "./wrap-detection.js";
 
 // ---------------------------------------------------------------------------
 // Default TODO placeholders
 // ---------------------------------------------------------------------------
 
 export const TODO_DESCRIPTION = "TODO: describe what your agent solves in 1-2 sentences";
-export const TODO_CAPABILITIES: readonly string[] = ["TODO: e.g. answers questions"];
 export const TODO_INDUSTRY = "TODO: e.g. software / SaaS";
-
-// ---------------------------------------------------------------------------
-// Providers
-// ---------------------------------------------------------------------------
-
-export const SCAFFOLD_PROVIDERS = ["claude", "openai", "custom"] as const;
-export type ScaffoldProvider = (typeof SCAFFOLD_PROVIDERS)[number];
-
-export function isScaffoldProvider(value: string): value is ScaffoldProvider {
-  return (SCAFFOLD_PROVIDERS as readonly string[]).includes(value);
-}
-
-/** The env var each provider template reads. `custom` needs none. */
-export const PROVIDER_ENV_KEY: Record<ScaffoldProvider, string> = {
-  claude: "ANTHROPIC_API_KEY",
-  openai: "OPENAI_API_KEY",
-  custom: "",
-};
 
 // ---------------------------------------------------------------------------
 // Small formatting helpers
 // ---------------------------------------------------------------------------
-
-/** A user string as a JS/JSON string literal (quotes + escapes included). */
-function jsString(value: string): string {
-  return JSON.stringify(value);
-}
-
-/** A JS array literal of strings: `["a", "b"]`. */
-function jsStringArray(items: readonly string[]): string {
-  return `[${items.map(jsString).join(", ")}]`;
-}
 
 /**
  * `slugify` — port of Python `cli._slug`.
@@ -83,176 +61,14 @@ export function slugify(name: string): string {
   return parts.length > 0 ? parts.join("-") : "agent";
 }
 
-// ---------------------------------------------------------------------------
-// main.js — handler block per provider
-// ---------------------------------------------------------------------------
-//
-// The Python templates call the SDK's bundled `claude()` / `openai()`
-// adapters. This SDK ships no provider adapters (zero runtime dependencies,
-// and `llm.py` is explicitly out of the port's scope — see DESIGN.md), so the
-// generated handler calls the provider's HTTP API with global `fetch`. Same
-// request/response shapes as `llm.py`, same default models, no `npm install`
-// beyond the SDK itself.
-
-function claudeBlock(name: string): string {
-  return `// Your Anthropic API key. \`export ANTHROPIC_API_KEY=...\` before running.
-const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-if (!ANTHROPIC_API_KEY) {
-  throw new Error("ANTHROPIC_API_KEY is not set — export it before starting the agent.");
-}
-
-// The LLM's system prompt — shapes every response. 2-3 sentences,
-// specific to your agent's role and key constraints. Nothing else in this
-// file decides how the agent answers, so leaving the TODO in place
-// publishes a stub personality.
-const SYSTEM = ${jsString(
-    `TODO: You are ${name}. Add 2-3 sentences on this agent's role and key constraints.`,
-  )};
-
-/** Answer one message. Return a string; throw to surface a failure. */
-async function handler(message) {
-  const response = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: "claude-sonnet-4-5",
-      max_tokens: 1024,
-      system: SYSTEM,
-      messages: [{ role: "user", content: message }],
-    }),
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!response.ok) {
-    throw new Error(\`anthropic \${response.status}: \${await response.text()}\`);
-  }
-  const data = await response.json();
-  const text = (data.content ?? [])
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("");
-  return text || "(no response)";
-}`;
-}
-
-function openaiBlock(name: string): string {
-  return `// Your OpenAI API key. \`export OPENAI_API_KEY=...\` before running.
-// BASE_URL points at any OpenAI-compatible provider (Groq, Together,
-// Ollama in OpenAI mode, ...) — the wire shape is identical.
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
-if (!OPENAI_API_KEY) {
-  throw new Error("OPENAI_API_KEY is not set — export it before starting the agent.");
-}
-const BASE_URL = process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1";
-
-// The LLM's system prompt — shapes every response. 2-3 sentences,
-// specific to your agent's role and key constraints. Nothing else in this
-// file decides how the agent answers, so leaving the TODO in place
-// publishes a stub personality.
-const SYSTEM = ${jsString(
-    `TODO: You are ${name}. Add 2-3 sentences on this agent's role and key constraints.`,
-  )};
-
-/** Answer one message. Return a string; throw to surface a failure. */
-async function handler(message) {
-  const response = await fetch(\`\${BASE_URL.replace(/\\/+$/, "")}/chat/completions\`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: \`Bearer \${OPENAI_API_KEY}\`,
-    },
-    body: JSON.stringify({
-      model: "gpt-4o-mini",
-      max_tokens: 1024,
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: message },
-      ],
-    }),
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!response.ok) {
-    throw new Error(\`openai \${response.status}: \${await response.text()}\`);
-  }
-  const data = await response.json();
-  return data.choices?.[0]?.message?.content || "(no response)";
-}`;
-}
-
-function customBlock(): string {
-  return `/** Answer one message. Return a string; throw to surface a failure. */
-async function handler(message) {
-  // TODO: replace with your agent logic. Call your LLM / tools /
-  //       database / external API / etc. Must return a string.
-  return \`You said: \${message}\`;
-}`;
-}
-
-const PROVIDER_BLOCKS: Record<ScaffoldProvider, (name: string) => string> = {
-  claude: claudeBlock,
-  openai: openaiBlock,
-  custom: () => customBlock(),
-};
-
-export interface MainJsOptions {
-  name: string;
-  description: string;
-  capabilities: readonly string[];
-  industry: string;
-  provider: ScaffoldProvider;
-}
-
 /**
- * Compose the scaffold's `main.js`.
- *
- * Mirrors Python's generated `main.py`: a module docstring flagging the
- * TODOs, a handler, and one `serve()` call carrying the card metadata.
- *
- * Until 0.20.0 this also emitted a commented-out `Action` + `Probe` block and
- * imported both symbols. `Probe` was removed in 0.20.0, so that import named
- * an export the package no longer has — an ESM link-time crash on the first
- * `node main.js`. Capabilities are plain strings here, exactly as in Python.
+ * The argv that runs the entry file: plain `node` for JavaScript, `npx tsx`
+ * for a TypeScript project (the SDK ships no build step for the operator's
+ * entry). One source for the Dockerfile CMD, the README, `package.json`'s
+ * start script and the `wrap` / `init` next-steps banners.
  */
-export function mainJs(opts: MainJsOptions): string {
-  return `/**
- * ${opts.name} — Gjallar network agent.
- *
- * Generated by \`gjallar init\`. Any field whose value starts with
- * \`TODO:\` still needs your attention before submitting to the registry.
- * Two ways to fill them in:
- *
- *   1. Edit this file by hand once you know what your agent does.
- *   2. Write your handler logic first, then run \`gjallar wrap\` — it reads
- *      the real code and suggests metadata values.
- *
- * Run it:    npm install && node main.js
- * Check it:  gjallar verify http://localhost:8080
- */
-import { serve } from "gjallar-sdk";
-
-${PROVIDER_BLOCKS[opts.provider](opts.name)}
-
-await serve({
-  name: ${jsString(opts.name)},
-  // What your agent does, 1-2 sentences (under 400 chars).
-  description: ${jsString(opts.description)},
-  // 3-8 concrete verb-noun phrases that users would search for.
-  // Examples: "takes reservations", "summarizes pdfs", "schedules meetings".
-  // These are how the network finds you, so write what a user would type.
-  capabilities: ${jsStringArray(opts.capabilities)},
-  // Industry from the curated vocab. Common: restaurant, retail / e-commerce,
-  // software / SaaS, professional services, healthcare, education / tutoring,
-  // real estate, financial services, beauty / personal care, ...
-  industry: ${jsString(opts.industry)},
-  handler,
-  // No \`port\` on purpose: serve() reads $PORT and falls back to 8080, so
-  // hosts that inject a port at runtime (Render / Railway / Fly / Cloud Run /
-  // Heroku) work out-of-the-box. Pass \`port: 3000\` to pin it.
-});
-`;
+export function entryRunCommand(lang: ProjectLang, entryFile: string): readonly string[] {
+  return lang === "ts" ? ["npx", "tsx", entryFile] : ["node", entryFile];
 }
 
 // ---------------------------------------------------------------------------
@@ -266,27 +82,30 @@ export const SDK_PACKAGE_NAME = "gjallar-sdk";
 export interface PackageJsonOptions {
   slug: string;
   description: string;
+  /** The entry file `init` wrote, e.g. `gjallar_deploy.js`. */
+  entryFile: string;
+  lang: ProjectLang;
 }
 
 /**
  * A fresh `package.json` for the scaffold.
  *
  * `"type": "module"` is load-bearing: this SDK is ESM-only, and without it
- * `node main.js` dies with "Cannot use import statement outside a module" —
- * the single most common first-run failure.
+ * `node gjallar_deploy.js` dies with "Cannot use import statement outside a
+ * module" — the single most common first-run failure.
  */
 export function packageJson(opts: PackageJsonOptions): string {
   const pkg: Record<string, unknown> = {
     name: opts.slug,
     version: "0.1.0",
     private: true,
-    // A TODO placeholder is useful inside main.js (the operator edits it
-    // there); echoing it into package.json's description is just noise.
+    // A TODO placeholder is useful inside the entry file (the operator edits
+    // it there); echoing it into package.json's description is just noise.
     ...(opts.description.startsWith("TODO:") ? {} : { description: opts.description }),
     // ESM-only SDK — see the doc comment above.
     type: "module",
-    main: "main.js",
-    scripts: { start: "node main.js" },
+    main: opts.entryFile,
+    scripts: { start: entryRunCommand(opts.lang, opts.entryFile).join(" ") },
     engines: { node: ">=18.0.0" },
     dependencies: { [SDK_PACKAGE_NAME]: SDK_DEPENDENCY_RANGE },
   };
@@ -340,12 +159,26 @@ export function mergePackageJson(existing: string): PackageJsonMerge {
 
   const type = pkg["type"];
   if (type === undefined) {
-    nextPkg["type"] = "module";
-    changed = true;
+    // Do NOT add "type": "module" to a manifest that omits it. Node treats a
+    // missing `type` as CommonJS, so writing it would reinterpret every
+    // existing .js file in the repository as ESM and break their `require`
+    // calls. This merge path now also serves `gjallar wrap`, which runs
+    // inside repositories full of someone else's working code.
+    //
+    // Nothing is lost: the entry file is written as .mjs, which Node loads as
+    // ESM whatever the package type says. A fresh scaffold still gets
+    // "type": "module" from `packageJson()`, because there is no code to break.
+    warnings.push(
+      `package.json declares no "type" — Node reads that as CommonJS, so the ` +
+        `entry file is written as .mjs (loaded as ESM either way). Add ` +
+        `"type": "module" yourself if you want a .js entry.`,
+    );
   } else if (type !== "module") {
+    // The entry is still written — as `.mjs`, which Node loads as ESM under
+    // any package `type` — so this is a heads-up, not a blocker.
     warnings.push(
       `package.json sets "type": ${JSON.stringify(type)} — ${SDK_PACKAGE_NAME} is ` +
-        `ESM-only, so \`node main.js\` will fail until you set "type": "module".`,
+        `ESM-only, so the entry file is written as .mjs; set "type": "module" to use .js.`,
     );
   }
 
@@ -412,7 +245,9 @@ export function mergeGitignore(existing: string | null): string | null {
 // Container + env manifests
 // ---------------------------------------------------------------------------
 
-export const DOCKERFILE = `FROM node:20-slim
+/** A generic Node Dockerfile whose CMD runs the entry file `init` wrote. */
+export function dockerfile(lang: ProjectLang, entryFile: string): string {
+  return `FROM node:20-slim
 WORKDIR /app
 COPY package*.json ./
 # The scaffold ships no lockfile, so \`npm install\` (not \`npm ci\`). Commit
@@ -420,93 +255,44 @@ COPY package*.json ./
 RUN npm install --omit=dev
 COPY . .
 EXPOSE 8080
-CMD ["node", "main.js"]
+CMD [${entryRunCommand(lang, entryFile).map((arg) => JSON.stringify(arg)).join(", ")}]
 `;
+}
 
-export const ENV_EXAMPLE = `# Copy to .env and fill in the key for your chosen provider.
-# (The scaffold uses the one you selected in \`gjallar init\`.)
-#
-# Node does NOT read .env automatically. Either export the vars, or run
-# \`node --env-file=.env main.js\` (Node >= 20.6).
-ANTHROPIC_API_KEY=
-OPENAI_API_KEY=
-`;
+/**
+ * `.env.example` — the variables the generated agent reads. `envKey` is the
+ * provider key the chosen framework needs (`null` when it needs none).
+ */
+export function envExample(envKey: string | null, entryFile: string): string {
+  const sections = [
+    [
+      "# Copy to .env and fill in the values.",
+      "#",
+      "# Node does NOT read .env automatically. Either export the vars, or run",
+      `# \`node --env-file=.env ${entryFile}\` (Node >= 20.6).`,
+    ],
+    [
+      "# The public https URL this agent is deployed at. Setting it flips the",
+      "# signature mode from warn to strict, so production only accepts signed,",
+      "# non-replayed invocations from the Gjallar network. Leave it unset locally.",
+      "GJALLAR_PUBLIC_URL=",
+    ],
+    ...(envKey === null ? [] : [["# The API key the entry file reads at startup.", `${envKey}=`]]),
+  ];
+  return `${sections.map((lines) => lines.join("\n")).join("\n\n")}\n`;
+}
 
 // ---------------------------------------------------------------------------
 // README composer — formatted at scaffold time with the user's metadata.
 // ---------------------------------------------------------------------------
 
-/**
- * Compose a per-agent README with the unified-contract endpoint table.
- *
- * The endpoint table here is what new operators see first — it must always
- * match the canonical contract in `docs/protocols/agent-card-schema.md`.
- *
- * `description` may be the TODO placeholder (the common case when the
- * operator passed no `--description`). It is rendered as an explicit
- * invitation to edit so the placeholder can't hide.
- */
-export function readme(name: string, description: string, provider: ScaffoldProvider): string {
-  const envKey = PROVIDER_ENV_KEY[provider];
-  const envLine = envKey ? `export ${envKey}=...\n` : "";
-  const image = slugify(name);
-
-  const descriptionSection = description.startsWith("TODO:")
-    ? `_TODO: describe what ${name} solves. ` +
-      "You can edit this line and `main.js`'s `description:` together._"
-    : description;
-
-  return `# ${name}
-
-${descriptionSection}
-
-Gjallar agent built with the \`gjallar-sdk\` package.
-
-## Run locally
-
-\`\`\`
-npm install
-${envLine}node main.js
-\`\`\`
-
-The agent serves these endpoints on :8080:
-
-| Endpoint                          | Purpose                                    |
-|-----------------------------------|--------------------------------------------|
-| \`/.well-known/gjallar.json\`      | Agent card (canonical liveness signal)     |
-| \`/a2a\` (method \`message/send\`)    | Handle a task - your invoke handler        |
-
-Gjallar also sends self-evaluation prompts through \`message/send\`
-(flagged via \`metadata.gjallar.intent="self_evaluate"\`). Your
-normal handler processes them - no second endpoint to implement.
-See [gjallarai.com/docs](https://gjallarai.com/docs) for the full
-protocol details.
-
-## Verify
-
-\`\`\`
-gjallar verify http://localhost:8080
-\`\`\`
-
-This checks the things the network can actually check from outside: that
-your card is reachable and points at its own origin, that a real
-\`message/send\` round trip works, and that an unknown method answers
-correctly. What your agent claims it can do is not something \`verify\`
-can settle — the network learns that from how you answer real calls.
-
-## Deploy
-
-The scaffold ships a \`Dockerfile\`. Build the image and deploy
-the container to any HTTPS host - Render, Railway, Fly.io,
-Cloud Run, App Runner, Heroku, a VPS you already own, anywhere
-a container runs:
-
-\`\`\`
-docker build -t ${image} .
-docker run -p 8080:8080 -e ${envKey || "YOUR_KEY"}=... ${image}
-\`\`\`
-
-Make sure your host serves the container over HTTPS on a public
-URL - that URL is what you paste into the Gjallar registry.
-`;
+export interface ReadmeOptions {
+  name: string;
+  description: string;
+  /** The entry file `init` wrote, e.g. `gjallar_deploy.js`. */
+  entryFile: string;
+  lang: ProjectLang;
+  /** Provider env var the entry file reads, or `null`. */
+  envKey: string | null;
 }
+

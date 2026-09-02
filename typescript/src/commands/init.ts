@@ -1,16 +1,26 @@
 /**
- * `gjallar init` — scaffold a NEW agent project.
+ * `gjallar init` — scaffold an agent project.
  *
  * Port of the Python SDK's `_init_cmd.py`, translated to the Node ecosystem.
- * The command logic (target-directory rules, refuse-to-clobber, the
- * redirect-to-`wrap` guard, the TODO-placeholder metadata policy) is
- * preserved; the emitted artifacts are Node's: `main.js`, `package.json`
- * (with the load-bearing `"type": "module"`), a Node `.gitignore`, a
- * `node:20-slim` Dockerfile.
+ *
+ * `init` and `wrap` write the SAME entry file: `gjallar_deploy.<ext>`,
+ * rendered by `adapters.ts` from the same framework table, so the two are
+ * byte-identical for the same framework and metadata. `init` differs only by
+ * additionally writing, when absent, the project files around it —
+ * `package.json` (merged, never overwritten), `.gitignore` (appended),
+ * `Dockerfile` and `.env.example` — each naming the entry file that
+ * was actually written.
+ *
+ * `init` is additive and idempotent: it never overwrites a file that exists,
+ * so re-running it is a no-op that reports what it kept, and running it inside
+ * an existing Node project drops the entry file in place (with framework
+ * detection) exactly as `wrap` would, then fills in the missing project
+ * files. `--force-new` scaffolds into a fresh subdirectory instead.
  *
  * Public surface:
  *   - `looksEmpty(dir)`            — directory-emptiness check, ignores dotfiles
  *   - `detectExistingProject(dir)` — heuristic for "this is already a Node project"
+ *   - `PROVIDER_ALIASES`           — the deprecated `--provider` → `--framework` map
  *   - `cmdInit(args)`              — main entry point (returns the exit code)
  */
 
@@ -23,25 +33,30 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline/promises";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 
 import {
-  DOCKERFILE,
-  ENV_EXAMPLE,
-  PROVIDER_ENV_KEY,
-  SCAFFOLD_PROVIDERS,
-  TODO_CAPABILITIES,
+  ADAPTER_BASENAME,
+  ADAPTER_TEMPLATES,
+  SUPPORTED_FRAMEWORKS,
+  isSupportedFramework,
+  renderAdapter,
+} from "../adapters.js";
+import type { FrameworkId } from "../adapters.js";
+import {
   TODO_DESCRIPTION,
   TODO_INDUSTRY,
-  isScaffoldProvider,
-  mainJs,
+  dockerfile,
+  entryRunCommand,
+  envExample,
   mergeGitignore,
   mergePackageJson,
   packageJson,
-  readme,
   slugify,
 } from "../templates.js";
-import type { ScaffoldProvider } from "../templates.js";
+import { inspectProject } from "../wrap-detection.js";
+import type { ProjectProfile } from "../wrap-detection.js";
+import { installCommand, resolveFramework } from "./wrap.js";
 
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
@@ -53,6 +68,23 @@ const EXIT_NO_INPUT = 130;
 /** Source extensions that mark a directory as "already a JS/TS project". */
 const SOURCE_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 
+/**
+ * The deprecated `--provider` values and the table key each one means. Kept
+ * for one release so existing scripts keep working; `cmdInit` prints a
+ * deprecation line when it is used.
+ */
+export const PROVIDER_ALIASES: Readonly<Record<string, FrameworkId>> = {
+  claude: "anthropic",
+  openai: "openai",
+  custom: "custom",
+};
+
+/**
+ * What `init` falls back to when nothing was asked for and nothing was
+ * detected: the old default provider (`claude`), through the alias table.
+ */
+const DEFAULT_FRAMEWORK: FrameworkId = "anthropic";
+
 /** Ask the operator for a value. Injectable so tests never touch stdin. */
 export type PromptFn = (message: string, defaultValue: string) => Promise<string>;
 
@@ -62,11 +94,19 @@ export interface InitArgs {
   /** Comma-separated, mirroring Python's `--capabilities`. */
   capabilities?: string | null;
   industry?: string | null;
-  /** `claude` | `openai` | `custom`. */
+  /** `--framework` — any adapter table key. */
+  framework?: string | null;
+  /** `--provider` — deprecated alias for `--framework` (see `PROVIDER_ALIASES`). */
   provider?: string | null;
-  /** Target directory (default: cwd when empty, else the name's slug). */
+  /** Target directory (default: cwd, or the name's slug — see `resolveTarget`). */
   dir?: string | null;
   forceNew?: boolean;
+  /** `--out` — entry file path (default: the adapter table's filename). */
+  out?: string | null;
+  /** `--force` — overwrite the entry file if it already exists. */
+  force?: boolean;
+  /** `--dry-run` — report what would be written, without writing it. */
+  dryRun?: boolean;
   /** Base directory the command resolves against. Defaults to `process.cwd()`. */
   cwd?: string;
   /** Interactive prompt implementation. Defaults to a readline prompt. */
@@ -100,9 +140,9 @@ export function looksEmpty(dir: string): boolean {
  * Return a short human-readable reason if `dir` already looks like a Node
  * project, else `null`.
  *
- * Used to redirect the operator to `gjallar wrap` when `init` would otherwise
- * create a nested scaffold inside an existing codebase. Deliberately
- * conservative — only obvious signals, never a stray file:
+ * An existing project is scaffolded IN PLACE (the entry file lands next to
+ * the code, as `wrap` would put it) rather than in a nested subdirectory.
+ * Deliberately conservative — only obvious signals, never a stray file:
  *
  *   - `package.json` naming a package or declaring dependencies
  *   - a top-level `.js`/`.mjs`/`.cjs`/`.ts` source file (Python: a `.py` file)
@@ -155,6 +195,51 @@ export function detectExistingProject(dir: string): string | null {
   return null;
 }
 
+interface Target {
+  path: string;
+  /** `path` is the directory the operator ran the command in. */
+  isCwd: boolean;
+  /** What to print — `--dir` verbatim, or the slug. */
+  display: string;
+  /** Why the cwd was treated as an existing project, if it was. */
+  detected: string | null;
+}
+
+/**
+ * Target directory rules, in order (identical to Python's):
+ *
+ *   1. `--dir` wins.
+ *   2. `--force-new` starts a fresh subdirectory named after the agent's slug.
+ *   3. otherwise the current directory, whatever it already holds.
+ *
+ * Rule 3 used to be conditional: a cwd that was neither empty nor a
+ * recognised Node project got a `<slug>/` subdirectory. That put the scaffold
+ * somewhere an operator wrapping their own agent would not look, and Python
+ * never did it. The command is additive, so a non-empty directory is not a
+ * reason to go somewhere else.
+ */
+function resolveTarget(args: InitArgs, baseDir: string, slug: string): Target {
+  // Matches Python exactly: --dir wins, --force-new starts a fresh
+  // subdirectory, everything else lands in the current directory whatever it
+  // already contains. The command is additive, so "this directory has files
+  // in it" is not a reason to go somewhere else — it used to silently drop
+  // the scaffold into a slug subdirectory, which is not where an operator
+  // wrapping their existing agent expects it.
+  if (args.dir) {
+    const path = resolve(baseDir, args.dir);
+    return { path, isCwd: path === baseDir, display: args.dir, detected: null };
+  }
+  if (args.forceNew) {
+    return { path: resolve(baseDir, slug), isCwd: false, display: slug, detected: null };
+  }
+  return {
+    path: baseDir,
+    isCwd: true,
+    display: ".",
+    detected: detectExistingProject(baseDir),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Prompting
 // ---------------------------------------------------------------------------
@@ -184,6 +269,59 @@ const readlinePrompt: PromptFn = async (message, defaultValue) => {
   }
 };
 
+function printNoInputGuidance(): void {
+  print();
+  print("  no interactive terminal — pass the values as flags:");
+  print(`    gjallar init --name "My Agent" --framework ${DEFAULT_FRAMEWORK}`);
+  print();
+}
+
+// ---------------------------------------------------------------------------
+// Framework selection
+// ---------------------------------------------------------------------------
+
+/**
+ * The framework the operator asked for by flag, before validation: the
+ * `--framework` value, else the deprecated `--provider` mapped through
+ * `PROVIDER_ALIASES` (printing one deprecation line), else `null`. Returns an
+ * exit code for a `--provider` value the alias table does not know.
+ */
+function requestedFramework(args: InitArgs): string | number | null {
+  if (args.framework) return args.framework;
+  if (!args.provider) return null;
+  const provider = args.provider.toLowerCase();
+  const mapped = PROVIDER_ALIASES[provider];
+  if (mapped === undefined) {
+    print(
+      `  error: unknown provider '${provider}'. ` +
+        `use --framework <${SUPPORTED_FRAMEWORKS.join("|")}>.`,
+    );
+    return 1;
+  }
+  print(
+    `  --provider is deprecated and will be removed in the next release; ` +
+      `use --framework ${mapped}.`,
+  );
+  return mapped;
+}
+
+/**
+ * Ask which framework to scaffold when nothing was requested or detected.
+ * Only the choose-only keys are offered — by the time we get here detection
+ * has found no framework, so those are the realistic answers — but any table
+ * key (or a deprecated provider name) is accepted.
+ */
+async function promptFramework(prompt: PromptFn): Promise<FrameworkId | number> {
+  const answer = (await prompt("Framework (anthropic/openai/custom)", DEFAULT_FRAMEWORK))
+    .toLowerCase();
+  const key = PROVIDER_ALIASES[answer] ?? answer;
+  if (!isSupportedFramework(key)) {
+    print(`  error: unknown framework '${answer}'. use ${SUPPORTED_FRAMEWORKS.join(", ")}.`);
+    return 1;
+  }
+  return key;
+}
+
 // ---------------------------------------------------------------------------
 // File emission
 // ---------------------------------------------------------------------------
@@ -195,9 +333,9 @@ type WriteOutcome = "written" | "skipped" | "updated";
  * Write `content` to `path` unless a file is already there.
  *
  * Python writes unconditionally because its target directory is always empty.
- * Ours can be non-empty in exactly one case — `--dir .` inside a directory
- * the operator chose — and clobbering their `README.md` (or, worse, their
- * `main.js`) there is not a scaffolding step, it's data loss.
+ * Ours can hold the operator's own files — an existing project, a re-run —
+ * and clobbering their `README.md` (or, worse, their entry file) there is
+ * not a scaffolding step, it's data loss.
  */
 function writeIfAbsent(path: string, content: string): WriteOutcome {
   if (existsSync(path)) return "skipped";
@@ -205,13 +343,22 @@ function writeIfAbsent(path: string, content: string): WriteOutcome {
   return "written";
 }
 
-/** Create or fold into `package.json`; returns the outcome + any warnings. */
+/**
+ * Create or fold into `package.json`; returns the outcome + any warnings.
+ *
+ * A fresh manifest declares `"type": "module"`, so the entry it names is
+ * `.js` (`.ts` under a tsconfig) — the same answer `inspectProject()` gives
+ * once the file exists.
+ */
 function emitPackageJson(
-  path: string,
+  target: string,
   opts: { slug: string; description: string },
 ): { outcome: WriteOutcome; warnings: readonly string[] } {
+  const path = join(target, "package.json");
   if (!existsSync(path)) {
-    writeFileSync(path, packageJson(opts));
+    const { lang } = inspectProject(target);
+    const entryFile = `${ADAPTER_BASENAME}${lang === "ts" ? ".ts" : ".js"}`;
+    writeFileSync(path, packageJson({ ...opts, entryFile, lang }));
     return { outcome: "written", warnings: [] };
   }
   let existing: string;
@@ -251,32 +398,75 @@ interface ScaffoldOptions {
   description: string;
   capabilities: readonly string[];
   industry: string;
-  provider: ScaffoldProvider;
+  framework: FrameworkId;
+  /** `--out` — entry file path, overriding the adapter table's filename. */
+  out: string | null;
+  /** `--force` — overwrite the entry file if it already exists. */
+  force: boolean;
+}
+
+interface ScaffoldResult {
+  /** The entry file written (or kept), e.g. `gjallar_deploy.js`. */
+  entryFile: string;
+  profile: ProjectProfile;
+  /** Files that were already there and were left untouched. */
+  skipped: readonly string[];
+  /** Operator-facing warnings, so the caller owns all the printing. */
+  warnings: readonly string[];
 }
 
 /**
  * Write the scaffold into `target`.
  *
- * Returns the files that were already there (left untouched) and any
- * operator-facing warnings, so the caller owns all the printing.
+ * `package.json` goes first, deliberately: the entry file's extension follows
+ * the manifest's `"type"` exactly as `wrap` decides it (`.js` under
+ * `"module"`, `.mjs` otherwise), so a fresh scaffold must declare
+ * `"type": "module"` before the project is inspected.
  */
-function emitScaffold(
-  target: string,
-  opts: ScaffoldOptions,
-): { skipped: readonly string[]; warnings: readonly string[] } {
+function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   const skipped: string[] = [];
   const warnings: string[] = [];
   const note = (file: string, outcome: WriteOutcome): void => {
-    if (outcome === "skipped") skipped.push(file);
+    // Say what happened to every file, as Python does. Silence made it
+    // impossible to tell "already had it" from "did not write it".
+    if (outcome === "skipped") {
+      skipped.push(file);
+      print(`  kept   ${file}  (already present, left untouched)`);
+    } else {
+      print(`  wrote  ${file}`);
+    }
   };
+  const { name, description, framework } = opts;
 
-  const { name, description, provider } = opts;
-  // `opts` is a superset of MainJsOptions (it carries `slug` too) — passing it
-  // straight through keeps the field list in one place.
-  note("main.js", writeIfAbsent(join(target, "main.js"), mainJs(opts)));
-
-  const pkg = emitPackageJson(join(target, "package.json"), { slug: opts.slug, description });
+  const pkg = emitPackageJson(target, { slug: opts.slug, description });
   warnings.push(...pkg.warnings);
+
+  const profile = inspectProject(target);
+  const entryFile = opts.out ?? `${ADAPTER_BASENAME}${profile.ext}`;
+  const rendered = renderAdapter(framework, {
+    name,
+    description,
+    industry: opts.industry,
+    capabilities: opts.capabilities,
+    lang: profile.lang,
+  });
+  // Never clobber an operator's agent by default: this runs inside
+  // repositories that already have one, and the entry file is the piece they
+  // edit. --force is the explicit override.
+  // A nested --out (e.g. --out deploy/gjallar_deploy.js) needs its directory
+  // to exist on both paths, not just the --force one.
+  const entryPath = join(target, entryFile);
+  mkdirSync(dirname(entryPath), { recursive: true });
+  if (opts.force) {
+    writeFileSync(entryPath, rendered);
+    print(`  wrote  ${entryFile}`);
+  } else {
+    const outcome = writeIfAbsent(entryPath, rendered);
+    note(entryFile, outcome);
+    if (outcome === "skipped") {
+      print("         pass --force to overwrite it, or --out to write elsewhere.");
+    }
+  }
 
   emitGitignore(join(target, ".gitignore"));
 
@@ -284,59 +474,52 @@ function emitScaffold(
   // Cloud Run, App Runner, Heroku, k8s, a VPS). No provider-specific configs:
   // they bias the operator into one host and clutter the tree for everyone
   // else.
-  note("Dockerfile", writeIfAbsent(join(target, "Dockerfile"), DOCKERFILE));
-  note(".env.example", writeIfAbsent(join(target, ".env.example"), ENV_EXAMPLE));
-  note(
-    "README.md",
-    writeIfAbsent(join(target, "README.md"), readme(name, description, provider)),
-  );
+  const envKey = ADAPTER_TEMPLATES[framework].envKey;
+  note("Dockerfile", writeIfAbsent(join(target, "Dockerfile"), dockerfile(profile.lang, entryFile)));
+  note(".env.example", writeIfAbsent(join(target, ".env.example"), envExample(envKey, entryFile)));
+  // No README. What one would say (what the file is, how to run it, which
+  // key to export) is already in the entry file's header and in the next-steps
+  // below, and a generated README in someone's repository is one more thing to
+  // notice and delete.
 
-  return { skipped, warnings };
+  return { entryFile, profile, skipped, warnings };
 }
 
 // ---------------------------------------------------------------------------
 // Command
 // ---------------------------------------------------------------------------
 
-function printWrapRedirect(detected: string): void {
-  print();
-  print(`  detected existing Node project (${detected})`);
-  print();
-  print("  `gjallar init` scaffolds a NEW project. For existing code,");
-  print("  run `gjallar wrap` instead — it generates a single adapter");
-  print("  file (gjallar_deploy.js) that imports your agent and wires");
-  print("  the Gjallar endpoints. Your existing files stay untouched.");
-  print();
-  print("    gjallar wrap --framework <your-framework>");
-  print();
-  print("  To scaffold a new project here anyway (in a subdirectory),");
-  print("  re-run with --force-new.");
-  print();
-}
+function printNextSteps(target: Target, framework: FrameworkId, result: ScaffoldResult): void {
+  const { entryFile, profile } = result;
+  const envKey = ADAPTER_TEMPLATES[framework].envKey;
+  // The SDK itself is in package.json now; framework packages the entry file
+  // imports may not be.
+  const missing = ADAPTER_TEMPLATES[framework].packages.filter((p) => !profile.deps.has(p));
 
-function printNextSteps(
-  target: string,
-  isCwd: boolean,
-  provider: ScaffoldProvider,
-  envKey: string,
-): void {
   print();
-  if (isCwd) {
+  if (target.isCwd) {
     print("  scaffolded into current directory");
   } else {
-    print(`  scaffolded ${target}/`);
+    print(`  scaffolded ${target.display}/`);
   }
+  // Deliberately goes past "it runs": `verify` and `publish` are the steps
+  // that actually get an agent listed, and they are the ones operators
+  // skipped when the banner stopped at the run command.
   print("  next:");
-  if (!isCwd) print(`    cd ${target}`);
-  print("    npm install");
-  if (envKey) print(`    export ${envKey}=...`);
-  print("    node main.js");
+  let step = 1;
+  if (!target.isCwd) print(`    ${step++}. cd ${target.display}`);
+  print(`    ${step++}. open ${entryFile}: point the brain at your agent and replace every TODO`);
+  print(`    ${step++}. npm install`);
+  if (missing.length > 0) print(`    ${step++}. ${installCommand(profile, missing)}`);
+  if (envKey !== null) print(`    ${step++}. export ${envKey}=...`);
+  print(`    ${step++}. ${entryRunCommand(profile.lang, entryFile).join(" ")}   (leave it running)`);
+  print(`    ${step++}. npx gjallar verify http://localhost:8080   (check it answers)`);
+  print(`    ${step++}. deploy with GJALLAR_PUBLIC_URL=<your https url> set in the agent's environment`);
+  print(`    ${step++}. npx gjallar publish <your https url> --email you@biz.com`);
   print();
-  print("  then, in a second terminal (leave the agent running):");
-  print("    gjallar verify http://localhost:8080");
-  if (provider === "custom") {
+  if (framework === "custom") {
     print();
-    print("  main.js ships an echo handler — replace it with your agent logic.");
+    print(`  ${entryFile} ships an echo handler — replace it with your agent logic.`);
   }
   print();
 }
@@ -344,10 +527,14 @@ function printNextSteps(
 /**
  * Resolve the metadata triple.
  *
- * Defaults to TODO placeholders rather than prompting: `init` runs against an
- * empty directory, so there is no code to ground real values in and asking
- * the operator to invent them produces guesswork. Explicit flags (scripted /
- * CI use) are always honored.
+ * Defaults to TODO placeholders rather than prompting: `init` usually runs
+ * against an empty directory, so there is no code to ground real values in
+ * and asking the operator to invent them produces guesswork. Explicit flags
+ * (scripted / CI use) are always honored.
+ *
+ * Capabilities default to an empty list, not a TODO: `wrap` yields the same
+ * empty list when the flag is omitted, and the adapter renderer promotes it to
+ * the `your_capability_id` Action, so the two commands write one entry file.
  */
 function resolveMetadata(args: InitArgs): {
   description: string;
@@ -355,7 +542,7 @@ function resolveMetadata(args: InitArgs): {
   industry: string;
 } {
   const description = args.description ? args.description : TODO_DESCRIPTION;
-  let capabilities: readonly string[] = TODO_CAPABILITIES;
+  let capabilities: readonly string[] = [];
   if (args.capabilities) {
     const parsed = args.capabilities
       .split(",")
@@ -368,102 +555,85 @@ function resolveMetadata(args: InitArgs): {
 }
 
 /**
- * Generate a fresh agent scaffold.
- *
- * Refuses to run inside an existing Node project (where the operator almost
- * certainly wants `gjallar wrap`). Override with `--force-new` to proceed
- * anyway — the scaffold then lands in a subdirectory named after the agent's
- * slug.
+ * Scaffold an agent project: the `gjallar_deploy` entry file plus the
+ * project files that are not there yet. Never overwrites anything.
  */
 export async function cmdInit(args: InitArgs): Promise<number> {
   const baseDir = resolve(args.cwd ?? process.cwd());
   const prompt = args.prompt ?? readlinePrompt;
 
-  // Redirect to `wrap` when the cwd already looks like a Node project. This
-  // prevents the common surprise where `init` creates a nested subdirectory
-  // inside an existing codebase when the operator wanted to integrate.
-  if (!args.forceNew) {
-    const detected = detectExistingProject(baseDir);
-    if (detected) {
-      printWrapRedirect(detected);
-      return 1;
-    }
-  }
+  print("\n  gjallar init — scaffold an agent project\n");
 
-  print("\n  gjallar init — scaffold a new agent\n");
+  const requested = requestedFramework(args);
+  if (typeof requested === "number") return requested;
 
   let name: string;
-  let providerInput: string;
   try {
     name = args.name || (await prompt("Name", "My Agent"));
-    providerInput = args.provider || (await prompt("LLM (claude/openai/custom)", "claude"));
   } catch (exc) {
     if (exc instanceof NoInputError) {
-      print();
-      print("  no interactive terminal — pass the values as flags:");
-      print('    gjallar init --name "My Agent" --provider claude');
-      print();
+      printNoInputGuidance();
       return EXIT_NO_INPUT;
     }
     throw exc;
   }
 
-  const provider = providerInput.toLowerCase();
-  if (!isScaffoldProvider(provider)) {
-    print(
-      `  error: unknown provider '${provider}'. use ${SCAFFOLD_PROVIDERS.join(", ")}.`,
-    );
-    return 1;
+  const slug = slugify(name);
+  const target = resolveTarget(args, baseDir, slug);
+  if (target.detected !== null) {
+    print(`  detected existing Node project (${target.detected}) — adding the`);
+    print("  Gjallar files here, like `gjallar wrap`. Existing files are kept.");
+  }
+
+  // Explicit flag, else detection in the target directory (the same
+  // resolution `wrap` runs), else ask — defaulting to the old provider.
+  const resolved = resolveFramework(requested, target.path, "init");
+  if (typeof resolved === "number") return resolved;
+  let framework: FrameworkId;
+  if (resolved !== null) {
+    framework = resolved;
+  } else {
+    try {
+      const chosen = await promptFramework(prompt);
+      if (typeof chosen === "number") return chosen;
+      framework = chosen;
+    } catch (exc) {
+      if (exc instanceof NoInputError) {
+        printNoInputGuidance();
+        return EXIT_NO_INPUT;
+      }
+      throw exc;
+    }
   }
 
   const { description, capabilities, industry } = resolveMetadata(args);
 
-  // Target directory rules (same three, in the same order, as Python):
-  //   1. `--dir` wins.
-  //   2. else, an empty-looking cwd (dotfiles don't count) scaffolds in place
-  //      — the `mkdir foo && cd foo && gjallar init` path.
-  //   3. else, a subdirectory named after the agent's slug.
-  const slug = slugify(name);
-  let target: string;
-  if (args.dir) {
-    target = resolve(baseDir, args.dir);
-  } else if (looksEmpty(baseDir)) {
-    target = baseDir;
-  } else {
-    target = resolve(baseDir, slug);
+  if (args.dryRun === true) {
+    print(`  --dry-run: would scaffold ${framework} into ${target.display}`);
+    print("  --dry-run: nothing written. Re-run without --dry-run.\n");
+    return 0;
   }
-  const isCwd = target === baseDir;
-  const displayTarget = args.dir ? args.dir : slug;
 
-  // Writing into the cwd is fine even with dotfiles present — that case is
-  // explicitly allowed. The only hard refusal is a subdirectory that already
-  // exists and holds real content.
-  if (!isCwd && existsSync(target)) {
-    const occupied = readdirSync(target).some((entry) => !entry.startsWith("."));
-    if (occupied) {
-      print(`  error: ${displayTarget} exists and is not empty`);
-      return 1;
-    }
-  }
-  mkdirSync(target, { recursive: true });
-
-  const { skipped, warnings } = emitScaffold(target, {
+  mkdirSync(target.path, { recursive: true });
+  const result = emitScaffold(target.path, {
     name,
     slug,
     description,
     capabilities,
     industry,
-    provider,
+    framework,
+    out: args.out ?? null,
+    force: args.force === true,
   });
 
-  if (skipped.length > 0) {
+  if (result.skipped.length > 0) {
     print();
-    print(`  kept existing ${skipped.join(", ")} (not overwritten)`);
+    print(`  kept existing ${result.skipped.join(", ")} (not overwritten)`);
   }
-  for (const warning of warnings) {
+  for (const warning of result.warnings) {
     print(`  warning: ${warning}`);
   }
 
-  printNextSteps(displayTarget, isCwd, provider, PROVIDER_ENV_KEY[provider]);
+  printNextSteps(target, framework, result);
   return 0;
 }

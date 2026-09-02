@@ -103,11 +103,25 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
         "#     from app.my_agent import agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
-    # openrouter is the one target with NO existing agent to import — the
-    # brain is gjallar's own openai() handler pointed at OpenRouter, so the
-    # generated file is already complete. A YOUR_MODULE placeholder here
-    # would crash an otherwise runnable file at import time; the TODO is
-    # the API key instead.
+    # The provider-backed targets (SYSTEM_PROMPT_FRAMEWORKS in adapters.py)
+    # have NO existing agent to import — the brain is gjallar's own claude()
+    # / openai() handler, so the generated file is already complete. A
+    # YOUR_MODULE placeholder here would crash an otherwise runnable file at
+    # import time; the TODO is the API key instead. Every key in that set
+    # needs its own entry: falling through to "custom" is the bug
+    # tests/test_wrap_harness.py guards against.
+    "anthropic": (
+        "# TODO (1 of 2): export ANTHROPIC_API_KEY before running this file\n"
+        "# (create a key at https://console.anthropic.com/settings/keys).\n"
+        "# Nothing to import: the brain below is gjallar's own claude()\n"
+        "# handler, so this file is already a complete agent."
+    ),
+    "openai": (
+        "# TODO (1 of 2): export OPENAI_API_KEY before running this file\n"
+        "# (create a key at https://platform.openai.com/api-keys).\n"
+        "# Nothing to import: the brain below is gjallar's own openai()\n"
+        "# handler, so this file is already a complete agent."
+    ),
     "openrouter": (
         "# TODO (1 of 2): export OPENROUTER_API_KEY before running this file\n"
         "# (create a key at https://openrouter.ai/keys). Nothing to import:\n"

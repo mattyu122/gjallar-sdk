@@ -7,16 +7,23 @@ Overlaps the registration-time checks in
 same list: registration additionally requires a non-empty capability list and
 description, and reads the domain's RDAP age and DNS records, none of which
 this command can see. Passing here is good evidence for registration, not a
-guarantee of it. Four checks (was five
-before 0.8.0 removed the standalone ``agenthub/self_evaluate`` probe —
-self-evaluation now rides on ``message/send``, so the message/send
-check already exercises the eval path):
+guarantee of it. Five checks (four from 0.8.0, which removed the standalone
+``agenthub/self_evaluate`` probe — self-evaluation now rides on
+``message/send``, so the message/send check already exercises the eval path —
+until 0.21 added the signature gate):
 
 1. Card fetch from ``/.well-known/gjallar.json`` (latency-bucketed)
 2. ``message/send`` via ``/a2a`` — JSON-RPC 2.0 / A2A 1.0 shape, AND a
    non-empty reply actually comes back
 3. Unknown JSON-RPC method returns ``-32601``
 4. HTTPS required for remote agents + card-origin matches invoke-origin
+5. Signature gate: one deliberately UNSIGNED ``message/send`` — a 401/403
+   means the agent enforces the network's invocation proof (strict); a 200
+   means it will answer anyone, which is a WARN pointing at
+   ``GJALLAR_PUBLIC_URL``. A warn-mode agent dispatches the unsigned call to
+   its brain exactly like rung 2, so the probe gets rung 2's time budget, and
+   a probe that gets no answer after the card was fetched is a WARN too — the
+   card already proved the agent reachable, so "unreachable" would be false
 
 Removed in 0.20.0: the ``--probes`` section, which ran the operator's own
 capability probes — their question, their answer key, their machine. Nothing
@@ -34,11 +41,13 @@ from __future__ import annotations
 import argparse
 import shlex
 import time
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 # Threshold table:
 #   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
-#   message/send:   no time threshold (variable by handler), only shape FAIL
+#   message/send:   no time threshold (variable by handler), only shape FAIL;
+#                   the transport gives up after _SEND_TIMEOUT_S
 #   unknown method: must return JSON-RPC error -32601
 #
 # Self-evaluate thresholds removed in 0.8.0 when the standalone
@@ -48,6 +57,97 @@ from urllib.parse import urlparse
 _CARD_OK_S = 1.0
 _CARD_WARN_S = 3.0
 _CARD_FAIL_S = 5.0
+
+# Transport budget for every ``message/send`` verify sends — the smoke probe
+# and the unsigned probe alike. Both reach the operator's brain on a warn-mode
+# agent (the gate only logs there), so a shorter budget on the unsigned probe
+# would fail agents whose handler takes 10-30 s while rung 2 passed them.
+_SEND_TIMEOUT_S = 30
+
+# Signature-gate probe. The HTTP statuses a strict SignatureGate answers an
+# unsigned call with; anything else is either "accepted" (200) or "not an
+# agent we understand".
+_UNSIGNED_REJECTED = (401, 403)
+
+UNSIGNED_ACCEPTED_HINT = (
+    "unsigned calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent"
+)
+UNSIGNED_TIMED_OUT_HINT = (
+    "unsigned probe timed out — could not tell whether the gate is enforced"
+)
+
+
+def unsigned_send_payload() -> dict:
+    """A ``message/send`` request carrying NO invocation proof.
+
+    Distinct ``id`` / ``messageId`` from the smoke probe so a transcript (or a
+    test mock) can tell the two apart. Nothing about the body is what makes it
+    unsigned — the absence of ``metadata.gjallar.invocationProof`` is.
+    """
+    return {
+        "jsonrpc": "2.0",
+        "id": "verify-unsigned",
+        "method": "message/send",
+        "params": {
+            "message": {
+                "messageId": "verify-unsigned-1",
+                "role": "user",
+                "parts": [{"kind": "text", "text": "verify signature gate probe"}],
+                "kind": "message",
+            }
+        },
+    }
+
+
+def probe_unsigned_send(
+    base: str, *, http_post: Callable[..., object] | None = None,
+) -> int | None:
+    """POST one unsigned ``message/send`` to ``base/a2a``; return its HTTP status.
+
+    Returns ``None`` when the agent could not be reached at all — that is the
+    card-fetch rung's finding, not this one's. ``http_post(url, json=...,
+    timeout=...)`` is injectable so publish and verify share one probe and
+    both stay unit-testable without a network.
+    """
+    import httpx
+
+    post = http_post or httpx.post
+    try:
+        resp = post(
+            f"{base.rstrip('/')}/a2a",
+            json=unsigned_send_payload(),
+            timeout=_SEND_TIMEOUT_S,
+        )
+    except httpx.HTTPError:
+        return None
+    return getattr(resp, "status_code", None)
+
+
+def signature_gate_verdict(
+    status: int | None, *, card_fetched: bool,
+) -> tuple[str, str]:
+    """Map an unsigned-probe status to a verify ``(status, detail)`` pair.
+
+    A strict gate rejects before dispatch, so 401/403 is the only PASS. A 200
+    is the agent answering a caller who proved nothing — a WARN rather than a
+    FAIL because a local ``gjallar dev`` run legitimately runs in warn mode.
+
+    ``None`` means the probe got no HTTP response. Whether that is a FAIL
+    depends on what rung 1 saw: if the card fetch already succeeded the agent
+    is reachable and the probe most likely timed out inside the brain, which
+    this rung cannot grade — a WARN, so a slow handler never flips a passing
+    verify to exit 1 on timing alone. Only when the card fetch also failed is
+    the agent really unreachable.
+    """
+    if status in _UNSIGNED_REJECTED:
+        return "PASS", "strict — unsigned calls rejected"
+    if status == 200:
+        return "WARN", UNSIGNED_ACCEPTED_HINT
+    if status is None:
+        if card_fetched:
+            return "WARN", UNSIGNED_TIMED_OUT_HINT
+        return "FAIL", "agent unreachable"
+    return "FAIL", f"status {status}"
 
 
 def _extract_reply(body: dict) -> str:
@@ -189,7 +289,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     }
                 },
             },
-            timeout=30,
+            timeout=_SEND_TIMEOUT_S,
         )
         _note_html_404(r)
         if r.status_code != 200:
@@ -288,6 +388,17 @@ def cmd_verify(args: argparse.Namespace) -> int:
             )
         else:
             emit("PASS", "card origin matches invoke origin", "")
+
+    # --- 5. signature gate -------------------------------------------------
+    # Does the agent reject a call that carries no invocation proof? This is
+    # the one rung where a rejection is the good outcome. It reports what the
+    # gate does; it does not change how the other rungs call the agent. A
+    # fetched card tells the verdict the agent is reachable, so a silent probe
+    # is graded as a timeout rather than as an unreachable agent.
+    gate_status, gate_detail = signature_gate_verdict(
+        probe_unsigned_send(base), card_fetched=card_body is not None,
+    )
+    emit(gate_status, "signature gate", gate_detail)
 
     n_pass = sum(1 for s, _, _ in results if s == "PASS")
     n_warn = sum(1 for s, _, _ in results if s == "WARN")

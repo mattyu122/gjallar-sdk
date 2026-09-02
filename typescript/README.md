@@ -11,7 +11,8 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 
 - Node.js >= 18, **zero runtime dependencies** (`node:crypto`, `node:http`,
   global `fetch`, `node:async_hooks` only).
-- Published to npm as `gjallar-sdk`; ships a `gjallar` CLI (`verify`, `publish`).
+- Published to npm as `gjallar-sdk`; ships a `gjallar` CLI (`init`, `wrap`,
+  `dev`, `verify`, `publish`, `spec`, `login`).
 
 ## Requirements
 
@@ -21,6 +22,26 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
   CommonJS); a top-level `require("gjallar-sdk")` is not supported.
 
 ## Quickstart
+
+Two ways in. Scaffold, or write the file by hand.
+
+**Scaffold.** `init` and `wrap` write the same entry file, `gjallar_deploy.js`
+(`.ts` in a TypeScript project), built on `defineAgent()`. `wrap` writes that
+one file around an agent you already have; `init` is `wrap` plus whichever of
+`package.json`, `Dockerfile`, `.env.example`, `.gitignore` and `README.md` you
+are missing — additive, never overwriting. One menu, `--framework`: the
+framework you use (`mastra`, `langgraph`, `langchain`, `vercel-ai`,
+`openai-agents`, `claude-agent-sdk`, auto-detected from `package.json`), or
+`anthropic` / `openai` / `custom` for an agent that starts from a model provider
+rather than a framework (`--provider` is a deprecated alias for one release).
+
+```bash
+npx gjallar init --framework anthropic   # empty directory → whole project
+npx gjallar wrap                         # existing project → gjallar_deploy.js only
+```
+
+**By hand.** `serve()` is the shorthand for the same two endpoints. It stays a
+public API; no scaffold writes it.
 
 ```bash
 npm install gjallar-sdk
@@ -104,8 +125,12 @@ Signature verification binds each call to the Gjallar issuer
 (`did:web:gjallarai.com` by default): Ed25519 over JCS-canonicalized claims
 `{nonce, taskId, agentDid, messageHash}`, so a proof cannot be replayed,
 re-targeted at another agent, or attached to a different message. In
-production, set `publicUrl` (or `signatureMode: "strict"`) so unsigned or
-forged calls are rejected instead of merely logged:
+production, set `GJALLAR_PUBLIC_URL` in the agent's environment — the SDK
+reads it itself whenever no explicit `publicUrl` is passed, so a scaffolded
+`gjallar_deploy.js`, a hand-written `serve()` script and an older
+`gjallar_serve.js` all reach strict mode the same way — or pass `publicUrl`
+(or `signatureMode: "strict"`) explicitly, which always wins. Either way
+unsigned or forged calls are rejected instead of merely logged:
 
 ```ts
 await serve({
@@ -198,8 +223,12 @@ against, or the registry will reject your token.
 
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
+| `gjallar init [--framework NAME]`   | `wrap` plus the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`, README). Additive; never overwrites |
+| `gjallar wrap [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()` around an existing agent. Touches nothing else |
 | `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, `-32601` on unknown methods, HTTPS + card/invoke origin match |
 | `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
+| `gjallar spec`                      | Print the protocol spec                                         |
+| `gjallar login` / `logout`          | Device-code sign-in; `wrap`, `verify` and `publish` need it     |
 
 ## Power user — `GjallarAgent` directly
 
@@ -217,9 +246,13 @@ const app = await agent.createApp(); // { handler, listen } — node:http Reques
 
 ## Scope
 
-Wire-aligned with Python `gjallar` 0.16.1. The Python-ecosystem features
-(`gjallar wrap` framework templates, `init`/`dev`/`spec` scaffolding, the
-bundled LLM provider helpers) are not part of this port; `defineAgent({ brain })` is the wrap pattern for JS frameworks.
+Wire-aligned with Python `gjallar` 0.16.1. All eight CLI commands are ported;
+`wrap` targets the JS ecosystem (`mastra`, `langgraph`, `langchain`,
+`vercel-ai`, `openai-agents`, `claude-agent-sdk`) instead of the Python
+frameworks, and the `anthropic` / `openai` templates call the provider's HTTP
+API with `fetch` rather than through bundled LLM helper functions, which this
+package does not ship. `defineAgent({ brain })` is the shape every generated
+`gjallar_deploy` file uses.
 
 ## License
 

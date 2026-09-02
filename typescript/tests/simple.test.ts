@@ -10,7 +10,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GjallarAgent } from "../src/agent.js";
 import { Action } from "../src/capabilities.js";
 import { HarnessConfig } from "../src/harness/config.js";
-import { buildAgent, defineAgent, resolvePort, serve } from "../src/simple.js";
+import { logger, setGjallarLogLevel } from "../src/logger.js";
+import {
+  DEFINE_AGENT_OPTION_KEYS,
+  PUBLIC_URL_ENV,
+  buildAgent,
+  defineAgent,
+  resolvePort,
+  serve,
+} from "../src/simple.js";
+import type { DefineAgentOptions } from "../src/simple.js";
 
 const syncHandler = (message: string): string => `sync: ${message}`;
 const asyncHandler = async (message: string): Promise<string> => `async: ${message}`;
@@ -50,6 +59,7 @@ async function postA2a(baseUrl: string, text: string): Promise<Record<string, an
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("buildAgent — shape, defaults, cap normalization", () => {
@@ -317,6 +327,132 @@ describe("harness convenience options", () => {
       publicUrl: "https://p.example.com",
     });
     expect(agent.harnessConfig!.publicUrl).toBe("https://p.example.com");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GJALLAR_PUBLIC_URL: a deployment flips the gate to strict without a code
+// change. Explicit always wins; the env is read only when nothing names a URL.
+// tests/setup.ts clears the variable before every test so a developer's shell
+// cannot leak into the assertions below; each test that wants it stubs it.
+// ---------------------------------------------------------------------------
+
+describe("buildAgent — publicUrl from GJALLAR_PUBLIC_URL", () => {
+  it("names the env var the tests stub", () => {
+    expect(PUBLIC_URL_ENV).toBe("GJALLAR_PUBLIC_URL");
+  });
+
+  it("reads the env when no publicUrl option is given, and the gate goes strict", async () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const agent = buildAgent({ name: "E", handler: syncHandler });
+    expect(agent.harnessConfig!.publicUrl).toBe("https://env.example.com");
+    // Strict is observable, not just configured: an unsigned call is refused.
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withServer(agent, async (base) => {
+      const resp = await fetch(`${base}/a2a`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "unsigned",
+          method: "message/send",
+          params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } },
+        }),
+      });
+      expect([401, 403]).toContain(resp.status);
+      await resp.text();
+    });
+  });
+
+  it("stays in warn mode when the env is unset (unsigned calls answered)", async () => {
+    const agent = buildAgent({ name: "E", handler: syncHandler });
+    expect(agent.harnessConfig!.publicUrl).toBeNull();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withServer(agent, async (base) => {
+      const body = await postA2a(base, "hi");
+      expect(body["result"]["artifacts"][0]["parts"][0]["text"]).toBe("sync: hi");
+    });
+  });
+
+  it("treats an empty GJALLAR_PUBLIC_URL as unset", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "");
+    const agent = buildAgent({ name: "E", handler: syncHandler });
+    expect(agent.harnessConfig!.publicUrl).toBeNull();
+  });
+
+  it("an explicit publicUrl option beats the env", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const agent = buildAgent({
+      name: "E",
+      handler: syncHandler,
+      publicUrl: "https://explicit.example.com",
+    });
+    expect(agent.harnessConfig!.publicUrl).toBe("https://explicit.example.com");
+  });
+
+  it("a publicUrl on an explicit harness config beats the env", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const agent = buildAgent({
+      name: "E",
+      handler: syncHandler,
+      harness: new HarnessConfig({ publicUrl: "https://harness.example.com" }),
+    });
+    expect(agent.harnessConfig!.publicUrl).toBe("https://harness.example.com");
+  });
+
+  it("defineAgent's explicit publicUrl beats the env too", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const agent = defineAgent({
+      name: "E",
+      brain: syncHandler,
+      publicUrl: "https://explicit.example.com",
+    });
+    expect(agent.harnessConfig!.publicUrl).toBe("https://explicit.example.com");
+  });
+
+  it("logs one info line naming the env var as the source", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const info = vi.spyOn(logger, "info");
+    buildAgent({ name: "E", handler: syncHandler });
+    const envLines = info.mock.calls.filter(([msg]) => msg.includes("GJALLAR_PUBLIC_URL"));
+    expect(envLines).toHaveLength(1);
+    expect(envLines[0]![0]).toContain("https://env.example.com");
+  });
+
+  it("does not log a source line when the URL came from the option", () => {
+    const info = vi.spyOn(logger, "info");
+    buildAgent({ name: "E", handler: syncHandler, publicUrl: "https://explicit.example.com" });
+    expect(info.mock.calls.some(([msg]) => msg.includes("GJALLAR_PUBLIC_URL"))).toBe(false);
+  });
+
+  it("the source line reaches the console at info level", () => {
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "https://env.example.com");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    setGjallarLogLevel("info");
+    try {
+      buildAgent({ name: "E", handler: syncHandler });
+    } finally {
+      setGjallarLogLevel("warning"); // module default
+    }
+    expect(log.mock.calls.some(([msg]) => String(msg).includes("GJALLAR_PUBLIC_URL"))).toBe(true);
+  });
+});
+
+describe("DEFINE_AGENT_OPTION_KEYS", () => {
+  it("is the runtime mirror of DefineAgentOptions (tsc pins the map)", () => {
+    // The `satisfies` clause in simple.ts is what keeps this list honest; here
+    // we only check the two keys CLI hints depend on and that it is frozen.
+    expect(DEFINE_AGENT_OPTION_KEYS).toContain("actions");
+    expect(DEFINE_AGENT_OPTION_KEYS).toContain("brain");
+    expect(DEFINE_AGENT_OPTION_KEYS).not.toContain("capabilities");
+    expect(Object.isFrozen(DEFINE_AGENT_OPTION_KEYS)).toBe(true);
+    // Every listed key really is an option (a compile-time check, executed
+    // at runtime here only so the file exercises the type).
+    const probe: Partial<Record<keyof DefineAgentOptions, true>> = {};
+    for (const key of DEFINE_AGENT_OPTION_KEYS) {
+      probe[key as keyof DefineAgentOptions] = true;
+    }
+    expect(Object.keys(probe)).toEqual([...DEFINE_AGENT_OPTION_KEYS]);
   });
 });
 

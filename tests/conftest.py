@@ -9,7 +9,7 @@ import pytest
 def _isolate_telemetry_config(tmp_path_factory, monkeypatch):
     """Hermetic telemetry config for every test in this package.
 
-    Without this, tests that exercise ``cmd_wrap`` either (a) read the
+    Without this, tests that exercise ``the scaffolder`` either (a) read the
     user's real ``~/.config/gjallar/config.json`` or (b) trigger the
     first-run interactive prompt, which deadlocks under pytest's stdin
     capture. Pinning ``XDG_CONFIG_HOME`` to a fresh tmpdir + defaulting
@@ -43,3 +43,16 @@ def _assume_signed_in(monkeypatch, request):
     from gjallar import cli
 
     monkeypatch.setattr(cli, "_ensure_login", lambda *a, **k: True)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_public_url_env(monkeypatch):
+    """Keep a developer's shell ``GJALLAR_PUBLIC_URL`` out of the suite.
+
+    ``build_agent`` falls back to that variable when no explicit ``public_url``
+    is given, and a set value flips the signature gate from warn to strict.
+    Left leaking in, it would make every unsigned request in the server tests
+    401 on one machine and pass on another. Tests that are ABOUT the fallback
+    set the variable themselves.
+    """
+    monkeypatch.delenv("GJALLAR_PUBLIC_URL", raising=False)

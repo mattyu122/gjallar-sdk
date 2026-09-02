@@ -12,17 +12,22 @@ Detection is signal-driven (deps + imports), never guesswork:
 * ``crewai``            — ``crewai`` dep OR ``from crewai`` import
 * ``openai-assistants`` — ``openai`` dep AND ``beta.threads``/``beta.assistants`` usage
 * ``bedrock``           — ``boto3`` dep AND ``bedrock-agent-runtime`` usage
-* ``openrouter``        — deliberately NOT auto-detected. OpenRouter is a
-                          model provider, not a project shape: a LangGraph or
-                          CrewAI agent that merely uses OpenRouter as its LLM
-                          would match any string probe (``openrouter.ai``,
-                          ``OPENROUTER_API_KEY``) and turn today's clean
+* ``anthropic`` / ``openai`` / ``openrouter``
+                        — deliberately NOT auto-detected. These are model
+                          providers, not project shapes: a LangGraph or CrewAI
+                          agent that merely calls OpenAI (or OpenRouter, or
+                          Anthropic) as its LLM would match any string or
+                          dependency probe and turn today's clean
                           single-framework detection into a spurious
-                          ambiguity error. Needs explicit
-                          ``--framework openrouter``.
-* ``http``              — NOT detectable (the agent lives behind a URL, not
-                          in this repo). Needs explicit ``--framework http``.
-* ``custom``            — fallback when nothing else matches.
+                          ambiguity error. They are the choose-only keys of
+                          ``adapters.CHOOSE_ONLY_FRAMEWORKS`` and need an
+                          explicit ``--framework``; ``_DETECTORS`` must never
+                          grow an entry for one (tests/test_wrap_detection.py
+                          locks that).
+* ``custom``            — fallback when nothing else matches; also choose-only.
+
+(``http`` was removed in 0.9.0 — the agent lived behind a URL, not in the
+repo, so it was never detectable either.)
 
 ``detect_frameworks`` returns an ordered list of detected names (strongest
 signal first). Empty list ⇒ nothing matched ⇒ caller falls back to

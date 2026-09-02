@@ -21,13 +21,11 @@ import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 import { excLabel, print } from "./cli-shared.js";
-import { cmdDev } from "./commands/dev.js";
 import { cmdInit } from "./commands/init.js";
 import { cmdLogin, cmdLogout } from "./commands/login.js";
 import { cmdPublish } from "./commands/publish.js";
 import { cmdSpec } from "./commands/spec.js";
 import { cmdVerify } from "./commands/verify.js";
-import { cmdWrap } from "./commands/wrap.js";
 
 // Re-exported so `import { cmdVerify } from "gjallar-sdk/cli"` and the test
 // suite keep working after the commands moved into commands/.
@@ -49,16 +47,17 @@ commands:
   logout
       revoke this CLI's auth token and clear local credentials
   init [--name NAME] [--description TEXT] [--capabilities a,b] [--industry X]
-       [--provider claude|openai|custom] [--dir DIR] [--force-new]
-      scaffold a NEW agent project
-  wrap [--framework NAME] [--name NAME] [--description TEXT]
-       [--capabilities a,b] [--industry X] [--out FILE]
-       [--dry-run] [--yes] [--force]
-      adapter for an EXISTING agent
+       [--framework NAME] [--dir DIR] [--force-new] [--out FILE]
+       [--force] [--dry-run]
+      scaffold an agent: gjallar_deploy, plus package.json, Dockerfile,
+      .env.example and .gitignore where they are missing. Additive — an
+      existing file is never overwritten without --force, so this is also
+      how you add Gjallar to an agent you already have.
       (mastra | langgraph | langchain | vercel-ai | openai-agents |
-       claude-agent-sdk | custom; auto-detected from package.json)
-  dev [--entry FILE]
-      run the current agent locally (default entry: main.js)
+       claude-agent-sdk | anthropic | openai | custom; frameworks are
+       auto-detected from package.json, the last three must be chosen.
+       --provider claude|openai|custom is a deprecated alias for --framework.
+       'gjallar wrap' is a hidden alias for this command.)
   verify <url>
       check a running agent for Gjallar compliance
   spec
@@ -131,16 +130,17 @@ export async function main(argv: readonly string[]): Promise<number> {
       parseOptions(rest, { booleans: [], values: [] });
       return await cmdSpec();
     }
-    if (cmd === "dev") {
-      const { opts } = parseOptions(rest, { booleans: [], values: ["--entry"] });
-      return await cmdDev({
-        entry: typeof opts["--entry"] === "string" ? opts["--entry"] : null,
-      });
-    }
-    if (cmd === "init") {
+    if (cmd === "init" || cmd === "wrap") {
+      // One scaffolder, two names. `wrap` stays as a hidden alias so the
+      // scripts and guides that say `gjallar wrap` keep working; it was ever
+      // a separate command because it uploaded the operator's source to a
+      // hosted analyzer, and that is gone.
       const { opts } = parseOptions(rest, {
-        booleans: ["--force-new"],
-        values: ["--name", "--description", "--capabilities", "--industry", "--provider", "--dir"],
+        booleans: ["--force-new", "--force", "--dry-run", "--yes"],
+        values: [
+          "--name", "--description", "--capabilities", "--industry",
+          "--framework", "--provider", "--dir", "--out",
+        ],
       });
       const str = (k: string): string | null =>
         typeof opts[k] === "string" ? (opts[k] as string) : null;
@@ -149,31 +149,13 @@ export async function main(argv: readonly string[]): Promise<number> {
         description: str("--description"),
         capabilities: str("--capabilities"),
         industry: str("--industry"),
+        framework: str("--framework"),
         provider: str("--provider"),
         dir: str("--dir"),
-        forceNew: opts["--force-new"] === true,
-      });
-    }
-    if (cmd === "wrap") {
-      const { opts } = parseOptions(rest, {
-        booleans: ["--force", "--dry-run", "--yes"],
-        values: [
-          "--framework", "--name", "--description", "--capabilities",
-          "--industry", "--out",
-        ],
-      });
-      const str = (k: string): string | null =>
-        typeof opts[k] === "string" ? (opts[k] as string) : null;
-      return await cmdWrap({
-        framework: str("--framework"),
-        name: str("--name"),
-        description: str("--description"),
-        capabilities: str("--capabilities"),
-        industry: str("--industry"),
         out: str("--out"),
+        forceNew: opts["--force-new"] === true,
         force: opts["--force"] === true,
         dryRun: opts["--dry-run"] === true,
-        yes: opts["--yes"] === true,
       });
     }
     if (cmd === "verify") {

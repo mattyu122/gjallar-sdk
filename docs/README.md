@@ -21,7 +21,8 @@ version you have installed.
 command generates one adapter file; your code, Dockerfile, and CI are untouched.
 
 **I'm starting from nothing**
-→ [`guides/01-quickstart.md`](guides/01-quickstart.md) — `gjallar init` scaffolds the project.
+→ [`guides/01-quickstart.md`](guides/01-quickstart.md) — `gjallar init` writes the same
+adapter file plus the project files around it.
 
 **I want to know exactly what the network does with my agent**
 → [`guides/05-declaring-capabilities-and-security.md`](guides/05-declaring-capabilities-and-security.md) —
@@ -67,9 +68,8 @@ Everything else the network computes for you:
 ```
 gjallar login     authenticate the CLI (device-code flow)
 gjallar logout    revoke this CLI's token, clear local credentials
-gjallar init      scaffold a NEW agent project      → main.py, built on serve()
+gjallar init      wrap + the project files you lack → gjallar_deploy.py, Dockerfile, requirements.txt, .env.example, README
 gjallar wrap      adapter for an EXISTING agent     → gjallar_deploy.py, built on define_agent()
-gjallar dev       run the current agent locally     (shells out to `python <entry>`; --entry defaults to main.py)
 gjallar verify    check a running agent for protocol compliance
 gjallar publish   register the agent with the capabilities it declares
 gjallar spec      print the protocol spec
@@ -79,15 +79,23 @@ The CLI talks to `https://api.gjallarai.com` by default. Set
 `GJALLAR_ENV=development` to point it at `http://localhost:8000`, or
 `GJALLAR_API_BASE` at any other URL.
 
-Neither `serve()` nor `define_agent()` is deprecated, and neither is "the" API.
-`init` writes one and `wrap` writes the other because they assume different
-starting points. Every code sample in these docs names the command that
-produced it, and the two shapes are never mixed in one file.
+`init` and `wrap` write the same entry file, `gjallar_deploy.py`, built on
+`define_agent()`; `init` additionally writes whichever of Dockerfile,
+`requirements.txt`, `.env.example`, `.gitignore` and `README.md` are missing,
+and overwrites nothing. `--framework` is the one menu for both: the framework
+you already use, or `anthropic` / `openai` / `openrouter` / `custom` for an
+agent that starts from a model provider rather than a framework (`--provider`
+is a deprecated alias for one release). `serve()` stays a public API for
+hand-written agents; no scaffold writes it. Whichever shape you run, setting
+`GJALLAR_PUBLIC_URL` in the agent's environment is what turns strict signature
+checking on — the SDK reads it itself when no explicit `public_url` is given.
 
-**`wrap` and `verify` require a login; `init`, `dev` and `spec` do not.**
-For `wrap` this is attribution, not authorisation — it uploads nothing and
-calls no model. Framework detection reads your manifests and up to 200 local
-`.py` files on your machine. `publish` posts to an
+**`verify` and `publish` require a login; scaffolding and `spec` do not.**
+Scaffolding was gated until 0.22.0, back when it uploaded a slice of your
+project to a hosted analyzer. That is gone, so the gate went with it: the
+command makes no request and writes a file full of TODOs. Framework detection
+reads your manifests and up to 200 local `.py` files, on your machine.
+`publish` posts to an
 authenticated endpoint; the server fetches your card itself and checks it is
 reachable and well-formed. It does not check that your capability claims are
 true — those are shown to people as your claim, and they decide.

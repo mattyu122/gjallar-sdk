@@ -101,7 +101,9 @@ def save_config(cfg: Config) -> None:
 def first_run_prompt() -> Config:
     """Ask the user once. Default Y (opt-in recommended).
 
-    Called from cmd_wrap when load_config() returns None.
+    Was called from cmd_wrap. Nothing calls it now: scaffolding is open and
+    silent, so there is no gated command left that prompts. See the note on
+    ``cli._prompt``.
     """
     print()
     print("  Help improve gjallar by sharing anonymous usage data? [Y/n]")

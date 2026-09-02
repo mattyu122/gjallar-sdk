@@ -15,7 +15,9 @@ Covers three layers:
 from __future__ import annotations
 
 from gjallar import cli
+from gjallar.adapters import CHOOSE_ONLY_FRAMEWORKS, SUPPORTED_FRAMEWORKS
 from gjallar.wrap_detection import (
+    _DETECTORS,
     detect_adk_handler_shape,
     detect_frameworks,
 )
@@ -125,6 +127,47 @@ def test_ambiguous_project_returns_all_matches(tmp_path):
     the CLI can surface the ambiguity to the user."""
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2\ncrewai>=0.30\n")
     assert set(detect_frameworks(tmp_path)) == {"google-adk", "crewai"}
+
+
+# ---------------------------------------------------------------------------
+# choose-only frameworks are never detected
+# ---------------------------------------------------------------------------
+#
+# ``anthropic``, ``openai``, ``openrouter`` and ``custom`` are model providers
+# or blank slates, not project shapes. A LangGraph agent that happens to call
+# OpenAI would otherwise degrade from a clean single-framework match into a
+# spurious "multiple frameworks detected" error the moment the table grew an
+# ``openai`` key.
+
+
+def test_no_detector_targets_a_choose_only_framework():
+    detector_names = {name for name, _ in _DETECTORS}
+    assert detector_names.isdisjoint(CHOOSE_ONLY_FRAMEWORKS), (
+        f"detectors exist for choose-only keys: "
+        f"{sorted(detector_names & CHOOSE_ONLY_FRAMEWORKS)}"
+    )
+    assert set(SUPPORTED_FRAMEWORKS) >= CHOOSE_ONLY_FRAMEWORKS
+    assert {"anthropic", "openai", "openrouter", "custom"} <= CHOOSE_ONLY_FRAMEWORKS
+
+
+def test_openai_and_anthropic_deps_do_not_make_a_langgraph_project_ambiguous(tmp_path):
+    """The ``openai`` table key must not turn a plain ``openai`` dependency
+    into a second detected framework."""
+    (tmp_path / "requirements.txt").write_text(
+        "langgraph>=0.2\nopenai>=1.50\nanthropic>=0.40\n"
+    )
+    (tmp_path / "graph.py").write_text(
+        "from langgraph.graph import StateGraph\n"
+        "from openai import OpenAI\n"
+        "import anthropic\n"
+    )
+    assert detect_frameworks(tmp_path) == ["langgraph"]
+
+
+def test_openai_and_anthropic_deps_alone_detect_nothing(tmp_path):
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\nanthropic>=0.40\n")
+    (tmp_path / "bot.py").write_text("from openai import OpenAI\nimport anthropic\n")
+    assert detect_frameworks(tmp_path) == []
 
 
 def test_skips_vendored_directories(tmp_path):
@@ -391,6 +434,7 @@ def _args(**kw):
         capabilities="things",
         out=None,
         force=False,
+        dir=None, force_new=False, provider=None,
     )
     defaults.update(kw)
 
@@ -406,7 +450,7 @@ def _args(**kw):
 def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2.0\n")
-    assert cli.cmd_wrap(_args()) == 0
+    assert cli.cmd_init(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text
     # The first capability ships as a full Action with description/tags TODOs
@@ -423,23 +467,39 @@ def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
 def test_cmd_wrap_auto_detects_crewai(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("from crewai import Crew\n")
-    assert cli.cmd_wrap(_args()) == 0
+    assert cli.cmd_init(_args()) == 0
     assert "crewai" in (tmp_path / "gjallar_deploy.py").read_text().lower()
     assert "detected: crewai" in capsys.readouterr().out
 
 
-def test_cmd_wrap_falls_back_to_custom_when_nothing_detected(
+def test_scaffold_asks_for_the_framework_when_nothing_is_detected(
     tmp_path, monkeypatch, capsys
 ):
+    """Behaviour change: `wrap` printed "no framework auto-detected, using
+    'custom'" and wrote the blank-slate template. The merged command asks,
+    so an operator with no framework still picks their brain instead of
+    silently getting a stub. `--framework` skips the prompt entirely, which
+    is what CI and the parity tests use.
+    """
     monkeypatch.chdir(tmp_path)
-    # No deps, no source — pure empty project.
-    assert cli.cmd_wrap(_args()) == 0
+    # No deps, no source — pure empty project, so detection finds nothing.
+    answers = iter(["MyAgent", "custom"])
+    asked: list[str] = []
+
+    def fake_input(prompt: str = "") -> str:
+        asked.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    assert cli.cmd_init(_args(name=None, framework=None)) == 0
+
+    assert any("Framework" in q for q in asked), (
+        f"the operator should be asked which framework, not guessed for: {asked}"
+    )
     text = (tmp_path / "gjallar_deploy.py").read_text()
     # CUSTOM_TEMPLATE has this exact placeholder string.
     assert "TODO: replace with your agent invocation" in text
-    out = capsys.readouterr().out
-    assert "no framework auto-detected" in out
-    assert "using 'custom'" in out
 
 
 def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
@@ -447,7 +507,7 @@ def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
 ):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2\nlanggraph>=0.2\n")
-    assert cli.cmd_wrap(_args()) == 1
+    assert cli.cmd_init(_args()) == 1
     # No file should have been written when we refuse to pick.
     assert not (tmp_path / "gjallar_deploy.py").exists()
     out = capsys.readouterr().out
@@ -455,25 +515,45 @@ def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
     assert "google-adk" in out and "langgraph" in out
 
 
+def test_cmd_wrap_does_not_report_multiple_frameworks_for_an_openai_dependency(
+    tmp_path, monkeypatch, capsys
+):
+    """Regression for the ``openai`` / ``anthropic`` table entries: a project
+    whose only real framework is LangGraph and which also lists ``openai`` in
+    its requirements must wrap as langgraph, not stop on an ambiguity error."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("langgraph>=0.2\nopenai>=1.50\n")
+    assert cli.cmd_init(_args()) == 0
+    out = capsys.readouterr().out
+    assert "multiple frameworks detected" not in out
+    assert "detected: langgraph" in out
+    assert "langgraph" in (tmp_path / "gjallar_deploy.py").read_text().lower()
+
+
 def test_cmd_wrap_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsys):
     """voyager's case — google.adk is installed, but the user wants 'custom'
     for cold-start control. --framework custom must win over detection."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2.0\n")
-    assert cli.cmd_wrap(_args(framework="custom")) == 0
+    assert cli.cmd_init(_args(framework="custom")) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     # Custom template — should NOT contain ADK Runner code
     assert "google.adk.runners" not in text
     assert "TODO: replace with your agent invocation" in text
     # And we should NOT print a "detected" line when the flag was explicit
-    assert "detected:" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    framework_lines = [
+        ln for ln in out.splitlines()
+        if "detected:" in ln and "Python project detected" not in ln
+    ]
+    assert framework_lines == [], framework_lines
 
 
 def test_cmd_wrap_explicit_flag_still_rejects_unknown_framework(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_wrap(_args(framework="bogus")) == 1
+    assert cli.cmd_init(_args(framework="bogus")) == 1
     assert "unknown framework" in capsys.readouterr().out
 
 
@@ -745,7 +825,7 @@ def test_cmd_wrap_auto_detects_google_adk_handler_for_voyager_shape(
         "def handler(message: str) -> str:\n"
         "    return 'ok'\n"
     )
-    assert cli.cmd_wrap(_args()) == 0
+    assert cli.cmd_init(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     # The Voyager-breaking line: should NOT be present.
     assert "Runner(" not in text, (
@@ -769,7 +849,7 @@ def test_cmd_wrap_auto_detects_google_adk_for_standard_shape(
         "\n"
         "root_agent = LlmAgent(name='x', model='gemini-2.0-flash')\n"
     )
-    assert cli.cmd_wrap(_args()) == 0
+    assert cli.cmd_init(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text  # Runner-wrap template
     assert "_runner = Runner(" in text
@@ -777,7 +857,8 @@ def test_cmd_wrap_auto_detects_google_adk_for_standard_shape(
     # Look at the specific "detected:" line, not the override-hint
     # line (which always lists every supported framework).
     detection_line = next(
-        (line for line in out.splitlines() if "detected:" in line),
+        (line for line in out.splitlines()
+         if "detected:" in line and "Python project detected" not in line),
         "",
     )
     assert "detected: google-adk" in detection_line
@@ -789,7 +870,7 @@ def test_cmd_wrap_explicit_google_adk_handler_flag_works(
 ):
     """Explicit --framework google-adk-handler works even with no source code."""
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_wrap(_args(framework="google-adk-handler")) == 0
+    assert cli.cmd_init(_args(framework="google-adk-handler")) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "Runner(" not in text
     assert "brain=my_agent" in text

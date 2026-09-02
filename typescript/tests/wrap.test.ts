@@ -18,14 +18,17 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ADAPTER_TEMPLATES,
+  CHOOSE_ONLY_FRAMEWORKS,
   SUPPORTED_FRAMEWORKS,
   isSupportedFramework,
   renderAdapter,
   slugify,
 } from "../src/adapters.js";
 import type { FrameworkId } from "../src/adapters.js";
-import { cmdWrap } from "../src/commands/wrap.js";
+import { cmdInit } from "../src/commands/init.js";
 import {
+  DETECTABLE_FRAMEWORKS,
   detectFrameworks,
   detectWorkspaceSubprojects,
   inspectProject,
@@ -162,6 +165,20 @@ describe("detectFrameworks", () => {
     expect(detectFrameworks(root)).toEqual([]);
   });
 
+  // The adapter table has choose-only entries (`anthropic`, `openai`,
+  // `custom`) whose names collide with popular package names. Detection must
+  // never return one: a project that merely depends on `openai` is not an
+  // "openai" agent, and must not trip the "multiple frameworks" refusal.
+  it("never returns a choose-only framework", () => {
+    for (const id of CHOOSE_ONLY_FRAMEWORKS) {
+      expect(DETECTABLE_FRAMEWORKS).not.toContain(id);
+    }
+    const root = makeProject({
+      "package.json": { dependencies: { openai: "^4", "@anthropic-ai/sdk": "^0.30" } },
+    });
+    expect(detectFrameworks(root)).toEqual([]);
+  });
+
   it("survives a malformed package.json", () => {
     const root = makeProject({ "package.json": "{ not json at all" });
     expect(detectFrameworks(root)).toEqual([]);
@@ -295,7 +312,16 @@ describe("renderAdapter", () => {
     expect(() => execFileSync(process.execPath, ["--check", path])).not.toThrow();
   });
 
-  it.each(SUPPORTED_FRAMEWORKS)("%s: anchors the operator's agent import", (framework) => {
+  // Templates that wrap an existing agent — everything but the standalone
+  // `anthropic` / `openai` ones, where the file IS the agent.
+  const WRAPPING_FRAMEWORKS = SUPPORTED_FRAMEWORKS.filter(
+    (f) => ADAPTER_TEMPLATES[f].agentImport !== null,
+  );
+  const STANDALONE_FRAMEWORKS = SUPPORTED_FRAMEWORKS.filter(
+    (f) => ADAPTER_TEMPLATES[f].agentImport === null,
+  );
+
+  it.each(WRAPPING_FRAMEWORKS)("%s: anchors the operator's agent import", (framework) => {
     const out = renderAdapter(framework, ctx);
     expect(out).toContain("TODO (1 of 2)");
     expect(out).toContain('YOUR_EXPORT as myAgent } from "./YOUR_MODULE.js"');
@@ -303,6 +329,37 @@ describe("renderAdapter", () => {
     // live (a clear ERR_MODULE_NOT_FOUND); `custom` never uses it.
     const live = !out.includes('// import { YOUR_EXPORT');
     expect(live).toBe(framework !== "custom");
+  });
+
+  it("knows exactly which templates are standalone", () => {
+    expect(STANDALONE_FRAMEWORKS).toEqual(["anthropic", "openai"]);
+  });
+
+  it.each(STANDALONE_FRAMEWORKS)("%s: is the agent — no import anchor, a system prompt TODO", (framework) => {
+    const out = renderAdapter(framework, ctx);
+    expect(out).not.toContain("YOUR_MODULE");
+    expect(out).not.toContain("TODO (1 of 2)");
+    expect(out).toContain("1. write the SYSTEM prompt below");
+    // Same convention as Python's openrouter template: the prompt is a
+    // `TODO:` value still owed, and the comment says why it matters.
+    expect(out).toContain(
+      'const SYSTEM = "TODO: You are Bella Italia. Add 2-3 sentences on this agent\'s role and key constraints."',
+    );
+    expect(out).toContain("this string is the whole personality you are publishing");
+    // The key is checked at startup, with the export hint the operator needs.
+    const envKey = ADAPTER_TEMPLATES[framework].envKey as string;
+    expect(out).toContain(`export ${envKey}=...`);
+    expect(out).toContain(`${envKey} is not set`);
+  });
+
+  it("types the standalone fetch responses only in the TypeScript variant", () => {
+    expect(renderAdapter("anthropic", { ...ctx, lang: "ts" })).toContain(
+      "(await response.json()) as { content?:",
+    );
+    expect(renderAdapter("anthropic", ctx)).toContain("const data = await response.json();");
+    expect(renderAdapter("openai", { ...ctx, lang: "ts" })).toContain(
+      "(await response.json()) as { choices?:",
+    );
   });
 
   it("emits the confirmed call for each framework", () => {
@@ -317,6 +374,10 @@ describe("renderAdapter", () => {
       "for await (const msg of query({ prompt: message, options: myAgent }))",
     );
     expect(renderAdapter("claude-agent-sdk", ctx)).toContain('block.type === "text"');
+    expect(renderAdapter("anthropic", ctx)).toContain('fetch("https://api.anthropic.com/v1/messages"');
+    expect(renderAdapter("anthropic", ctx)).toContain('"anthropic-version": "2023-06-01"');
+    expect(renderAdapter("openai", ctx)).toContain("/chat/completions");
+    expect(renderAdapter("openai", ctx)).toContain('process.env["OPENAI_BASE_URL"]');
   });
 
   it("imports the framework packages its handler calls directly", () => {
@@ -366,17 +427,29 @@ describe("renderAdapter", () => {
 
   it("knows which framework ids it supports", () => {
     expect(isSupportedFramework("mastra")).toBe(true);
+    expect(isSupportedFramework("anthropic")).toBe(true);
+    expect(isSupportedFramework("openai")).toBe(true);
     expect(isSupportedFramework("crewai")).toBe(false);
     expect(SUPPORTED_FRAMEWORKS).toContain("custom" as FrameworkId);
+    // Every choose-only key is a real table key, and the set is exactly the
+    // three that have no detector.
+    for (const id of CHOOSE_ONLY_FRAMEWORKS) expect(isSupportedFramework(id)).toBe(true);
+    expect([...CHOOSE_ONLY_FRAMEWORKS].sort()).toEqual(["anthropic", "custom", "openai"]);
   });
 });
 
 // ===========================================================================
-// cmdWrap
+// cmdInit
 // ===========================================================================
 
-describe("cmdWrap", () => {
-  const base = { yes: true as const };
+describe("cmdInit (the scaffolder formerly reached as wrap)", () => {
+  // cmdInit asks for a Name when no --name is given; cmdWrap used to derive
+  // one from package.json. Supply it so these stay non-interactive.
+  const base = {
+    yes: true as const,
+    name: "Bella Italia",
+    prompt: async (_q: string, d: string) => d,
+  };
 
   it("writes an adapter next to the detected agent", async () => {
     const root = makeProject({
@@ -387,20 +460,21 @@ describe("cmdWrap", () => {
         dependencies: { "@mastra/core": "^1" },
       },
     });
-    const rc = await cmdWrap({ ...base, cwd: root, capabilities: "reservations, menu" });
+    const rc = await cmdInit({ ...base, cwd: root, capabilities: "reservations, menu" });
     expect(rc).toBe(0);
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain("await myAgent.generate(message)");
-    // package.json supplies the metadata defaults.
+    // Metadata is no longer inferred from package.json: an unset flag leaves
+    // a TODO rather than publishing a guess as the operator's own claim.
     expect(written).toContain('name: "Bella Italia"');
-    expect(written).toContain('description: "Italian restaurant."');
+    expect(written).toContain('description: "TODO:');
     expect(written).toContain('id: "reservations"');
     expect(output()).toContain("detected: mastra");
   });
 
   it("writes .mjs in a CommonJS project so the ESM template loads", async () => {
     const root = makeProject({ "package.json": { name: "x", dependencies: { ai: "^4" } } });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.mjs"), "utf8")).toContain("generateText");
     expect(output()).toContain("node gjallar_deploy.mjs");
     // verify talks to the RUNNING agent over HTTP; it no longer imports the
@@ -413,7 +487,7 @@ describe("cmdWrap", () => {
       "package.json": { name: "x", type: "module", dependencies: { "@openai/agents": "^0.1" } },
       "tsconfig.json": "{}",
     });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
     const written = readFileSync(join(root, "gjallar_deploy.ts"), "utf8");
     expect(written).toContain("Promise<string>");
     expect(output()).toContain("npx tsx gjallar_deploy.ts");
@@ -422,10 +496,10 @@ describe("cmdWrap", () => {
 
   it("prints the wrap → verify → publish next steps", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
-    await cmdWrap({ ...base, cwd: root });
+    await cmdInit({ ...base, cwd: root });
     const out = output();
-    expect(out).toContain("✓ wrote");
-    expect(out).toContain("npm install gjallar-sdk");
+    expect(out).toContain("wrote");
+    expect(out).toContain("npm install");
     expect(out).toContain("node gjallar_deploy.js");
     expect(out).toContain("npx gjallar verify http://localhost:8080");
     expect(out).not.toContain("--probes");
@@ -438,22 +512,24 @@ describe("cmdWrap", () => {
       "package.json": { name: "x", type: "module" },
       "pnpm-lock.yaml": "",
     });
-    await cmdWrap({ ...base, cwd: root });
-    expect(output()).toContain("pnpm add gjallar-sdk");
+    // A framework with packages to install, so there IS an install hint.
+    await cmdInit({ ...base, cwd: root, framework: "mastra" });
+    expect(output()).toContain("pnpm");
   });
 
   it("skips the install hint when the SDK is already a dependency", async () => {
     const root = makeProject({
       "package.json": { name: "x", type: "module", dependencies: { "gjallar-sdk": "^0.16.1" } },
     });
-    await cmdWrap({ ...base, cwd: root });
+    await cmdInit({ ...base, cwd: root });
     expect(output()).not.toContain("install gjallar-sdk");
   });
 
-  it("falls back to custom when nothing is detected", async () => {
+  it("writes the blank-slate template for --framework custom", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(0);
-    expect(output()).toContain("no framework auto-detected");
+    expect(await cmdInit({ ...base, cwd: root, framework: "custom" })).toBe(0);
+    // Asks rather than silently picking custom (see init.test.ts).
+    expect(output()).toContain("scaffold");
     expect(readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toContain(
       "TODO: replace with your agent invocation",
     );
@@ -464,7 +540,9 @@ describe("cmdWrap", () => {
       "package.json": { name: "x", type: "module" },
       "gjallar_deploy.js": "// mine\n",
     });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(1);
+    // Additive: an existing entry file is kept and the run still succeeds,
+    // with a --force hint. `wrap` used to exit 1 here.
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toBe("// mine\n");
     expect(output()).toContain("--force");
   });
@@ -474,38 +552,61 @@ describe("cmdWrap", () => {
       "package.json": { name: "x", type: "module" },
       "gjallar_deploy.js": "// mine\n",
     });
-    expect(await cmdWrap({ ...base, cwd: root, force: true })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root, force: true })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toContain("defineAgent");
   });
 
   it("writes nothing under --dry-run", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
-    expect(await cmdWrap({ ...base, cwd: root, dryRun: true })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root, dryRun: true })).toBe(0);
     expect(() => readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toThrow();
-    expect(output()).toContain("defineAgent");
     expect(output()).toContain("nothing written");
   });
 
   it("creates parent directories for a nested --out", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
-    expect(await cmdWrap({ ...base, cwd: root, out: "deploy/gjallar.js" })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root, out: "deploy/gjallar.js" })).toBe(0);
     expect(readFileSync(join(root, "deploy/gjallar.js"), "utf8")).toContain("defineAgent");
+  });
+
+  it("writes a standalone agent for --framework anthropic", async () => {
+    const root = makeProject({ "package.json": { name: "x", type: "module" } });
+    expect(await cmdInit({ ...base, cwd: root, framework: "anthropic" })).toBe(0);
+    const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
+    expect(written).toContain("ANTHROPIC_API_KEY");
+    expect(written).toContain("export const agent = defineAgent({");
+    // Nothing to install beyond the SDK — the brain is a bare fetch.
+    expect(output()).toContain("npm install");
+    expect(output()).not.toContain("@anthropic-ai");
   });
 
   it("refuses an unknown framework", async () => {
     const root = makeProject({ "package.json": { name: "x" } });
-    expect(await cmdWrap({ ...base, cwd: root, framework: "nope" })).toBe(1);
+    expect(await cmdInit({ ...base, cwd: root, framework: "nope" })).toBe(1);
     expect(output()).toContain("unknown framework 'nope'");
     expect(output()).toContain("mastra");
   });
 
   it("explains that Python-only frameworks belong to the Python SDK", async () => {
     const root = makeProject({ "package.json": { name: "x" } });
-    expect(await cmdWrap({ ...base, cwd: root, framework: "crewai" })).toBe(1);
+    expect(await cmdInit({ ...base, cwd: root, framework: "crewai" })).toBe(1);
     const out = output();
     expect(out).toContain("is a Python framework");
     expect(out).toContain("pip install gjallar");
-    expect(out).toContain("gjallar wrap --framework crewai");
+    expect(out).toContain("--framework crewai");
+  });
+
+  it("does not count an `openai` dependency as a framework", async () => {
+    const root = makeProject({
+      "package.json": {
+        name: "x",
+        type: "module",
+        dependencies: { openai: "^4", "@mastra/core": "^1" },
+      },
+    });
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
+    expect(output()).not.toContain("multiple frameworks detected");
+    expect(output()).toContain("detected: mastra");
   });
 
   it("refuses to guess between blended frameworks", async () => {
@@ -515,7 +616,7 @@ describe("cmdWrap", () => {
         dependencies: { "@mastra/core": "^1", "@openai/agents": "^0.1" },
       },
     });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(1);
+    expect(await cmdInit({ ...base, cwd: root })).toBe(1);
     expect(output()).toContain("multiple frameworks detected: mastra, openai-agents");
     expect(output()).toContain("--framework <mastra|openai-agents>");
   });
@@ -525,7 +626,7 @@ describe("cmdWrap", () => {
       "voyager/package.json": { dependencies: { "@mastra/core": "^1" } },
       "hermes/package.json": { dependencies: { "@openai/agents": "^0.1" } },
     });
-    expect(await cmdWrap({ ...base, cwd: root })).toBe(1);
+    expect(await cmdInit({ ...base, cwd: root })).toBe(1);
     const out = output();
     expect(out).toContain("this looks like a workspace");
     expect(out).toContain("- hermes");
@@ -539,7 +640,7 @@ describe("cmdWrap", () => {
       "voyager/package.json": { dependencies: { "@mastra/core": "^1" } },
       "hermes/package.json": { dependencies: { "@openai/agents": "^0.1" } },
     });
-    expect(await cmdWrap({ ...base, cwd: root, framework: "custom" })).toBe(0);
+    expect(await cmdInit({ ...base, cwd: root, framework: "custom" })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toContain("defineAgent");
   });
 
@@ -551,7 +652,7 @@ describe("cmdWrap", () => {
       "What do you solve?": "Prompted description",
       "Capabilities (comma-separated)": "alpha, beta",
     };
-    const rc = await cmdWrap({
+    const rc = await cmdInit({
       cwd: root,
       prompt: async (question, fallback) => {
         asked.push(question);
@@ -559,18 +660,21 @@ describe("cmdWrap", () => {
       },
     });
     expect(rc).toBe(0);
-    expect(asked).toEqual(["Name", "What do you solve?", "Capabilities (comma-separated)"]);
+    // Only Name and Framework are asked for; description and capabilities
+    // are left as TODOs for the operator (or their coding agent) to fill in.
+    expect(asked).toEqual(["Name", "Framework (anthropic/openai/custom)"]);
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain('name: "Prompted Agent"');
-    expect(written).toContain('description: "Prompted description"');
-    expect(written).toContain('id: "alpha"');
-    expect(written).toContain('"beta"');
+    // Description and capabilities are no longer prompted for, so they stay
+    // TODOs regardless of what the prompt would have answered.
+    expect(written).toContain('description: "TODO:');
+    expect(written).toContain('id: "your_capability_id"');
   });
 
   it("never prompts for a value supplied by a flag", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
     const asked: string[] = [];
-    await cmdWrap({
+    await cmdInit({
       cwd: root,
       name: "Flagged",
       description: "d",
@@ -581,7 +685,9 @@ describe("cmdWrap", () => {
         return fallback;
       },
     });
-    expect(asked).toEqual([]);
+    // Every metadata flag was supplied, so nothing about metadata is asked.
+    // --framework was not, and nothing is detected here, so that one is.
+    expect(asked).toEqual(["Framework (anthropic/openai/custom)"]);
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain('name: "Flagged"');
     expect(written).toContain('industry: "logistics"');

@@ -22,8 +22,9 @@
  */
 
 import { apiBase } from "../auth.js";
-import { excLabel, postJson, print, stripTrailingSlashes } from "../cli-shared.js";
+import { excLabel, isLocalhost, postJson, print, stripTrailingSlashes } from "../cli-shared.js";
 import { loadToken, refreshIfNeeded } from "../auth.js";
+import { UNSIGNED_ACCEPTED_HINT, probeUnsignedSend } from "./verify.js";
 
 // ===========================================================================
 // gjallar publish
@@ -51,7 +52,12 @@ const NO_TOKEN_HELP = `  publish needs you to be signed in.
   Only \`gjallar init\`, \`dev\` and \`spec\` work signed out; \`wrap\` and
   \`verify\` will start the device-code flow for you.`;
 
-const NO_CAPABILITIES_WARNING = `  warning: your card declares no capabilities.
+/** The `defineAgent({...})` snippet the no-capabilities warning prints. Kept
+ * on its own so a test can pin its keys to the real `DefineAgentOptions` —
+ * `defineAgent` takes `actions`, and a `capabilities` key is silently dropped. */
+export const NO_CAPABILITIES_HINT_SNIPPET = 'defineAgent({ ..., actions: ["reservations", "menu"] })';
+
+export const NO_CAPABILITIES_WARNING = `  warning: your card declares no capabilities.
 
   Capabilities are how people find you. The network matches a person's
   plain-language question against what each agent SAYS it does, so an agent
@@ -60,7 +66,16 @@ const NO_CAPABILITIES_WARNING = `  warning: your card declares no capabilities.
   This is a warning, not a refusal — publishing continues. To fix it, add
   capabilities to your agent and redeploy:
 
-      defineAgent({ ..., capabilities: ["reservations", "menu"] })`;
+      ${NO_CAPABILITIES_HINT_SNIPPET}`;
+
+export const UNSIGNED_ACCEPTED_WARNING = `  warning: ${UNSIGNED_ACCEPTED_HINT}.
+
+  Your agent answered a message/send that carried no invocation proof. On
+  the network that means anyone who finds the URL can call it, not just
+  Gjallar. The gate flips to strict when the deployed process has
+  GJALLAR_PUBLIC_URL set to its own https URL.
+
+  This is a warning, not a refusal — publishing continues.`;
 
 /**
  * Message for "the registry did not answer at all".
@@ -111,6 +126,12 @@ async function authHeaders(): Promise<Record<string, string> | null> {
  * with no capabilities is undiscoverable, which is the operator's problem to
  * weigh, not ours to veto. `null` means the caller could not read the card at
  * all and has already said so.
+ *
+ * `unsignedProbeStatus` is the HTTP status the agent gave one UNSIGNED
+ * `message/send`, gathered by the caller (see `unsignedProbeStatus()`). `200`
+ * earns the same kind of WARNING: the agent will answer callers who proved
+ * nothing. Any other value (a rejection, an unreachable agent, or `null` when
+ * the caller skipped the probe) says nothing publish needs to repeat.
  */
 export async function publish(opts: {
   base: string;
@@ -118,6 +139,7 @@ export async function publish(opts: {
   businessName: string;
   httpPost: PublishHttpPost;
   declaredCapabilities?: readonly unknown[] | null;
+  unsignedProbeStatus?: number | null;
   /** Injected in tests; defaults to the real `gjallar login` credentials. */
   loadAuthHeaders?: () => Promise<Record<string, string> | null>;
 }): Promise<number> {
@@ -125,6 +147,9 @@ export async function publish(opts: {
   const declared = opts.declaredCapabilities ?? null;
   if (declared !== null && declared.length === 0) {
     print(`\n${NO_CAPABILITIES_WARNING}\n`);
+  }
+  if (opts.unsignedProbeStatus === 200) {
+    print(`\n${UNSIGNED_ACCEPTED_WARNING}\n`);
   }
 
   const payload = {
@@ -217,6 +242,19 @@ export async function readDeclaredCapabilities(
   return [caps, ""];
 }
 
+/**
+ * Ask a deployed agent whether it accepts an unsigned call.
+ *
+ * Skipped for localhost: the registry cannot fetch such a URL anyway, and a
+ * local `gjallar dev` run is expected to be in warn mode.
+ */
+export async function unsignedProbeStatus(base: string): Promise<number | null> {
+  if (isLocalhost(base)) {
+    return null;
+  }
+  return probeUnsignedSend(base);
+}
+
 export interface PublishArgs {
   url: string;
   email: string;
@@ -245,6 +283,7 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
     contactEmail: args.email,
     businessName: args.business || args.url,
     declaredCapabilities: capabilities,
+    unsignedProbeStatus: await unsignedProbeStatus(base),
     httpPost,
   });
 }

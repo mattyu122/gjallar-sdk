@@ -111,6 +111,8 @@ falls back to `custom`.
 | `openai-agents` | `from agents import …` (OpenAI Agents SDK) |
 | `claude-agent-sdk` | `from claude_agent_sdk import …` (Claude Agent SDK) |
 | `bedrock` | `bedrock-agent-runtime` client (AWS Bedrock AgentCore) |
+| `anthropic` | never auto-detected — pass `--framework anthropic` |
+| `openai` | never auto-detected — pass `--framework openai` (a project that merely imports `openai` is not this target) |
 | `openrouter` | never auto-detected — pass `--framework openrouter` |
 | `custom` | blank-slate fallback |
 
@@ -119,16 +121,16 @@ in this repo, detection cannot help — use `--framework custom` and have the
 generated handler call your endpoint over HTTP (or mount the routes into your
 existing app with `build_agent(...).create_app()`).
 
-`--framework openrouter` is different from the other targets: there is no
-existing agent to import. The generated file is already a complete agent whose
-brain is the SDK's built-in `openai()` handler pointed at
-`https://openrouter.ai/api/v1` — export `OPENROUTER_API_KEY`, optionally swap
-the `OPENROUTER_MODEL` constant for any model id on
-[openrouter.ai/models](https://openrouter.ai/models), fill in the first
-Action's description and tags, and run it. No extra packages get installed. It is never
-auto-detected because OpenRouter is a model provider, not a codebase shape —
-a LangGraph or CrewAI project that merely calls OpenRouter should keep
-detecting as LangGraph or CrewAI.
+`--framework anthropic`, `openai` and `openrouter` are different from the other
+targets: there is no existing agent to import. The generated file is already a
+complete agent whose brain is the SDK's built-in `claude()` or `openai()`
+handler (for `openrouter`, `openai()` pointed at `https://openrouter.ai/api/v1`)
+— export the provider's API key, optionally swap the `*_MODEL` constant for
+another model id, fill in the first Action's description and tags, and run it.
+No extra packages get installed. These keys are never auto-detected because a
+model provider is not a codebase shape — a LangGraph or CrewAI project that
+merely calls OpenAI should keep detecting as LangGraph or CrewAI. They are also
+what `gjallar init` offers when it finds no framework to detect.
 
 ### Passing metadata up front
 
@@ -151,12 +153,13 @@ writing the file.
 **Your system prompt is not one of these flags, and that is deliberate.** The
 adapter calls the agent you already built, so the prompt that shapes its
 answers lives in that agent's own configuration — `wrap` neither reads it nor
-writes one. The single exception is `--framework openrouter`, where there is no
-agent behind the file (the file *is* the agent): there, `--system "..."` writes
-the prompt into the generated `openai(...)` call, and leaving it off writes a
-`TODO:` placeholder so an unedited scaffold does not quietly publish a stock
-persona. Pass `--system` on any other framework and the CLI says it is not
-using it rather than dropping it silently.
+writes one. The exceptions are `--framework anthropic`, `openai` and
+`openrouter`, where there is no agent behind the file (the file *is* the
+agent): there, `--system "..."` writes the prompt into the generated
+`claude(...)` / `openai(...)` call, and leaving it off writes a `TODO:`
+placeholder so an unedited scaffold does not quietly publish a stock persona.
+Pass `--system` on any other framework and the CLI says it is not using it
+rather than dropping it silently.
 
 > **`wrap` sends nothing anywhere and calls no model.** It renders a template
 > from the values you supply. When you do not pass `--framework` it reads your
@@ -170,8 +173,10 @@ using it rather than dropping it silently.
 ### What it writes
 
 **One file: `gjallar_deploy.py`.** It will not touch your `Dockerfile`,
-`requirements.txt`, `README.md`, or tests. That non-destructiveness is the whole
-reason `wrap` exists separately from `init`.
+`requirements.txt`, `README.md`, or tests. `gjallar init` writes the identical
+file and then adds whichever of those project files you are missing — also
+without overwriting anything — so it is a fine choice here too; `wrap` is the
+spelling that promises to add nothing else.
 
 ---
 
@@ -260,9 +265,9 @@ export ANTHROPIC_API_KEY=...          # or whatever your agent needs
 python gjallar_deploy.py              # :8080
 ```
 
-(`gjallar dev` is the same thing — it shells out to `python <entry>` — but its
-`--entry` defaults to `main.py`, which is what `init` writes. After `wrap`,
-`python gjallar_deploy.py` is the shorter spelling.)
+(there is no wrapper command for this — you run the file. `gjallar dev` was
+removed in 0.22.0: it was `python <entry>` with a filename lookup, and did
+none of the things a command called `dev` implies.)
 
 Confirm the card serves:
 
@@ -421,7 +426,7 @@ you silently lose selections you would have won.
 
 | Symptom | Cause / fix |
 |---|---|
-| `wrap` demands login | The whole command is account-gated. Complete the device-code flow, or set `GJALLAR_API_TOKEN` in CI |
+| `verify` or `publish` demands login | Those two are account-gated; run `gjallar login`. Scaffolding needs no account. For CI, copy the token `login` writes to `~/.config/gjallar/credentials.json` into `GJALLAR_API_TOKEN` — it lasts 90 days and is not refreshed from the environment |
 | Framework mis-detected | Pass `--framework` explicitly; for URL-hosted agents use `custom` and call the endpoint from the handler |
 | Registration → `needs_fixes` | Run `gjallar verify` — usually the `/a2a` probe timing out on a cold agent |
 | `verify` reports an HTML 404 | Wrong server on that port |
@@ -445,22 +450,24 @@ you silently lose selections you would have won.
 
 ## `init` vs `wrap`
 
+`init` is `wrap` plus the project files you are missing. Both write the same
+`gjallar_deploy.py`, built on `define_agent(...)`, from the same `--framework`
+table (the model-provider keys `anthropic`, `openai`, `openrouter` and `custom`
+included; `--provider` is a deprecated alias for one release).
+
 | | `init` | `wrap` |
 |---|---|---|
-| Use when | No agent yet | Agent already works |
-| Writes | Whole project (`main.py`, `Dockerfile`, `.env.example`, `README.md`, `requirements.txt`) | **One file** (`gjallar_deploy.py`) |
-| Built on | `serve(...)` | `define_agent(...)` |
-| Run it with | `gjallar dev` (or `python main.py`) | `python gjallar_deploy.py` |
-| Your system prompt | The `system=` argument in `main.py`, shipped as a `TODO:` | Stays in the agent you wrapped (except `--framework openrouter`) |
-| Touches your files | N/A | **Never** |
+| Writes | `gjallar_deploy.py`, plus whichever of `Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore`, `README.md` are absent | **One file** (`gjallar_deploy.py`) |
+| Run it with | `python gjallar_deploy.py` | `python gjallar_deploy.py` |
+| Your system prompt | Stays in the agent you wrapped, except the model-provider keys, where the file *is* the agent and `--system` writes it | Same |
+| Touches your files | **Never** — existing files are kept, never overwritten | **Never** |
 | Needs login | No | Yes — attribution only; nothing is uploaded |
-| Framework detection | N/A | Automatic, `--framework` overrides |
+| Framework detection | Automatic, `--framework` overrides | Automatic, `--framework` overrides |
 
-Neither is deprecated and neither is "the" API. `serve()` and `define_agent()`
-are both supported; they differ in what they assume you already have.
-
-Running `init` in a directory that already has code makes the CLI tell you to
-use `wrap`, and vice versa — you don't have to memorise the distinction.
+`serve()` remains a public API for agents you write by hand; no scaffold writes
+it. Whichever shape you run, `GJALLAR_PUBLIC_URL` in the agent's environment is
+what turns strict signature checking on — the SDK reads it itself when no
+explicit `public_url` is given.
 
 ---
 

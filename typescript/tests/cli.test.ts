@@ -355,6 +355,15 @@ function happyFetchStub(baseOrigin: string): typeof fetch {
     }
     if (url.endsWith("/a2a")) {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      // A strict signature gate rejects the one deliberately unsigned probe.
+      // The open-gate (WARN) and odd-status (FAIL) branches live in
+      // verify.test.ts; here the agent is simply healthy.
+      if (body["id"] === "verify-unsigned") {
+        return new Response(JSON.stringify({ error: "unsigned" }), {
+          status: 401,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (body["method"] === "message/send") {
         return new Response(
           JSON.stringify({
@@ -379,7 +388,7 @@ function happyFetchStub(baseOrigin: string): typeof fetch {
 }
 
 describe("cmdVerify", () => {
-  it("passes all five checks against a healthy localhost agent", async () => {
+  it("passes every check against a healthy, strict localhost agent", async () => {
     vi.stubGlobal("fetch", happyFetchStub("http://localhost:8080"));
     const rc = await cmdVerify({ url: "http://localhost:8080" });
     expect(rc).toBe(0);
@@ -389,7 +398,8 @@ describe("cmdVerify", () => {
     expect(out).toContain("[PASS] unknown-method returns -32601");
     expect(out).toContain("[PASS] HTTPS check skipped (localhost)");
     expect(out).toContain("[PASS] card origin matches invoke origin");
-    expect(out).toContain("verify: 5 passed, 0 warned, 0 failed");
+    expect(out).toContain("[PASS] signature gate");
+    expect(out).toContain("verify: 6 passed, 0 warned, 0 failed");
   });
 
   it("requires HTTPS for remote agents", async () => {
@@ -471,9 +481,7 @@ describe("main", () => {
 // ===========================================================================
 
 vi.mock("../src/commands/spec.js", () => ({ cmdSpec: vi.fn(async () => 0) }));
-vi.mock("../src/commands/dev.js", () => ({ cmdDev: vi.fn(async () => 0) }));
 vi.mock("../src/commands/init.js", () => ({ cmdInit: vi.fn(async () => 0) }));
-vi.mock("../src/commands/wrap.js", () => ({ cmdWrap: vi.fn(async () => 0) }));
 vi.mock("../src/commands/login.js", () => ({
   cmdLogin: vi.fn(async () => 0),
   cmdLogout: vi.fn(async () => 0),
@@ -494,47 +502,66 @@ describe("main() dispatch", () => {
     expect(cmdSpec).toHaveBeenCalled();
   });
 
-  it("routes dev and passes --entry", async () => {
-    const { cmdDev } = await import("../src/commands/dev.js");
-    expect(await main(["dev", "--entry", "server.js"])).toBe(0);
-    expect(cmdDev).toHaveBeenCalledWith({ entry: "server.js" });
-    expect(await main(["dev"])).toBe(0);
-    expect(cmdDev).toHaveBeenLastCalledWith({ entry: null });
-  });
-
   it("routes init with every flag mapped to its camelCase field", async () => {
     const { cmdInit } = await import("../src/commands/init.js");
     expect(
       await main([
         "init", "--name", "Bella", "--description", "d", "--capabilities", "a,b",
-        "--industry", "restaurant", "--provider", "claude", "--dir", "out",
-        "--force-new",
+        "--industry", "restaurant", "--framework", "anthropic", "--dir", "out",
+        "--force-new", "--out", "a.js", "--force", "--dry-run",
       ]),
     ).toBe(0);
     expect(cmdInit).toHaveBeenCalledWith({
       name: "Bella", description: "d", capabilities: "a,b",
-      industry: "restaurant", provider: "claude", dir: "out", forceNew: true,
+      industry: "restaurant", framework: "anthropic", provider: null, dir: "out",
+      out: "a.js", forceNew: true, force: true, dryRun: true,
     });
   });
 
-  it("routes wrap with every documented flag", async () => {
-    const { cmdWrap } = await import("../src/commands/wrap.js");
+  it("still routes the deprecated init --provider alongside --framework", async () => {
+    // --provider is a deprecated alias for one release; the parser passes it
+    // through untouched and cmdInit does the claude -> anthropic mapping.
+    const { cmdInit } = await import("../src/commands/init.js");
+    expect(await main(["init", "--provider", "claude"])).toBe(0);
+    expect(cmdInit).toHaveBeenLastCalledWith({
+      name: null, description: null, capabilities: null, industry: null,
+      framework: null, provider: "claude", dir: null, out: null,
+      forceNew: false, force: false, dryRun: false,
+    });
+  });
+
+  it("routes wrap to the same scaffolder as init", async () => {
+    // `wrap` is a hidden alias, not a second command: same parser, same
+    // handler. It stays so the guides and scripts that say `gjallar wrap`
+    // keep working after the merge.
+    const { cmdInit } = await import("../src/commands/init.js");
     expect(
       await main([
-        "wrap", "--framework", "mastra", "--name", "S", "--description", "d",
-        "--capabilities", "support", "--industry", "saas", "--out", "a.js",
-        "--dry-run", "--yes", "--force",
+        "wrap", "--framework", "mastra", "--name", "S", "--out", "a.js",
+        "--dry-run", "--force",
       ]),
     ).toBe(0);
-    expect(cmdWrap).toHaveBeenCalledWith({
-      framework: "mastra", name: "S", description: "d", capabilities: "support",
-      industry: "saas", out: "a.js", force: true, dryRun: true, yes: true,
+    expect(cmdInit).toHaveBeenLastCalledWith({
+      name: "S", description: null, capabilities: null, industry: null,
+      framework: "mastra", provider: null, dir: null, out: "a.js",
+      forceNew: false, force: true, dryRun: true,
     });
   });
 
-  it("rejects wrap --dir (Python has no such flag; it collides with init --dir)", async () => {
-    expect(await main(["wrap", "--dir", "elsewhere"])).toBe(2);
-    expect(stderr()).toContain("unrecognized argument: --dir");
+  it("accepts --dir on wrap too, because it is the same command", async () => {
+    // Before the merge `wrap --dir` was a usage error. One flag set now.
+    const { cmdInit } = await import("../src/commands/init.js");
+    expect(await main(["wrap", "--dir", "elsewhere"])).toBe(0);
+    expect(cmdInit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ dir: "elsewhere" }),
+    );
+  });
+
+  it("no longer has a dev command", async () => {
+    // `gjallar dev` was `node <entry>` with a filename lookup; it is gone.
+    expect(await main(["dev"])).toBe(2);
+    // ...and the usage text does not advertise one.
+    expect(stderr()).not.toContain("run the current agent locally");
   });
 
   it("exits 2 on extra positionals, like argparse", async () => {

@@ -42,9 +42,8 @@ this document has a bug (fix it).
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 8 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
-| `commands/dev.ts` | `_dev_cmd.py` | `gjallar dev [--entry FILE]` — spawns `node <entry>` (default `main.js`) |
-| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — scaffolds a Node agent project (**always sets `"type": "module"`**) |
-| `commands/wrap.ts`, `wrap-detection.ts`, `adapters.ts` | `wrap_detection.py`, `adapters.py`, `_adapter_blocks.py` | `gjallar wrap` — detects the framework from `package.json` and emits an adapter |
+| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — `wrap` plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`, README); additive, never overwrites |
+| `commands/wrap.ts`, `wrap-detection.ts`, `adapters.ts` | `wrap_detection.py`, `adapters.py`, `_adapter_blocks.py` | `gjallar wrap` — detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`; the same render `init` uses |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
 | `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.16.1"` |
 

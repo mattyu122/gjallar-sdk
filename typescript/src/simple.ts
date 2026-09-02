@@ -37,8 +37,14 @@ import { normalizeCapabilities } from "./capabilities.js";
 import type { CapabilityInput } from "./capabilities.js";
 import { HarnessConfig } from "./harness/config.js";
 import type { HarnessConfigInit, SignatureMode } from "./harness/config.js";
+import { logger } from "./logger.js";
 import type { AgentContext } from "./models.js";
 import { setGjallarLogLevel } from "./server.js";
+
+// The agent's public URL, read when no `publicUrl` option is passed. Setting
+// it is how a deployment flips signatureMode='auto' to strict without editing
+// the code that calls serve()/buildAgent().
+export const PUBLIC_URL_ENV = "GJALLAR_PUBLIC_URL";
 
 /**
  * A user handler: returns a string (or anything `String()`-coercible), sync
@@ -164,6 +170,26 @@ function replaceHarnessConfig(
 }
 
 /**
+ * The deployment's public URL from `GJALLAR_PUBLIC_URL`, or null.
+ *
+ * Called only when no explicit `publicUrl` was given (option or `harness`),
+ * mirroring `apiBase()`'s explicit-wins order. An empty value counts as unset,
+ * so `GJALLAR_PUBLIC_URL= node main.js` does not flip the gate to strict with
+ * a URL that can never match a proof. The value is logged because it silently
+ * changes the signature gate from warn to strict, and an operator debugging
+ * 401s needs to know which knob did that.
+ */
+function publicUrlFromEnv(): string | null {
+  const fromEnv = process.env[PUBLIC_URL_ENV] || null;
+  if (fromEnv !== null) {
+    logger.info(
+      `publicUrl ${JSON.stringify(fromEnv)} from ${PUBLIC_URL_ENV} -> signature gate strict`,
+    );
+  }
+  return fromEnv;
+}
+
+/**
  * Build a `GjallarAgent` with the simple-API defaults wired in.
  *
  * Returns the agent without starting a server so tests, embedding, and
@@ -225,9 +251,18 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   }
   // publicUrl is how signatureMode='auto' resolves to strict — without an
   // option here the flagship serve()/buildAgent() path could never reach
-  // enforcement. Mirrors defineAgent's wiring.
+  // enforcement. Mirrors defineAgent's wiring. Precedence: the explicit
+  // option, then a publicUrl already on the harness config (defineAgent
+  // puts its explicit option there), then $GJALLAR_PUBLIC_URL — so a
+  // deployment can flip the gate to strict without editing source, and a
+  // URL the code names is never overridden by the environment.
   if (opts.publicUrl != null) {
     overrides.publicUrl = opts.publicUrl;
+  } else if (cfg.publicUrl == null) {
+    const envUrl = publicUrlFromEnv();
+    if (envUrl !== null) {
+      overrides.publicUrl = envUrl;
+    }
   }
   // Without this the rootPath half of the card fix is unreachable on Node:
   // there is no ASGI scope to read the prefix from, so it must be declared.
@@ -261,6 +296,40 @@ export interface DefineAgentOptions
   actions?: readonly CapabilityInput[] | null;
   harness?: HarnessConfig | null;
 }
+
+/**
+ * The option names `defineAgent` accepts, as a runtime list. The `satisfies`
+ * clause makes `tsc` reject this map whenever `DefineAgentOptions` gains or
+ * loses a key, so CLI hints that print a `defineAgent({...})` snippet can be
+ * tested against the real signature — `capabilities:` here is silently
+ * dropped by the `...rest` spread below, which is exactly the bug such a hint
+ * once had.
+ */
+const DEFINE_AGENT_OPTION_MAP = {
+  name: true,
+  description: true,
+  industry: true,
+  tags: true,
+  location: true,
+  languages: true,
+  agentId: true,
+  version: true,
+  pricingModel: true,
+  provider: true,
+  evalLlm: true,
+  signatureMode: true,
+  rateLimit: true,
+  maxMessageBytes: true,
+  publicUrl: true,
+  rootPath: true,
+  brain: true,
+  actions: true,
+  harness: true,
+} satisfies Record<keyof DefineAgentOptions, true>;
+
+export const DEFINE_AGENT_OPTION_KEYS: readonly string[] = Object.freeze(
+  Object.keys(DEFINE_AGENT_OPTION_MAP),
+);
 
 /**
  * Runtime-agnostic authoring entry: declare `actions`, plug in any `brain`

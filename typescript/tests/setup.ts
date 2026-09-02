@@ -15,6 +15,11 @@
  *     module mocking, and it exercises the real `loadToken` path.
  *
  * Tests about the gate itself delete `GJALLAR_API_TOKEN` for their own scope.
+ *
+ * `GJALLAR_PUBLIC_URL` is cleared for the same reason: `buildAgent()` reads it
+ * when no `publicUrl` is passed, which flips the signature gate to strict — so
+ * a developer who exports it in their shell would see unsigned test calls
+ * 401 across the suite. Tests that want it set stub it for their own scope.
  */
 
 import { mkdtempSync } from "node:fs";
@@ -27,4 +32,5 @@ const HERMETIC_CONFIG_HOME = mkdtempSync(join(tmpdir(), "gjallar-test-xdg-"));
 beforeEach(() => {
   process.env["XDG_CONFIG_HOME"] = HERMETIC_CONFIG_HOME;
   process.env["GJALLAR_API_TOKEN"] = "test-ci-token";
+  delete process.env["GJALLAR_PUBLIC_URL"];
 });

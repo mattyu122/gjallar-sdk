@@ -219,3 +219,122 @@ def test_a_non_transport_error_is_not_swallowed(monkeypatch):
             declared_capabilities=_CAPS,
             http_post=_boom,
         )
+
+
+# ---------------------------------------------------------------------------
+# The fix-it hint must call define_agent the way define_agent is actually
+# spelled. It said ``capabilities=`` for a function whose kwarg is ``actions``;
+# copy-pasting it raised TypeError. Parse the snippet and check every keyword
+# against the live signature so no future edit can drift again.
+# ---------------------------------------------------------------------------
+
+
+def _hint_call_snippet(hint: str) -> str:
+    lines = [ln.strip() for ln in hint.splitlines() if "define_agent(" in ln]
+    assert len(lines) == 1, f"expected one define_agent(...) line in the hint, got {lines}"
+    # The leading ``...,`` stands for "your other arguments"; it is not code.
+    return lines[0].replace("..., ", "").replace("...,", "")
+
+
+def test_no_capabilities_hint_uses_real_define_agent_kwargs():
+    import ast
+    import inspect
+
+    import gjallar
+    from gjallar._publish_cmd import _NO_CAPABILITIES_WARNING
+
+    call = ast.parse(_hint_call_snippet(_NO_CAPABILITIES_WARNING), mode="eval").body
+    assert isinstance(call, ast.Call)
+    assert isinstance(call.func, ast.Name) and call.func.id == "define_agent"
+    assert call.keywords, "the hint must show at least one keyword argument"
+
+    # Named parameters only: ``**kwargs`` would let any misspelling through,
+    # and define_agent forwards its kwargs to build_agent, where
+    # ``capabilities=`` collides with the value it already passes.
+    params = inspect.signature(gjallar.define_agent).parameters
+    named = {n for n, p in params.items() if p.kind is not inspect.Parameter.VAR_KEYWORD}
+    for kw in call.keywords:
+        assert kw.arg in named, f"hint uses define_agent({kw.arg}=...), not a real parameter"
+
+
+# ---------------------------------------------------------------------------
+# Signature-gate warning — an agent that answers an unsigned call will answer
+# anyone. Publish says so and proceeds, same policy as the capabilities check.
+# ---------------------------------------------------------------------------
+
+
+def test_publish_warns_when_unsigned_call_is_accepted(monkeypatch, capsys):
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
+    _signed_in(monkeypatch, "tok-123")
+    posted = []
+    rc = publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        unsigned_probe_status=200,
+        http_post=lambda url, json, headers: posted.append(url) or _Resp(),
+    )
+    assert rc == 0, "a warning, not a refusal"
+    assert len(posted) == 1
+    out = capsys.readouterr().out
+    assert "warning" in out.lower()
+    assert "unsigned" in out.lower()
+    assert "GJALLAR_PUBLIC_URL" in out
+
+
+@pytest.mark.parametrize("status", [401, 403, 500, None])
+def test_publish_is_silent_about_the_gate_unless_unsigned_is_accepted(
+    monkeypatch, capsys, status,
+):
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
+    _signed_in(monkeypatch, "tok-123")
+    publish(
+        base="https://bella.example.com", contact_email="a@b.com",
+        business_name="Bella",
+        declared_capabilities=_CAPS,
+        unsigned_probe_status=status,
+        http_post=lambda url, json, headers: _Resp(),
+    )
+    assert "unsigned" not in capsys.readouterr().out.lower()
+
+
+def test_unsigned_probe_is_skipped_for_localhost(monkeypatch):
+    from gjallar import _publish_cmd
+
+    def _must_not_run(base):
+        raise AssertionError(f"probe ran against localhost: {base}")
+
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", _must_not_run)
+    assert _publish_cmd._unsigned_probe_status("http://localhost:8080") is None
+    assert _publish_cmd._unsigned_probe_status("http://127.0.0.1:8080") is None
+
+
+def test_unsigned_probe_runs_for_remote_urls(monkeypatch):
+    from gjallar import _publish_cmd
+
+    seen = []
+    monkeypatch.setattr(
+        _publish_cmd, "probe_unsigned_send", lambda base: seen.append(base) or 200,
+    )
+    assert _publish_cmd._unsigned_probe_status("https://bella.example.com") == 200
+    assert seen == ["https://bella.example.com"]
+
+
+def test_cmd_publish_threads_the_probe_status_into_publish(monkeypatch):
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(
+        _publish_cmd, "_read_declared_capabilities", lambda base: (_CAPS, ""),
+    )
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 200)
+    captured = {}
+
+    def _fake_publish(**kw):
+        captured.update(kw)
+        return 0
+
+    monkeypatch.setattr(_publish_cmd, "publish", _fake_publish)
+    args = SimpleNamespace(url="https://bella.example.com/", email="a@b.com", business=None)
+    assert _publish_cmd.cmd_publish(args) == 0
+    assert captured["unsigned_probe_status"] == 200
+    assert captured["declared_capabilities"] == _CAPS

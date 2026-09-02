@@ -2,9 +2,9 @@
 
 Eight subcommands; these four are the zero-to-live path:
 
-    gjallar init    scaffold a NEW agent project in a directory
-    gjallar wrap    generate an adapter file for an EXISTING agent
-    gjallar dev     run ./main.py locally
+    gjallar init    scaffold an agent project (entry file + project files)
+    gjallar wrap    generate the entry file alone, for an EXISTING agent
+    gjallar dev     run ./gjallar_deploy.py (or main.py) locally
     gjallar verify  check a running agent for Gjallar compliance
 
 and these four surround it:
@@ -20,20 +20,20 @@ Design principles:
   httpx, stdlib pathlib).
 - Every prompt has a non-interactive equivalent flag, so the CLI can be
   scripted.
-- `init` generates a complete working project (main.py + Dockerfile +
-  .env.example + README.md + requirements.txt) for greenfield use. The
-  Dockerfile is host-agnostic; we intentionally do NOT ship host-specific
-  configs (fly.toml, render.yaml, railway.json) — they bias the operator
-  into one host. Operators run the host's own init against the container.
-- `wrap` generates a single adapter file (gjallar_deploy.py) for existing
-  projects — it does NOT overwrite Dockerfile, requirements.txt, or README.
+- `init` and `wrap` write the SAME entry file (gjallar_deploy.py, rendered by
+  `adapters.render_adapter_source`). `wrap` writes only that file — it does
+  NOT touch Dockerfile, requirements.txt, or README. `init` additionally adds
+  whichever of Dockerfile / requirements.txt / .env.example / .gitignore /
+  README.md are missing, and never overwrites one that exists. The Dockerfile
+  is host-agnostic; we intentionally do NOT ship host-specific configs
+  (fly.toml, render.yaml, railway.json) — they bias the operator into one
+  host. Operators run the host's own init against the container.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -45,23 +45,12 @@ from gjallar._api_base import _api_base as _resolve_api_base
 # Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
 # (the value carried in events is the SDK version, not "the version of gjallar").
 _SDK_VERSION = __version__
-from gjallar._init_templates import (
-    DOCKERFILE,
-    ENV_EXAMPLE,
-    MAIN_PY_TEMPLATES,
-    readme,
-)
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     SUPPORTED_FRAMEWORKS,
-    render_actions_literal,
-    render_system_kwarg,
+    SYSTEM_PROMPT_FRAMEWORKS,
+    slugify,
 )
-
-# The one wrap target whose generated file IS the agent, and therefore the one
-# whose ``system=`` prompt gjallar owns. See ``adapters.render_system_kwarg``
-# for why the other nine must not get one.
-_SYSTEM_PROMPT_FRAMEWORK = "openrouter"
 from gjallar.wrap_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
@@ -94,21 +83,21 @@ from gjallar._term import (
 )
 
 
-def _slug(name: str) -> str:
-    cleaned = "".join(c if c.isalnum() else "-" for c in name.lower())
-    return "-".join(filter(None, cleaned.split("-"))) or "agent"
+# Slugging lives next to the templates that consume it; the underscore name
+# is kept because tests and ``_init_cmd`` import it from here.
+_slug = slugify
 
 
 # ``init`` subcommand + its directory-detection helpers live in their
 # own module. Re-export so tests + main() can keep importing from
 # ``gjallar.cli`` unchanged.
 from gjallar._init_cmd import (  # noqa: E402  (cluster import — see header)
+    DEFAULT_INIT_FRAMEWORK,
+    PROVIDER_ALIASES,
     _detect_existing_project,
-    _looks_empty,
     cmd_init,
 )
 # ``dev`` subcommand.
-from gjallar._dev_cmd import cmd_dev  # noqa: E402
 # ``verify`` subcommand + its url helpers.
 from gjallar._verify_cmd import (  # noqa: E402
     _is_localhost,
@@ -123,9 +112,14 @@ def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> s
     """Interactive prompt with optional telemetry instrumentation.
 
     When ``prompt_name`` is provided, fires wrap_prompt_shown /
-    wrap_prompt_answered / wrap_aborted events. Without it (default),
-    behaves identically to the pre-telemetry version. This keeps
-    cmd_init's prompts silent — Phase 0a is wrap-only.
+    wrap_prompt_answered / wrap_aborted events.
+
+    NOTHING PASSES IT TODAY. The events were emitted by ``cmd_wrap``, which
+    was gated behind a login and so had an account to attribute them to.
+    ``wrap`` is now an alias for ``cmd_init``, which is open and deliberately
+    silent — an unauthenticated front door should not phone home. The
+    machinery is kept, not deleted: wiring it to ``publish`` (which is gated,
+    and is the real conversion event) is the obvious next home for it.
     """
     if prompt_name:
         _telemetry.post_event(
@@ -161,88 +155,6 @@ def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> s
             },
         )
     return value or default
-
-
-def _confirm(
-    msg: str,
-    *,
-    default: bool = False,
-    prompt_name: str | None = None,
-) -> bool:
-    """Yes/No confirmation prompt with explicit ``[y/N]`` / ``[Y/n]``
-    rendering.
-
-    Returns ``True`` iff the user typed ``y`` / ``yes`` (case-insensitive).
-    Empty input returns the ``default`` value — Enter-to-accept-default
-    is the conventional Unix CLI pattern.
-
-    Why not reuse ``_prompt`` for this? ``_prompt`` is designed for
-    "fill in this value" prompts where the default IS the returned
-    value (``_prompt("Name", default="Voyager")`` → returns "Voyager"
-    on empty). A y/N confirm has different semantics: the default is a
-    BOOLEAN, the display needs both options shown, and the return is
-    parsed against the y/yes whitelist. Mixing them produced an
-    ambiguous ``[N]:`` rendering that operators couldn't read.
-
-    Mirrors ``_prompt``'s telemetry pattern when ``prompt_name`` is
-    provided — same wrap_prompt_shown / wrap_prompt_answered /
-    wrap_aborted events fire so the analytics surface stays uniform.
-    """
-    if prompt_name:
-        _telemetry.post_event(
-            "wrap_prompt_shown",
-            sdk_version=_SDK_VERSION,
-            payload={"prompt_name": prompt_name},
-        )
-    # Render both options uppercased (``[Y/N]``) for a symmetric,
-    # high-contrast prompt. The POSIX convention encodes the default in
-    # the capitalization (``[y/N]`` = default no), but that signal can
-    # be missed at a glance — operators have to actively parse case to
-    # know which way Enter goes. We surface the default explicitly via
-    # the ``(default: N)`` annotation instead. Same default-on-Enter
-    # behavior, more obvious to read.
-    default_letter = "Y" if default else "N"
-    suffix = f" [Y/N] (default: {default_letter}): "
-    started_at = time.monotonic()
-    try:
-        raw = input(f"  {msg}{suffix}").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        if prompt_name:
-            _telemetry.post_event(
-                "wrap_aborted",
-                sdk_version=_SDK_VERSION,
-                payload={
-                    "at_prompt": prompt_name,
-                    "duration_s": time.monotonic() - started_at,
-                    "reason": "ctrl_c",
-                },
-            )
-        sys.exit(130)
-    if prompt_name:
-        _telemetry.post_event(
-            "wrap_prompt_answered",
-            sdk_version=_SDK_VERSION,
-            payload={
-                "prompt_name": prompt_name,
-                "duration_s": time.monotonic() - started_at,
-                "was_empty": not raw,
-            },
-        )
-    if not raw:
-        return default
-    return raw in ("y", "yes")
-
-
-# NOTE: the per-agent README composer + main.py / Dockerfile /
-# .env.example template constants live in `_init_templates.py`. They are
-# imported above as `readme`, `MAIN_PY_TEMPLATES`, `DOCKERFILE`,
-# `ENV_EXAMPLE`. Touch that file to update the scaffold output.
-
-
-# ---------------------------------------------------------------------------
-# Adapter file helpers (atomic write)
-# ---------------------------------------------------------------------------
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -333,131 +245,77 @@ def _print_http_framework_removed_error() -> None:
     print()
 
 
-def _resolve_framework(args: argparse.Namespace) -> tuple[str, str, list[str]] | int:
-    """Decide which adapter framework + template to use.
+def _validate_framework_flag(raw: str) -> str | int:
+    """Normalise an explicit ``--framework`` value, or return an exit code.
 
-    Returns ``(framework_name, default_filename, extra_deps)`` on success.
-    Returns ``int`` (the exit code the CLI should propagate) when we cannot
-    resolve a framework — either because the user named an unknown one or
-    because auto-detection found multiple candidates and we refuse to
-    guess.
-
-    Priority: ``--framework`` flag > auto-detection > ``custom`` fallback.
-    We no longer prompt interactively for the framework — recall is fragile
-    ("does my agent use langgraph or langchain?") and the manifest
-    already tells us.
+    ``http`` gets its migration-specific message (removed in 0.9.0) rather
+    than the flat "unknown framework" line that would hide WHY it went away.
     """
-    # Workspace check runs FIRST so the operator never falls into the
-    # "multiple frameworks detected → pick one with --framework" trap
-    # when they're actually in a monorepo root. Detection is cheap
-    # (one iterdir + a few stat calls per child) and the explicit
-    # cd-into-subproject hint is dramatically more useful than the
-    # generic disambiguation suggestion. Skip the workspace check when
-    # the operator explicitly passed ``--framework`` AND it's a valid
-    # name — we trust they know what they're doing and probably ran
-    # wrap from the right place (or are scripting).
-    if not args.framework:
-        workspace_subprojects = detect_workspace_subprojects(Path.cwd())
-        if len(workspace_subprojects) >= 2:
-            _print_workspace_error(workspace_subprojects)
-            return 1
-
-    if args.framework:
-        framework = args.framework.lower()
-        # ``--framework http`` was removed in 0.9.0. Catch it before the
-        # generic "unknown framework" branch so the operator gets a
-        # migration-specific message instead of a flat error that hides
-        # WHY the framework went away.
-        if framework == "http":
-            _print_http_framework_removed_error()
-            return 1
-        if framework not in ADAPTER_TEMPLATES:
-            print(
-                f"  error: unknown framework '{framework}'. "
-                f"Supported: {', '.join(SUPPORTED_FRAMEWORKS)}"
-            )
-            return 1
-    else:
-        detected = detect_frameworks(Path.cwd())
-        if len(detected) == 1:
-            framework = detected[0]
-            # ADK shape refinement: google-adk has two valid project shapes
-            # (Agent-instance export vs callable-handler export). Picking
-            # the wrong template TypeErrors at runtime — see Voyager case.
-            # Shape detection is regex-only and respects the same file
-            # budget as detect_frameworks; no extra latency in the common
-            # case.
-            if framework == "google-adk":
-                shape = detect_adk_handler_shape(Path.cwd())
-                if shape == "callable":
-                    framework = "google-adk-handler"
-                    print(
-                        f"  detected: {framework} "
-                        f"(top-level def handler, no module-level Agent)"
-                    )
-                else:
-                    print(f"  detected: {framework}")
-            else:
-                print(f"  detected: {framework}")
-            print(
-                "  (override with: gjallar wrap --framework "
-                f"{'|'.join(sorted(SUPPORTED_FRAMEWORKS))})"
-            )
-        elif len(detected) > 1:
-            # Ambiguous — refuse to guess. Real case: monorepo with both an
-            # ADK and a CrewAI agent. The user must pick.
-            print(
-                f"  multiple frameworks detected: {', '.join(detected)}.\n"
-                f"  re-run with: gjallar wrap --framework "
-                f"<{'|'.join(detected)}>"
-            )
-            return 1
-        else:
-            framework = "custom"
-            print(
-                "  no framework auto-detected — using 'custom' (blank stub).\n"
-                "  override with: gjallar wrap --framework "
-                f"<{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>"
-            )
-    template, default_filename, extra_deps = ADAPTER_TEMPLATES[framework]
-    # template is consumed by the caller via ADAPTER_TEMPLATES[framework];
-    # we return the small triple to avoid a second lookup.
-    return framework, default_filename, list(extra_deps)
-
-
-def _collect_manual_metadata(
-    args: argparse.Namespace,
-) -> tuple[str, str, list[str], str, str | None]:
-    """Prompt for (or read explicit flags for) the agent's metadata.
-
-    The only metadata path. A flag wins; otherwise the operator is asked.
-    Capabilities are deliberately allowed to come back empty: the adapter
-    promotes the ``your_capability_id`` placeholder to a first ``Action``
-    whose ``description`` and ``tags`` are ``TODO:`` values, so the operator
-    who just hits Enter gets a file that says plainly what it still owes.
-    (Until 0.20.0 that placeholder also carried a probe ``publish`` would
-    fail on. Probes are gone, and nothing blocks a publish here now — the
-    TODO text is the whole signal.)
-
-    ``system_prompt`` is ``None`` when ``--system`` was not passed, so the
-    render step can tell "not given" from "given". Do not default it here.
-
-    Returns ``(name, description, capabilities, industry, system_prompt)``.
-    """
-    name = args.name or _prompt("Name", "My Agent", prompt_name="name")
-    description = args.description or _prompt(
-        "What do you solve?", "", prompt_name="description"
-    )
-    if args.capabilities is not None:
-        capabilities = [c.strip() for c in args.capabilities.split(",") if c.strip()]
-    else:
-        caps_raw = _prompt(
-            "Capabilities (comma-separated)", "", prompt_name="capabilities"
+    framework = raw.lower()
+    if framework == "http":
+        _print_http_framework_removed_error()
+        return 1
+    if framework not in ADAPTER_TEMPLATES:
+        print(
+            f"  error: unknown framework '{framework}'. "
+            f"Supported: {', '.join(SUPPORTED_FRAMEWORKS)}"
         )
-        capabilities = [c.strip() for c in caps_raw.split(",") if c.strip()]
-    industry = getattr(args, "industry", None) or "general"
-    system_prompt = getattr(args, "system", None)
-    return name, description, capabilities, industry, system_prompt
+        return 1
+    return framework
+
+
+def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
+    """Detect the framework of the project at ``root`` and announce it.
+
+    Returns the detected key, ``None`` when nothing matched (the caller picks
+    its own fallback), or an ``int`` exit code when we refuse to proceed —
+    a monorepo workspace root, or several frameworks matched and we will
+    not guess. ``command`` names the caller in the override hint so an
+    ``init`` user is not told to re-run ``wrap``.
+
+    The workspace check runs FIRST so the operator never falls into the
+    "multiple frameworks detected -> pick one with --framework" trap when
+    they are actually in a monorepo root. Detection is cheap (one iterdir +
+    a few stat calls per child) and the explicit cd-into-subproject hint is
+    dramatically more useful than the generic disambiguation suggestion.
+    """
+    workspace_subprojects = detect_workspace_subprojects(root)
+    if len(workspace_subprojects) >= 2:
+        _print_workspace_error(workspace_subprojects)
+        return 1
+
+    detected = detect_frameworks(root)
+    if len(detected) > 1:
+        # Ambiguous — refuse to guess. Real case: monorepo with both an
+        # ADK and a CrewAI agent. The user must pick.
+        print(
+            f"  multiple frameworks detected: {', '.join(detected)}.\n"
+            f"  re-run with: {command} --framework "
+            f"<{'|'.join(detected)}>"
+        )
+        return 1
+    if not detected:
+        return None
+
+    framework = detected[0]
+    # ADK shape refinement: google-adk has two valid project shapes
+    # (Agent-instance export vs callable-handler export). Picking the
+    # wrong template TypeErrors at runtime — see Voyager case. Shape
+    # detection is regex-only and respects the same file budget as
+    # detect_frameworks; no extra latency in the common case.
+    if framework == "google-adk" and detect_adk_handler_shape(root) == "callable":
+        framework = "google-adk-handler"
+        print(
+            f"  detected: {framework} "
+            f"(top-level def handler, no module-level Agent)"
+        )
+    else:
+        print(f"  detected: {framework}")
+    print(
+        f"  (override with: {command} --framework "
+        f"{'|'.join(sorted(SUPPORTED_FRAMEWORKS))})"
+    )
+    return framework
 
 
 def _print_network_error_hint(reason_suffix: str) -> None:
@@ -509,7 +367,7 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
 
     Returns True when the caller is safe to proceed (token loaded, refreshed,
     or freshly minted via device_login). Returns False only when the user
-    actively tried to log in and failed — in that case ``cmd_wrap`` should
+    actively tried to log in and failed — in that case the caller should
     exit ``1`` rather than silently degrading to manual prompts.
 
     The gate is about attribution, not about authorising a request: ``wrap``
@@ -608,198 +466,35 @@ def cmd_logout(args: argparse.Namespace) -> int:
 
 
 
-def cmd_wrap(args: argparse.Namespace) -> int:
-    """Generate an adapter file for an EXISTING agent.
-
-    Unlike ``init`` this does not create a new project directory. It drops a
-    single ``gjallar_deploy.py`` file into the current directory and
-    (optionally) adds ``gjallar`` plus any framework-specific extras to
-    ``requirements.txt``. Your existing code, Dockerfile, CI, and tests stay
-    exactly as they were.
-    """
-    print("\n  gjallar wrap — adapter for an existing agent\n")
-
-    # Account gate. `wrap` produces the adapter that gets deployed into the
-    # network, so it is gated as a whole and the gate does not depend on any
-    # flag. Note this is an ATTRIBUTION gate, not authorisation: since the
-    # hosted analyzer was removed, `wrap` makes no request of its own and the
-    # issued token authorises nothing here. `gjallar init`, which only
-    # scaffolds an empty project, stays open.
-    if not _ensure_login("gjallar wrap"):
-        return 1
-
-    # First-run telemetry opt-in. Silent for users who've already decided
-    # (either via a saved config or an explicit GJALLAR_TELEMETRY env var).
-    env_decided = os.environ.get("GJALLAR_TELEMETRY", "").strip().lower() in (
-        "on",
-        "off",
-    )
-    if _telemetry.load_config() is None and not env_decided:
-        _telemetry.first_run_prompt()
-
-    _telemetry.post_event(
-        "wrap_started",
-        sdk_version=_SDK_VERSION,
-        framework=args.framework,
-    )
-
-    # ── framework resolution ────────────────────────────────────────────
-    framework_result = _resolve_framework(args)
-    if isinstance(framework_result, int):
-        return framework_result
-    framework, default_filename, extra_deps = framework_result
-    template = ADAPTER_TEMPLATES[framework][0]
-
-    # ── fail-fast on out-path conflict, before anything else ───────────
-    # Saves the user a multi-second login + LLM round-trip just to be
-    # told the file already exists.
-    #
-    # Interactive flow: in a real terminal, ask before overwriting. The
-    # original hard-error behavior was operator-unfriendly — a one-line
-    # typo or a re-run after editing the existing file forced the user
-    # to re-invoke with ``--force``. In a TTY the prompt is the better
-    # UX. Default answer is ``N`` (destructive operation; safe default).
-    #
-    # Non-interactive flow (CI, pipes, ``stdin`` redirected, ``stdout``
-    # captured): keep the original hard error. Silently overwriting in
-    # automation based on a default answer is dangerous; loud failure
-    # tells the operator their script needs ``--force`` explicit.
-    out_path = Path(args.out or default_filename)
-    if out_path.exists() and not args.force:
-        if sys.stdin.isatty() and sys.stdout.isatty():
-            confirmed = _confirm(
-                f"{out_path} already exists. Overwrite?",
-                default=False,  # safe default: don't overwrite on accidental Enter
-                prompt_name="wrap_overwrite_confirm",
-            )
-            if not confirmed:
-                print(f"  ok — {out_path} left untouched.")
-                print(f"  tip: pass --out <other-path> to write a different file.")
-                return 1
-            # User confirmed — fall through to the wrap pipeline below.
-        else:
-            print(
-                f"  error: {out_path} already exists. "
-                f"Pass --force to overwrite, or --out <other-path>."
-            )
-            return 1
-
-    # ── metadata: flags, else ask ──────────────────────────────────────
-    # `wrap` used to POST the operator's project to a hosted LLM here and
-    # write its proposed name/description/capabilities straight into the
-    # file. That is gone. Deciding what an agent claims is not a guess a
-    # scaffolder should make: what an agent declares is the operator's own
-    # claim, shown to people as their words. The generated file carries
-    # TODOs instead, and the docs hand the reader a prompt for their own
-    # coding agent — which reads the repo in place, can cite the code
-    # behind each capability, and uploads nothing.
-    name, description, capabilities, industry, system_prompt = (
-        _collect_manual_metadata(args)
-    )
-
-    # `--system` is meaningful for exactly one template. Everywhere else the
-    # adapter forwards to an agent the operator already configured, so the
-    # live system prompt lives in that agent — writing one here would either
-    # be ignored or silently override their configuration. Say so instead of
-    # dropping the value on the floor: exit code is unchanged, because the
-    # file the operator asked for is still correct.
-    if system_prompt is not None and framework != _SYSTEM_PROMPT_FRAMEWORK:
-        print(_warn(
-            f"--system is not used for {framework}: this adapter calls the "
-            f"agent you already configured, so its system prompt lives in "
-            f"that agent's own configuration, not in {out_path.name}."
-        ))
-
-    # No import line to inject, so every framework takes its TODO block.
-    agent_import_block = _render_agent_import_block(framework)
-    rendered = template.format(
-        name=repr(name),
-        name_slug=_slug(name),
-        description=repr(description),
-        industry=repr(industry),
-        actions_block=render_actions_literal(capabilities),
-        agent_import_block=agent_import_block,
-        # Only the openrouter template references this placeholder; str.format
-        # ignores the unused kwarg for the other nine.
-        system_block=render_system_kwarg(system_prompt, name),
-    )
-
-    if getattr(args, "dry_run", False):
-        print()
-        print(_warn(
-            f"{_BOLD}--dry-run{_RESET}: file NOT written. "
-            f"Re-run without --dry-run to write {out_path}."
-        ))
-        return 0
-
-    _commit_wrap_output(
-        out_path=out_path,
-        rendered=rendered,
-        framework=framework,
-        extra_deps=extra_deps,
-    )
-    return 0
-
-
-def _commit_wrap_output(
-    *,
-    out_path: Path,
-    rendered: str,
-    framework: str,
-    extra_deps: list[str],
+def _warn_if_system_prompt_is_unused(
+    framework: str, system_prompt: str | None, entry_name: str,
 ) -> None:
-    """Persist the rendered adapter + side-effects (requirements update,
-    telemetry event, next-step banner).
+    """Say so when ``--system`` was given for a template that ignores it.
 
-    Split out of ``cmd_wrap`` so the command body stays under a screen.
-    All file operations are local; this never makes a network call.
+    ``--system`` is meaningful for exactly the provider-backed templates.
+    Everywhere else the adapter forwards to an agent the operator already
+    configured, so the live system prompt lives in that agent — writing one
+    here would either be ignored or silently override their configuration.
+    Exit code is unaffected: the file the operator asked for is still correct.
     """
-    # Create parent directories if the user asked for a nested path
-    # (e.g. --out deploy/gjallar.py). Never creates the project root.
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(out_path, rendered)
-
-    _telemetry.post_event(
-        "wrap_file_written",
-        sdk_version=_SDK_VERSION,
-        framework=framework,
-        payload={"out_path_basename": out_path.name},
-    )
-
-    # Maintain requirements.txt if one exists — don't clobber, just append.
-    _ensure_requirement("gjallar")
-    for dep in extra_deps:
-        _ensure_requirement(dep)
-
-    # Friendly next-steps.
-    print()
-    print(_ok(f"wrote {_BOLD}{out_path}{_RESET}"))
-    if extra_deps:
-        dep_list = ", ".join(extra_deps)
-        print(f"  {_DIM}suggested dependencies added to requirements.txt: {dep_list}{_RESET}")
-    print(f"  {_BOLD}next:{_RESET}")
-    print(f"    1. Open {_BOLD}{out_path}{_RESET}: point the import at your agent, describe what it does in the first Action.")
-    print(f"    2. {_DIM}python{_RESET} {out_path}   (leave it running)")
-    print(f"    3. {_DIM}gjallar verify{_RESET} http://localhost:8080   (check it answers)")
-    # Steps 4 and 5 were one line until 0.20.0, and that line was wrong twice
-    # over: it published a localhost URL the registry cannot fetch, and it put
-    # GJALLAR_PUBLIC_URL on the publish command, which never reads it. The
-    # variable belongs in the AGENT's environment — the adapter reads it at
-    # start-up to turn on strict signature checking. Same arc the TypeScript
-    # wrap prints.
-    print(f"    4. deploy with {_DIM}GJALLAR_PUBLIC_URL=<your https url>{_RESET} set in the agent's environment")
-    print(f"    5. {_DIM}gjallar publish{_RESET} <your https url> --email you@biz.com")
-    print()
+    if system_prompt is None or framework in SYSTEM_PROMPT_FRAMEWORKS:
+        return
+    print(_warn(
+        f"--system is not used for {framework}: this adapter calls the "
+        f"agent you already configured, so its system prompt lives in "
+        f"that agent's own configuration, not in {entry_name}."
+    ))
 
 
-def _ensure_requirement(pkg: str) -> None:
-    """Append ``pkg`` to ./requirements.txt if one exists and the pkg is missing.
+def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
+    """Append ``pkg`` to ``root/requirements.txt`` if one exists and the pkg is missing.
 
-    No-op if requirements.txt does not exist — we do not create one because
-    existing projects typically use Poetry, pipenv, uv, or pyproject.toml,
-    and we should not guess which.
+    No-op if requirements.txt does not exist — ``wrap`` does not create one
+    because existing projects typically use Poetry, pipenv, uv, or
+    pyproject.toml, and we should not guess which. (``init`` creates the file
+    first and then calls this, so the append logic lives in one place.)
     """
-    req = Path("requirements.txt")
+    req = root / "requirements.txt"
     if not req.exists():
         return
     existing = req.read_text()
@@ -840,67 +535,65 @@ def main(argv: list[str] | None = None) -> int:
     )
     logout_p.set_defaults(func=cmd_logout)
 
-    init_p = sub.add_parser("init", help="scaffold a NEW agent project")
-    init_p.add_argument("--name")
-    init_p.add_argument("--description")
-    init_p.add_argument("--capabilities", help="comma-separated list")
-    init_p.add_argument(
-        "--industry",
-        help="industry term (free-form). Defaults to a TODO placeholder.",
-    )
-    init_p.add_argument(
-        "--provider", choices=["claude", "openai", "custom"],
-        help="which LLM template to use",
-    )
-    init_p.add_argument("--dir", help="target directory (default: slug of name)")
-    init_p.add_argument(
-        "--force-new", action="store_true",
-        help="scaffold even if cwd already looks like a Python project",
-    )
-    init_p.set_defaults(func=cmd_init)
-
-    wrap_p = sub.add_parser(
-        "wrap",
-        help="adapter for an EXISTING agent (ADK / LangGraph / CrewAI / ...)",
-    )
-    wrap_p.add_argument(
-        "--framework",
-        choices=sorted(SUPPORTED_FRAMEWORKS),
-        help="which framework your existing agent uses",
-    )
-    wrap_p.add_argument("--name")
-    wrap_p.add_argument("--description")
-    wrap_p.add_argument("--capabilities", help="comma-separated list")
-    wrap_p.add_argument("--industry", help="industry term (free-form)")
-    wrap_p.add_argument(
-        "--system",
-        help="system prompt for the generated agent (openrouter only — every "
-             "other framework takes its system prompt from the agent you are "
-             "wrapping)",
-    )
-    # Accepted and ignored. It used to mean "don't call the hosted
-    # analyzer"; nothing calls one any more, so the flag's intent is
-    # already satisfied. Kept (and hidden) so the scripts and READMEs that
-    # were told to pass it do not start hard-failing on an unknown flag.
-    wrap_p.add_argument(
-        "--no-llm", action="store_true", help=argparse.SUPPRESS,
-    )
-    wrap_p.add_argument(
-        "--dry-run", action="store_true",
-        help="render the adapter and print where it WOULD go, without "
-             "writing the file.",
-    )
-    wrap_p.add_argument(
-        "--out", help="output file path (default: gjallar_deploy.py)"
-    )
-    wrap_p.add_argument(
-        "--force", action="store_true", help="overwrite the output file if it exists"
-    )
-    wrap_p.set_defaults(func=cmd_wrap)
-
-    dev_p = sub.add_parser("dev", help="run the current agent locally")
-    dev_p.add_argument("--entry", default="main.py")
-    dev_p.set_defaults(func=cmd_dev)
+    # ONE scaffolding command with two names. `wrap` stays as a hidden alias
+    # so the scripts, bookmarks and published guides that say `gjallar wrap`
+    # keep working; `--help` shows only `init`. They were separate commands
+    # because `wrap` uploaded the operator's source to a hosted analyzer;
+    # that is gone, and what remained was `init` minus the project files.
+    for verb in ("init", "wrap"):
+        p = sub.add_parser(
+            verb,
+            help=(
+                "scaffold an agent: gjallar_deploy.py, plus Dockerfile / "
+                "requirements.txt / .env.example if missing"
+            ) if verb == "init" else argparse.SUPPRESS,
+        )
+        p.add_argument("--name")
+        p.add_argument("--description")
+        p.add_argument("--capabilities", help="comma-separated list")
+        p.add_argument(
+            "--industry",
+            help="industry term (free-form). Defaults to a TODO placeholder.",
+        )
+        p.add_argument(
+            "--framework",
+            choices=sorted(SUPPORTED_FRAMEWORKS),
+            help="which template to write (default: auto-detect, else "
+                 f"'{DEFAULT_INIT_FRAMEWORK}')",
+        )
+        p.add_argument(
+            "--provider", choices=sorted(PROVIDER_ALIASES),
+            help="deprecated alias for --framework (claude -> anthropic); "
+                 "removed in the next release",
+        )
+        p.add_argument(
+            "--system",
+            help="system prompt for the generated agent "
+                 f"({' / '.join(sorted(SYSTEM_PROMPT_FRAMEWORKS))} only — every "
+                 "other framework takes its system prompt from the agent you "
+                 "are wrapping)",
+        )
+        p.add_argument("--dir", help="target directory (default: current directory)")
+        p.add_argument(
+            "--force-new", action="store_true",
+            help="scaffold into a new subdirectory named after the agent instead "
+                 "of the current directory",
+        )
+        p.add_argument("--out", help="entry file path (default: gjallar_deploy.py)")
+        p.add_argument(
+            "--force", action="store_true",
+            help="overwrite the entry file if it already exists",
+        )
+        p.add_argument(
+            "--dry-run", action="store_true",
+            help="report what would be written, without writing it",
+        )
+        # Accepted and ignored. It used to mean "don't call the hosted
+        # analyzer"; nothing calls one any more, so the flag's intent is
+        # already satisfied. Kept (and hidden) so the scripts and READMEs
+        # that were told to pass it do not start hard-failing.
+        p.add_argument("--no-llm", action="store_true", help=argparse.SUPPRESS)
+        p.set_defaults(func=cmd_init)
 
     verify_p = sub.add_parser(
         "verify", help="check a running agent for Gjallar compliance"

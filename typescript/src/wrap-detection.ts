@@ -14,6 +14,7 @@
  *   - `claude-agent-sdk`  — `@anthropic-ai/claude-agent-sdk` dep OR import
  *   - `vercel-ai`         — `ai` / `@ai-sdk/*` dep OR import
  *   - `custom`            — NOT detectable; the fallback when nothing matches
+ *   - `anthropic` / `openai` — NOT detectable either; choose-only table keys
  *
  * {@link detectFrameworks} returns an ordered list of detected names
  * (strongest signal first, by detector priority — deterministic, not scored).
@@ -286,6 +287,14 @@ const DETECTORS: readonly (readonly [string, Detector])[] = [
   ["claude-agent-sdk", detectClaudeAgentSdk],
   ["vercel-ai", detectVercelAi],
 ];
+
+/**
+ * Every name {@link detectFrameworks} can return. The adapter table also holds
+ * choose-only keys (`anthropic`, `openai`, `custom`) that deliberately have no
+ * detector: an `openai` dependency is a client library, not a framework, and
+ * `custom` is the fallback. The wrap suite pins the two sets as disjoint.
+ */
+export const DETECTABLE_FRAMEWORKS: readonly string[] = DETECTORS.map(([name]) => name);
 
 /**
  * Which detections are *implied* by a stronger one and must be dropped.

@@ -39,19 +39,15 @@ gjallar init
 gjallar wrap --framework <yours>
 
 # Either path ends the same way:
-python main.py              # if you used init
-python gjallar_deploy.py   # if you used wrap
+python gjallar_deploy.py
 ```
 
-You don't have to memorise the distinction. If you run `init` in a directory
-that already has Python code, the CLI notices and tells you to use `wrap`
-instead. Vice-versa, `wrap` in an empty folder scaffolds only the adapter and
-asks you to bring your own handler.
-
-`init` asks for a name, description, capabilities, and which LLM to use, then
-writes the whole project. `wrap` generates a single `gjallar_deploy.py` that
-imports your existing agent and exposes it via Gjallar, leaving the rest of your
-code alone.
+Both commands write the same entry file, `gjallar_deploy.py`, built on
+`define_agent()`. `init` is `wrap` plus the project files you are missing
+(`Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore`, `README.md`):
+it is additive, so in a directory that already has an agent it wraps that agent
+and adds only what is absent, and it never overwrites a file. `wrap` writes the
+one file and nothing else. You don't have to memorise the distinction.
 
 ---
 
@@ -78,18 +74,22 @@ gjallar init
 Interactive prompts:
 
 - **Name** — what your agent is called (e.g. `Bella Italia`)
-- **Description** — one sentence on what you solve
-- **Capabilities** — comma-separated tags the network uses to match requests
-- **LLM** — `claude`, `openai`, or `custom` (you bring your own)
+- **Framework** — asked only when nothing is detected in the directory:
+  `anthropic`, `openai`, `openrouter` (the file is the agent, brain is that
+  provider) or `custom` (you bring your own handler). Any key from the
+  `--framework` table works as a flag; `--provider` is a deprecated alias.
 
-Writes these files into the current directory (or a subdirectory named after
-the slug, if the current directory already has code):
+Description and capabilities ship as `TODO:` placeholders unless you pass
+`--description` / `--capabilities` — write them once the handler is real.
+
+Writes these files into the current directory, each only if it is absent
+(`--force-new` scaffolds into a subdirectory named after the slug instead):
 
 ```
-main.py            # ~8 lines of Python — your agent
+gjallar_deploy.py  # your agent — the same file `wrap` writes
 requirements.txt   # pinned to gjallar
-Dockerfile         # host-agnostic, ready for any container host
-.env.example       # template for your API keys
+Dockerfile         # host-agnostic; CMD runs gjallar_deploy.py
+.env.example       # GJALLAR_PUBLIC_URL plus the API key your framework reads
 .gitignore
 README.md          # tailored to this agent
 ```
@@ -104,7 +104,7 @@ you're ready.
 ### 3. Run
 
 ```bash
-python main.py
+python gjallar_deploy.py
 ```
 
 Your agent boots on `http://localhost:8080` with two HTTP endpoints:
@@ -126,24 +126,42 @@ gjallar verify http://localhost:8080
 
 ---
 
-## What `main.py` Looks Like
+## What `gjallar_deploy.py` Looks Like
 
-For Claude:
+The `anthropic` template, abridged:
 
 ```python
 import os
-from gjallar import serve, claude
+from gjallar import Action, claude, define_agent
 
-serve(
+handler = claude(
+    api_key=os.environ["ANTHROPIC_API_KEY"],
+    model="claude-sonnet-4-5",
+    system="TODO: You are Bella Italia. Add 2-3 sentences on this agent's role.",
+)
+
+actions = [
+    Action(id="reservations", description="TODO: what reservations does", tags=()),
+    "menu",
+]
+
+agent = define_agent(
     name="Bella Italia",
     description="Italian restaurant. Wood-fired pizzas, fresh pasta.",
-    capabilities=["reservations", "menu"],
-    handler=claude(api_key=os.environ["ANTHROPIC_API_KEY"]),
+    industry="restaurant",
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions=actions,
+    brain=handler,
 )
+
+if __name__ == "__main__":
+    agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
 That's the whole file. Replace `claude(...)` with `openai(...)` or your own
-`async def handler(message: str) -> str` and you're done.
+`async def handler(message: str) -> str` and you're done. (Writing an agent by
+hand instead of scaffolding one? `serve(name=..., capabilities=[...],
+handler=...)` is the shorthand for the same two endpoints.)
 
 The handler may also take a second `ctx` argument, which carries exactly
 two fields: `ctx.context_id` (the A2A `contextId`, stable across every turn) and
@@ -202,12 +220,12 @@ identifier from that value and the derivation keeps path segments, so a card URL
 here produces `did:web:host:.well-known:gjallar.json` while Gjallar signs
 `did:web:host`, and strict mode then rejects every legitimate call.
 
-How you supply it depends on which scaffold you ran. The `gjallar_deploy.py`
-that `wrap` writes already reads `GJALLAR_PUBLIC_URL` from the environment. The
-`main.py` that `init` writes does not, and `serve()` never reads the environment
-itself — pass `public_url="https://<your-app>.fly.dev"` to `serve()` there.
-Either way, supplying it flips the harness from **warn** to **strict** signature
-verification; leave it unset locally and it stays in warn mode.
+Set `GJALLAR_PUBLIC_URL` to it in the agent's environment. The SDK reads that
+variable itself whenever no explicit `public_url=` is passed, so it works the
+same for the scaffolded `gjallar_deploy.py`, a hand-written `serve()` script and
+an older `gjallar_serve.py`; an explicit `public_url=` always wins. Supplying it
+flips the harness from **warn** to **strict** signature verification; leave it
+unset locally and it stays in warn mode.
 
 **Important for production:** keep at least one instance warm ("always on" /
 `min_machines_running = 1` / minimum instances, depending on host). Candidate
@@ -226,8 +244,8 @@ gjallar publish https://<your-app>.fly.dev --email you@biz.com
 ```
 
 Deploy first, with the agent knowing its own public origin (see **Deploy**
-above for how each scaffold takes it). The registry fetches your card itself, so
-publishing a `localhost` URL registers a card nobody can read.
+above). The registry fetches your card itself, so publishing a `localhost` URL
+registers a card nobody can read.
 
 Gjallar runs five automated checks (card fetch, `/a2a` answer, capabilities
 present, description present, endpoint origin — plus an advisory

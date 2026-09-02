@@ -191,10 +191,11 @@ if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-`wrap` builds on `define_agent()`, not `serve()` — `serve()` is what `gjallar
-init` writes into `main.py` for a greenfield project. `public_url` is what turns
-signature checking from warn into strict, and this generated file is the one
-that reads `GJALLAR_PUBLIC_URL` for you.
+`gjallar init` writes this same file — it is `wrap` plus whichever of
+`Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore` and `README.md`
+your project lacks, overwriting nothing. `public_url` is what turns signature
+checking from warn into strict; the SDK reads `GJALLAR_PUBLIC_URL` itself
+whenever no explicit `public_url` is passed.
 
 The handler takes `(message, ctx)` — the SDK normalizes the inbound A2A envelope and exposes the conversation's `contextId` as `ctx.context_id` for you. `AgentContext` carries those two fields and nothing else — you cannot add to it. Anything else you want per conversation, keep in your own store keyed by `ctx.context_id`.
 

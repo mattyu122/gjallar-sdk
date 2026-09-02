@@ -4,7 +4,10 @@
  * Port of the Python SDK's `cmd_wrap` (see `../src/gjallar/cli.py`), retargeted
  * at the Node ecosystem. Unlike `init` this never creates a project: it drops a
  * single adapter file next to the operator's code and leaves their agent,
- * Dockerfile, CI and tests exactly as they were.
+ * Dockerfile, CI and tests exactly as they were. `init` writes the SAME entry
+ * file through the same renderer and only adds the project files around it;
+ * {@link resolveFramework} is shared so both commands detect frameworks the
+ * same way.
  *
  * The pipeline mirrors Python's:
  *
@@ -32,13 +35,14 @@ import { dirname, join, resolve } from "node:path";
 import {
   ADAPTER_BASENAME,
   ADAPTER_TEMPLATES,
+  CHOOSE_ONLY_FRAMEWORKS,
   PYTHON_ONLY_FRAMEWORKS,
   SUPPORTED_FRAMEWORKS,
   isSupportedFramework,
   renderAdapter,
 } from "../adapters.js";
-import { ensureLogin } from "../account-gate.js";
 import type { FrameworkId } from "../adapters.js";
+import { entryRunCommand } from "../templates.js";
 import {
   detectFrameworks,
   detectWorkspaceSubprojects,
@@ -51,6 +55,9 @@ const print = (line = ""): void => {
 };
 
 const FRAMEWORK_CHOICES = SUPPORTED_FRAMEWORKS.join("|");
+
+/** The two commands that render an entry file and share framework resolution. */
+export type ScaffoldCommand = "init" | "wrap";
 
 export interface WrapArgs {
   /** `--framework` — skip auto-detection. */
@@ -79,7 +86,10 @@ export interface WrapArgs {
 // Framework resolution
 // ---------------------------------------------------------------------------
 
-function printWorkspaceError(subprojects: readonly WorkspaceSubproject[]): void {
+function printWorkspaceError(
+  subprojects: readonly WorkspaceSubproject[],
+  command: ScaffoldCommand,
+): void {
   print();
   print("  error: this looks like a workspace, not a single agent project.");
   print();
@@ -89,12 +99,12 @@ function printWorkspaceError(subprojects: readonly WorkspaceSubproject[]): void 
     print(`    - ${name}    (${label})`);
   }
   print();
-  print("  gjallar wrap needs to run INSIDE the specific agent's directory");
+  print(`  gjallar ${command} needs to run INSIDE the specific agent's directory`);
   print("  (so the generated adapter lands next to the code it wraps).");
   print("  Pick one and cd into it first:");
   print();
   print(`    cd ${(subprojects[0] as WorkspaceSubproject).name}`);
-  print("    gjallar wrap");
+  print(`    gjallar ${command}`);
   print();
 }
 
@@ -103,7 +113,11 @@ function printWorkspaceError(subprojects: readonly WorkspaceSubproject[]): void 
  * command out of the Python docs get a specific answer rather than a flat
  * "unknown framework" that hides *why* the name is missing.
  */
-function printPythonFrameworkError(requested: string, pythonName: string): void {
+function printPythonFrameworkError(
+  requested: string,
+  pythonName: string,
+  command: ScaffoldCommand,
+): void {
   print();
   print(`  error: --framework ${requested} is a Python framework.`);
   print();
@@ -112,69 +126,80 @@ function printPythonFrameworkError(requested: string, pythonName: string): void 
   print();
   print("     1. Your agent is Python — use the Python SDK instead:");
   print("          pip install gjallar");
-  print(`          gjallar wrap --framework ${pythonName}`);
+  print(`          gjallar ${command} --framework ${pythonName}`);
   print();
   print("     2. Your agent is JavaScript — pick a JS framework:");
-  print(`          gjallar wrap --framework <${FRAMEWORK_CHOICES}>`);
+  print(`          gjallar ${command} --framework <${FRAMEWORK_CHOICES}>`);
   print();
 }
 
 /**
- * Decide which adapter template to use.
+ * Decide which adapter template to use — shared by `wrap` and `init`.
  *
- * Returns the framework id, or an exit code when we refuse to guess (unknown
- * name, workspace root, or several frameworks detected at once).
+ * `requested` is the `--framework` value (any table key, case-insensitive).
+ * Without one, the project at `root` is inspected. Returns:
+ *
+ *   - a framework id when one was requested or unambiguously detected;
+ *   - `null` when nothing was requested and nothing was detected — the caller
+ *     picks its own fallback (`wrap` uses `custom`; `init` asks);
+ *   - an exit code when we refuse to guess: unknown name, workspace root, or
+ *     several frameworks detected at once.
+ *
+ * Detection never yields a choose-only key (`anthropic`, `openai`, `custom`):
+ * those have no detector, and this filters defensively should one ever grow
+ * a name that collides.
  */
-function resolveFramework(args: WrapArgs, root: string): FrameworkId | number {
+export function resolveFramework(
+  requested: string | null | undefined,
+  root: string,
+  command: ScaffoldCommand,
+): FrameworkId | number | null {
   // The workspace check runs FIRST so an operator standing in a monorepo root
   // never falls into the "multiple frameworks → pick one" trap, where picking
   // one would not help: the adapter would still land in the wrong directory.
   // Skipped when `--framework` is explicit — they are scripting, or they know.
-  if (!args.framework) {
+  if (!requested) {
     const subprojects = detectWorkspaceSubprojects(root);
     if (subprojects.length >= 2) {
-      printWorkspaceError(subprojects);
+      printWorkspaceError(subprojects, command);
       return 1;
     }
   }
 
-  if (args.framework) {
-    const requested = args.framework.toLowerCase();
-    const pythonName = PYTHON_ONLY_FRAMEWORKS[requested];
+  if (requested) {
+    const key = requested.toLowerCase();
+    const pythonName = PYTHON_ONLY_FRAMEWORKS[key];
     if (pythonName !== undefined) {
-      printPythonFrameworkError(requested, pythonName);
+      printPythonFrameworkError(key, pythonName, command);
       return 1;
     }
-    if (!isSupportedFramework(requested)) {
+    if (!isSupportedFramework(key)) {
       print(
-        `  error: unknown framework '${requested}'. ` +
+        `  error: unknown framework '${key}'. ` +
           `Supported: ${SUPPORTED_FRAMEWORKS.join(", ")}`,
       );
       return 1;
     }
-    return requested;
+    return key;
   }
 
-  const detected = detectFrameworks(root);
+  const detected = detectFrameworks(root).filter(
+    (name): name is FrameworkId => isSupportedFramework(name) && !CHOOSE_ONLY_FRAMEWORKS.has(name),
+  );
   if (detected.length === 1) {
-    const only = detected[0] as string;
-    // Detection names come from the same registry the templates do, so this
-    // is defensive only.
-    if (!isSupportedFramework(only)) return "custom";
+    const only = detected[0] as FrameworkId;
     print(`  detected: ${only}`);
-    print(`  (override with: gjallar wrap --framework <${FRAMEWORK_CHOICES}>)`);
+    print(`  (override with: gjallar ${command} --framework <${FRAMEWORK_CHOICES}>)`);
     return only;
   }
   if (detected.length > 1) {
     // Ambiguous — refuse to guess. A real case: one repo holding both a
     // LangGraph and an OpenAI Agents agent.
     print(`  multiple frameworks detected: ${detected.join(", ")}.`);
-    print(`  re-run with: gjallar wrap --framework <${detected.join("|")}>`);
+    print(`  re-run with: gjallar ${command} --framework <${detected.join("|")}>`);
     return 1;
   }
-  print("  no framework auto-detected — using 'custom' (blank stub).");
-  print(`  override with: gjallar wrap --framework <${FRAMEWORK_CHOICES}>`);
-  return "custom";
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -274,13 +299,14 @@ function atomicWrite(path: string, contents: string): void {
   renameSync(tmp, path);
 }
 
-function installCommand(profile: ProjectProfile, packages: readonly string[]): string {
+/** `npm install a b` / `pnpm add a b` — the project's own package manager. */
+export function installCommand(profile: ProjectProfile, packages: readonly string[]): string {
   const verb = profile.packageManager === "npm" ? "install" : "add";
   return `${profile.packageManager} ${verb} ${packages.join(" ")}`;
 }
 
 function runCommand(profile: ProjectProfile, file: string): string {
-  return profile.lang === "ts" ? `npx tsx ${file}` : `node ${file}`;
+  return entryRunCommand(profile.lang, file).join(" ");
 }
 
 function printNextSteps(opts: {
@@ -329,61 +355,3 @@ function printNextSteps(opts: {
 // Command
 // ---------------------------------------------------------------------------
 
-/**
- * Generate an adapter file that wraps an existing agent as a Gjallar `brain`.
- *
- * Returns the process exit code: 0 on success (including `--dry-run`), 1 when
- * we refuse to write (workspace root, unknown framework, ambiguous detection,
- * existing file without `--force`).
- */
-export async function cmdWrap(args: WrapArgs = {}): Promise<number> {
-  const root = resolve(args.cwd ?? process.cwd());
-  print();
-  print("  gjallar wrap — adapter for an existing agent");
-  print();
-
-  // `wrap` produces the adapter that gets deployed into the network, so it is
-  // account-gated as a whole. `gjallar init`, which only scaffolds an empty
-  // project, stays open. See account-gate.ts.
-  if (!(await ensureLogin("gjallar wrap"))) return 1;
-
-  const framework = resolveFramework(args, root);
-  if (typeof framework === "number") return framework;
-
-  const profile = inspectProject(root);
-
-  // Fail fast on an out-path conflict, before prompting for anything.
-  const outPath = args.out != null ? resolve(root, args.out) : join(root, `${ADAPTER_BASENAME}${profile.ext}`);
-  const displayFile = args.out ?? `${ADAPTER_BASENAME}${profile.ext}`;
-  if (fileExists(outPath) && args.force !== true) {
-    // In automation, silently overwriting on a default answer is dangerous;
-    // a loud failure tells the operator their script needs `--force`.
-    print(`  error: ${outPath} already exists.`);
-    print("  pass --force to overwrite, or --out <other-path> to write elsewhere.");
-    return 1;
-  }
-
-  const metadata = await collectMetadata(args, profile);
-  const rendered = renderAdapter(framework, {
-    name: metadata.name,
-    description: metadata.description,
-    industry: metadata.industry,
-    capabilities: metadata.capabilities,
-    lang: profile.lang,
-  });
-
-  if (args.dryRun === true) {
-    print();
-    print(`  --dry-run: this is what would be written to ${outPath}`);
-    print("  ───────────────────────────────────────────────");
-    print(rendered.trimEnd());
-    print("  ───────────────────────────────────────────────");
-    print("  --dry-run: nothing written. Re-run without --dry-run to write it.");
-    print();
-    return 0;
-  }
-
-  atomicWrite(outPath, rendered);
-  printNextSteps({ outPath, displayFile, profile, framework });
-  return 0;
-}

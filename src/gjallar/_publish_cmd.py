@@ -29,6 +29,11 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from gjallar._api_base import _api_base
+from gjallar._verify_cmd import (
+    UNSIGNED_ACCEPTED_HINT,
+    _is_localhost,
+    probe_unsigned_send,
+)
 
 _NO_TOKEN_HELP = """  publish needs you to be signed in.
 
@@ -49,7 +54,16 @@ _NO_CAPABILITIES_WARNING = """  warning: your card declares no capabilities.
   This is a warning, not a refusal — publishing continues. To fix it, add
   capabilities to your agent and redeploy:
 
-      define_agent(..., capabilities=["reservations", "menu"])"""
+      define_agent(..., actions=["reservations", "menu"])"""
+
+_UNSIGNED_ACCEPTED_WARNING = f"""  warning: {UNSIGNED_ACCEPTED_HINT}.
+
+  Your agent answered a message/send that carried no invocation proof. On
+  the network that means anyone who finds the URL can call it, not just
+  Gjallar. The gate flips to strict when the deployed process has
+  GJALLAR_PUBLIC_URL set to its own https URL.
+
+  This is a warning, not a refusal — publishing continues."""
 
 _UNREADABLE_CARD_WARNING = """  warning: could not read your card to check what it declares ({reason}).
 
@@ -107,6 +121,7 @@ def publish(
     business_name: str,
     http_post: Callable[..., object],
     declared_capabilities: list | None = None,
+    unsigned_probe_status: int | None = None,
 ) -> int:
     """Register the agent at ``base`` with the Gjallar registry.
 
@@ -118,10 +133,18 @@ def publish(
     agent with no capabilities is undiscoverable, which is the operator's
     problem to weigh, not ours to veto. ``None`` means the caller could not
     read the card at all and has already said so.
+
+    ``unsigned_probe_status`` is the HTTP status the agent gave one UNSIGNED
+    ``message/send``, gathered by the caller. ``200`` earns the same kind of
+    WARNING: the agent will answer callers who proved nothing. Any other value
+    (a rejection, an unreachable agent, or ``None`` when the caller skipped
+    the probe) says nothing publish needs to repeat.
     """
     base = base.rstrip("/")
     if declared_capabilities is not None and not declared_capabilities:
         print(f"\n{_NO_CAPABILITIES_WARNING}\n")
+    if unsigned_probe_status == 200:
+        print(f"\n{_UNSIGNED_ACCEPTED_WARNING}\n")
 
     payload = {
         "agent_card_url": f"{base}/.well-known/gjallar.json",
@@ -200,6 +223,17 @@ def _read_declared_capabilities(base: str) -> tuple[list | None, str]:
     return caps, ""
 
 
+def _unsigned_probe_status(base: str) -> int | None:
+    """Ask a deployed agent whether it accepts an unsigned call.
+
+    Skipped for localhost: the registry cannot fetch such a URL anyway, and a
+    local ``gjallar dev`` run is expected to be in warn mode.
+    """
+    if _is_localhost(base):
+        return None
+    return probe_unsigned_send(base)
+
+
 def cmd_publish(args) -> int:
     """CLI entry: read what the agent declares, then register it."""
     import httpx
@@ -214,6 +248,7 @@ def cmd_publish(args) -> int:
         contact_email=args.email,
         business_name=args.business or args.url,
         declared_capabilities=capabilities,
+        unsigned_probe_status=_unsigned_probe_status(base),
         http_post=lambda url, json, headers: httpx.post(
             url, json=json, headers=headers, timeout=30,
         ),

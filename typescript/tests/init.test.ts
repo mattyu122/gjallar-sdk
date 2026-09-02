@@ -1,28 +1,35 @@
 /**
  * `gjallar init` tests — mirrors the Python suite's init section in
  * `../tests/test_cli.py` (slug + scaffold shape, target-directory rules,
- * refuse-to-clobber, TODO placeholders, provider validation), plus the
- * Node-specific contracts: `"type": "module"` in package.json and a
- * node_modules `.gitignore` entry.
+ * additive/idempotent writes, TODO placeholders, framework selection and the
+ * deprecated `--provider` alias), plus the Node-specific contracts:
+ * `"type": "module"` in package.json and a node_modules `.gitignore` entry.
+ *
+ * The entry file `init` writes is `gjallar_deploy.<ext>`, the same file
+ * `wrap` writes; byte-level parity between the two lives in
+ * `scaffoldParity.test.ts`. What is pinned here is `init`'s own behaviour
+ * around that file.
  *
  * Hermetic: every case runs inside a fresh `os.tmpdir()` directory passed via
  * `cwd`, and prompts are injected — the real HOME, cwd, and stdin are never
  * touched.
  */
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { cmdInit, detectExistingProject, looksEmpty } from "../src/commands/init.js";
+import { PROVIDER_ALIASES, cmdInit, detectExistingProject, looksEmpty } from "../src/commands/init.js";
 import type { InitArgs, PromptFn } from "../src/commands/init.js";
 import {
   SDK_DEPENDENCY_RANGE,
-  mainJs,
+  dockerfile,
+  envExample,
   mergeGitignore,
   mergePackageJson,
-  readme,
+  packageJson,
   slugify,
 } from "../src/templates.js";
 
@@ -54,6 +61,8 @@ const noPrompt: PromptFn = async (message) => {
 
 const read = (...parts: string[]): string => readFileSync(join(tmp, ...parts), "utf8");
 
+const ENTRY = "gjallar_deploy.js";
+
 const args = (overrides: Partial<InitArgs> = {}): InitArgs => ({
   cwd: tmp,
   prompt: noPrompt,
@@ -74,61 +83,75 @@ describe("slugify", () => {
 // --- scaffold shape ----------------------------------------------------------
 
 describe("cmdInit scaffold shape", () => {
-  it("writes a claude scaffold into --dir", async () => {
+  it("writes an anthropic scaffold into --dir", async () => {
     const code = await cmdInit(
       args({
         name: "Bella Italia",
         description: "Italian restaurant",
         capabilities: "reservations,menu",
-        provider: "claude",
+        framework: "anthropic",
         dir: "bella-italia",
       }),
     );
     expect(code).toBe(0);
 
-    const main = read("bella-italia", "main.js");
-    expect(main).toContain('import { serve } from "gjallar-sdk";');
-    expect(main).toContain('name: "Bella Italia"');
-    expect(main).toContain('capabilities: ["reservations", "menu"]');
-    expect(main).toContain("ANTHROPIC_API_KEY");
-    expect(main).toContain("https://api.anthropic.com/v1/messages");
-    // `Probe` was removed from the package in 0.20.0. The scaffold must not
-    // name it in an import: ESM resolves named imports at link time, so a
-    // stale `Probe` here crashes `node main.js` before the handler ever runs.
-    expect(main).not.toContain("Probe");
-    expect(main).not.toContain("new Action({");
-    expect(main).not.toContain("--probes");
+    const entry = read("bella-italia", ENTRY);
+    expect(entry).toContain(
+      'import { Action, defineAgent, resolvePort, setGjallarLogLevel } from "gjallar-sdk";',
+    );
+    expect(entry).toContain('name: "Bella Italia"');
+    expect(entry).toContain('id: "reservations"');
+    expect(entry).toContain('"menu"');
+    expect(entry).toContain("ANTHROPIC_API_KEY");
+    expect(entry).toContain("https://api.anthropic.com/v1/messages");
+    // `Probe` was removed from the package in 0.20.0, and until then the
+    // scaffold carried a commented-out `Action` + `Probe` block. The live
+    // `Action` scaffold below is the real thing; what must never come back is
+    // a stale import or a commented-out remnant.
+    expect(entry).not.toContain("Probe");
+    expect(entry).not.toContain("--probes");
+    expect(entry).toContain("new Action({");
+    expect(entry).not.toMatch(/^\s*\/\/.*new Action\(\{/m);
+    // $PORT is honoured through resolvePort(), which reads it.
+    expect(entry).toContain("resolvePort(null)");
 
-    for (const f of ["package.json", ".gitignore", "Dockerfile", ".env.example", "README.md"]) {
+    for (const f of ["package.json", ".gitignore", "Dockerfile", ".env.example"]) {
       expect(existsSync(join(tmp, "bella-italia", f)), `missing ${f}`).toBe(true);
     }
     // Regression guard (Python 0.8.0a4): no host-specific configs by default.
     expect(existsSync(join(tmp, "bella-italia", "fly.toml"))).toBe(false);
     expect(existsSync(join(tmp, "bella-italia", "requirements.txt"))).toBe(false);
+    // The pre-unification entry name is gone.
+    expect(existsSync(join(tmp, "bella-italia", "main.js"))).toBe(false);
   });
 
   it("emits Node commands, never Python ones", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);
-    const files = [
-      read("x", "main.js"),
-      read("x", "README.md"),
-      read("x", "Dockerfile"),
-      stdout(),
-    ].join("\n");
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(0);
+    const files = [read("x", ENTRY), read("x", "Dockerfile"), stdout()].join(
+      "\n",
+    );
     expect(files).not.toMatch(/pip install|python main\.py|requirements\.txt/);
-    expect(read("x", "Dockerfile")).toContain('CMD ["node", "main.js"]');
-    expect(read("x", "README.md")).toContain("npm install");
+    expect(read("x", "Dockerfile")).toContain(`CMD ["node", "${ENTRY}"]`);
     expect(stdout()).toContain("npm install");
-    expect(stdout()).toContain("node main.js");
+    expect(stdout()).toContain(`node ${ENTRY}`);
     expect(stdout()).toContain("gjallar verify http://localhost:8080");
   });
 
+  it.each(["anthropic", "openai", "custom"])("%s: the generated entry file parses as ESM", async (framework) => {
+    expect(await cmdInit(args({ name: "X", framework, dir: "x" }))).toBe(0);
+    // `node --check` parses without resolving imports — the syntax gate. The
+    // scaffold's package.json declares "type": "module", which is what makes
+    // the file's top-level `await` legal.
+    expect(() => execFileSync(process.execPath, ["--check", join(tmp, "x", ENTRY)])).not.toThrow();
+  });
+
   it("uses the openai template when asked", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "openai", dir: "x" }))).toBe(0);
-    const main = read("x", "main.js");
-    expect(main).toContain("OPENAI_API_KEY");
-    expect(main).toContain("/chat/completions");
+    expect(await cmdInit(args({ name: "X", framework: "openai", dir: "x" }))).toBe(0);
+    const entry = read("x", ENTRY);
+    expect(entry).toContain("OPENAI_API_KEY");
+    expect(entry).toContain("/chat/completions");
     expect(stdout()).toContain("export OPENAI_API_KEY=...");
+    expect(read("x", ".env.example")).toContain("OPENAI_API_KEY=");
   });
 
   // Parity with Python's test_cmd_init_marks_the_system_prompt_as_a_todo.
@@ -136,23 +159,72 @@ describe("cmdInit scaffold shape", () => {
   // the operator's attention. The system prompt shapes every single response,
   // so shipping it as a finished-looking "You are X." made it the one field
   // that promise did not cover.
-  it.each(["claude", "openai"])(
-    "marks the %s scaffold's system prompt as a TODO",
-    async (provider) => {
-      expect(await cmdInit(args({ name: "Bella", provider, dir: "x" }))).toBe(0);
-      const main = read("x", "main.js");
-      expect(main).toContain(
-        'const SYSTEM = "TODO: You are Bella. Add 2-3 sentences',
-      );
-    },
-  );
+  it.each(["anthropic", "openai"])("marks the %s scaffold's system prompt as a TODO", async (framework) => {
+    expect(await cmdInit(args({ name: "Bella", framework, dir: "x" }))).toBe(0);
+    expect(read("x", ENTRY)).toContain('const SYSTEM = "TODO: You are Bella. Add 2-3 sentences');
+  });
 
-  it("ships an echo handler stub for the custom provider", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);
-    const main = read("x", "main.js");
-    expect(main).toContain("async function handler(message)");
-    expect(main).toContain("TODO: replace with your agent logic");
-    expect(main).not.toContain("API_KEY");
+  it("ships an echo handler stub for the custom framework", async () => {
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(0);
+    const entry = read("x", ENTRY);
+    expect(entry).toContain("async function handler(message, ctx)");
+    expect(entry).toContain("TODO: replace with your agent invocation");
+    expect(entry).not.toContain("API_KEY");
+    expect(stdout()).toContain(`${ENTRY} ships an echo handler`);
+  });
+
+  it("accepts any framework from the adapter table", async () => {
+    expect(await cmdInit(args({ name: "X", framework: "mastra", dir: "x" }))).toBe(0);
+    expect(read("x", ENTRY)).toContain("await myAgent.generate(message)");
+    // The entry imports the framework; package.json only pins the SDK.
+    expect(stdout()).toContain("npm install @mastra/core");
+  });
+
+  it("rejects an unknown framework and writes nothing", async () => {
+    expect(await cmdInit(args({ name: "X", framework: "bogus", dir: "x" }))).toBe(1);
+    expect(stdout()).toContain("unknown framework 'bogus'");
+    expect(existsSync(join(tmp, "x"))).toBe(false);
+  });
+
+  it("escapes user text into valid JS string literals", async () => {
+    expect(
+      await cmdInit(
+        args({
+          name: 'Bob"s "Agent"',
+          description: "line1\nline2 \\ backslash",
+          capabilities: 'say "hi"',
+          framework: "custom",
+          dir: "x",
+        }),
+      ),
+    ).toBe(0);
+    const entry = read("x", ENTRY);
+    expect(entry).toContain('name: "Bob\\"s \\"Agent\\""');
+    expect(entry).toContain('description: "line1\\nline2 \\\\ backslash"');
+    expect(entry).toContain('id: "say \\"hi\\""');
+    expect(() => execFileSync(process.execPath, ["--check", join(tmp, "x", ENTRY)])).not.toThrow();
+  });
+});
+
+// --- the deprecated --provider alias -----------------------------------------
+
+describe("--provider (deprecated)", () => {
+  it("maps claude to anthropic and prints one deprecation line", async () => {
+    expect(await cmdInit(args({ name: "X", provider: "claude", dir: "x" }))).toBe(0);
+    expect(read("x", ENTRY)).toContain("ANTHROPIC_API_KEY");
+    expect(stdout().match(/--provider is deprecated/g)).toHaveLength(1);
+    expect(stdout()).toContain("--framework anthropic");
+  });
+
+  it("produces the same file as the framework it aliases", async () => {
+    expect(await cmdInit(args({ name: "X", provider: "openai", dir: "a" }))).toBe(0);
+    expect(await cmdInit(args({ name: "X", framework: "openai", dir: "b" }))).toBe(0);
+    expect(read("a", ENTRY)).toBe(read("b", ENTRY));
+  });
+
+  it("accepts a provider in any case", async () => {
+    expect(await cmdInit(args({ name: "X", provider: "Claude", dir: "x" }))).toBe(0);
+    expect(read("x", ENTRY)).toContain("ANTHROPIC_API_KEY");
   });
 
   it("rejects an unknown provider", async () => {
@@ -161,9 +233,16 @@ describe("cmdInit scaffold shape", () => {
     expect(existsSync(join(tmp, "x"))).toBe(false);
   });
 
-  it("accepts a provider in any case", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "Claude", dir: "x" }))).toBe(0);
-    expect(read("x", "main.js")).toContain("ANTHROPIC_API_KEY");
+  it("is outranked by an explicit --framework, silently", async () => {
+    expect(
+      await cmdInit(args({ name: "X", provider: "claude", framework: "custom", dir: "x" })),
+    ).toBe(0);
+    expect(read("x", ENTRY)).not.toContain("API_KEY");
+    expect(stdout()).not.toContain("deprecated");
+  });
+
+  it("covers exactly the old provider choices", () => {
+    expect(PROVIDER_ALIASES).toEqual({ claude: "anthropic", openai: "openai", custom: "custom" });
   });
 });
 
@@ -171,19 +250,19 @@ describe("cmdInit scaffold shape", () => {
 
 describe("package.json", () => {
   it('sets "type": "module" and depends on gjallar-sdk', async () => {
-    expect(await cmdInit(args({ name: "Bella Italia", provider: "custom", dir: "b" }))).toBe(0);
+    expect(await cmdInit(args({ name: "Bella Italia", framework: "custom", dir: "b" }))).toBe(0);
     const pkg = JSON.parse(read("b", "package.json")) as Record<string, unknown>;
     expect(pkg["type"]).toBe("module");
     expect(pkg["name"]).toBe("bella-italia");
-    expect(pkg["main"]).toBe("main.js");
-    expect((pkg["scripts"] as Record<string, string>)["start"]).toBe("node main.js");
+    expect(pkg["main"]).toBe(ENTRY);
+    expect((pkg["scripts"] as Record<string, string>)["start"]).toBe(`node ${ENTRY}`);
     expect((pkg["dependencies"] as Record<string, string>)["gjallar-sdk"]).toBe(
       SDK_DEPENDENCY_RANGE,
     );
   });
 
   it("omits a TODO description instead of echoing it", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(0);
     const pkg = JSON.parse(read("x", "package.json")) as Record<string, unknown>;
     expect(pkg["description"]).toBeUndefined();
   });
@@ -195,17 +274,32 @@ describe("package.json", () => {
     const pkg = JSON.parse(merged.content as string) as Record<string, unknown>;
     expect(pkg["name"]).toBe("mine");
     expect(pkg["version"]).toBe("2.0.0");
-    expect(pkg["type"]).toBe("module");
+    // A manifest that omits "type" is left alone: adding "type": "module"
+    // would reinterpret the repository's existing .js files as ESM. The entry
+    // is written as .mjs instead, which loads as ESM either way.
+    expect(pkg["type"]).toBeUndefined();
     const deps = pkg["dependencies"] as Record<string, string>;
     expect(deps["ky"]).toBe("^1");
     expect(deps["gjallar-sdk"]).toBe(SDK_DEPENDENCY_RANGE);
-    expect(merged.warnings).toEqual([]);
+    // One warning now: a manifest without "type" is left as CommonJS on
+    // purpose (adding "module" would break its existing .js files), so the
+    // operator is told why the entry is .mjs.
+    expect(merged.warnings).toHaveLength(1);
+    expect(merged.warnings[0]).toContain('declares no "type"');
   });
 
   it("warns instead of flipping an explicit commonjs package", () => {
     const merged = mergePackageJson(JSON.stringify({ type: "commonjs" }));
     expect(JSON.parse(merged.content as string)["type"]).toBe("commonjs");
     expect(merged.warnings.join(" ")).toContain("ESM-only");
+  });
+
+  it("writes an .mjs entry into a commonjs project, exactly as wrap would", async () => {
+    writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "legacy", type: "commonjs" }));
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(existsSync(join(tmp, "gjallar_deploy.mjs"))).toBe(true);
+    expect(existsSync(join(tmp, ENTRY))).toBe(false);
+    expect(read("Dockerfile")).toContain('CMD ["node", "gjallar_deploy.mjs"]');
   });
 
   it("keeps an existing gjallar-sdk pin and says so", () => {
@@ -224,12 +318,10 @@ describe("package.json", () => {
 
   it("merges rather than overwrites when scaffolding into --dir .", async () => {
     writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "keepme" }));
-    expect(
-      await cmdInit(args({ name: "X", provider: "custom", dir: ".", forceNew: true })),
-    ).toBe(0);
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "." }))).toBe(0);
     const pkg = JSON.parse(read("package.json")) as Record<string, unknown>;
     expect(pkg["name"]).toBe("keepme");
-    expect(pkg["type"]).toBe("module");
+    expect(pkg["type"]).toBeUndefined();
     expect((pkg["dependencies"] as Record<string, string>)["gjallar-sdk"]).toBe(
       SDK_DEPENDENCY_RANGE,
     );
@@ -240,7 +332,7 @@ describe("package.json", () => {
 
 describe(".gitignore", () => {
   it("ignores node_modules in a fresh scaffold", async () => {
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(0);
     expect(read("x", ".gitignore")).toContain("node_modules/");
   });
 
@@ -253,7 +345,7 @@ describe(".gitignore", () => {
 
   it("does not clobber an operator's .gitignore", async () => {
     writeFileSync(join(tmp, ".gitignore"), "secrets/\n");
-    expect(await cmdInit(args({ name: "X", provider: "custom" }))).toBe(0);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
     const gitignore = read(".gitignore");
     expect(gitignore).toContain("secrets/");
     expect(gitignore).toContain("node_modules/");
@@ -264,8 +356,8 @@ describe(".gitignore", () => {
 
 describe("target directory rules", () => {
   it("scaffolds into the cwd when it is empty and no --dir was passed", async () => {
-    expect(await cmdInit(args({ name: "My Agent", provider: "custom" }))).toBe(0);
-    expect(existsSync(join(tmp, "main.js"))).toBe(true);
+    expect(await cmdInit(args({ name: "My Agent", framework: "custom" }))).toBe(0);
+    expect(existsSync(join(tmp, ENTRY))).toBe(true);
     expect(existsSync(join(tmp, "package.json"))).toBe(true);
     expect(existsSync(join(tmp, "my-agent"))).toBe(false);
     expect(stdout()).toContain("scaffolded into current directory");
@@ -274,43 +366,57 @@ describe("target directory rules", () => {
   it("ignores hidden files when deciding the cwd is empty", async () => {
     mkdirSync(join(tmp, ".git"));
     writeFileSync(join(tmp, ".gitignore"), "dist/\n");
-    expect(await cmdInit(args({ name: "X", provider: "custom" }))).toBe(0);
-    expect(existsSync(join(tmp, "main.js"))).toBe(true);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(existsSync(join(tmp, ENTRY))).toBe(true);
     expect(existsSync(join(tmp, ".git"))).toBe(true);
   });
 
-  it("falls back to a slug subdirectory when the cwd holds unrelated files", async () => {
+  it("scaffolds into the cwd even when it holds unrelated files", async () => {
+    // Behaviour change: init used to drop into a `<slug>/` subdirectory when
+    // the cwd was non-empty but not a recognised project. Python never did
+    // that, and it put the scaffold somewhere an operator wrapping their own
+    // agent would not look. --force-new is now the only way to get a subdir.
     writeFileSync(join(tmp, "notes.txt"), "not ours\n");
-    expect(await cmdInit(args({ name: "New Agent", provider: "custom" }))).toBe(0);
-    expect(existsSync(join(tmp, "new-agent", "main.js"))).toBe(true);
+    expect(await cmdInit(args({ name: "New Agent", framework: "custom" }))).toBe(0);
+    expect(existsSync(join(tmp, ENTRY))).toBe(true);
+    expect(existsSync(join(tmp, "new-agent", ENTRY))).toBe(false);
     expect(read("notes.txt")).toBe("not ours\n");
-    expect(stdout()).toContain("cd new-agent");
   });
 
-  it("refuses to clobber a non-empty target directory", async () => {
+  it("adds to a non-empty --dir target without touching what is there", async () => {
+    // Until the init/wrap unification this was a refusal ("exists and is not
+    // empty"). init is additive now: the operator's files stay, ours arrive.
     mkdirSync(join(tmp, "x"));
     writeFileSync(join(tmp, "x", "existing.txt"), "do not overwrite");
-    expect(await cmdInit(args({ name: "X", provider: "claude", dir: "x" }))).toBe(1);
-    expect(stdout()).toContain("not empty");
+    expect(await cmdInit(args({ name: "X", framework: "anthropic", dir: "x" }))).toBe(0);
     expect(read("x", "existing.txt")).toBe("do not overwrite");
-    expect(existsSync(join(tmp, "x", "main.js"))).toBe(false);
+    expect(existsSync(join(tmp, "x", ENTRY))).toBe(true);
   });
 
   it("accepts an existing target that only holds dotfiles", async () => {
     mkdirSync(join(tmp, "x"));
     writeFileSync(join(tmp, "x", ".keep"), "");
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(0);
-    expect(existsSync(join(tmp, "x", "main.js"))).toBe(true);
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(0);
+    expect(existsSync(join(tmp, "x", ENTRY))).toBe(true);
   });
 
   it("never overwrites a file that is already there", async () => {
-    writeFileSync(join(tmp, "main.js"), "// mine\n");
-    writeFileSync(join(tmp, "README.md"), "# mine\n");
-    expect(
-      await cmdInit(args({ name: "X", provider: "custom", dir: ".", forceNew: true })),
-    ).toBe(0);
-    expect(read("main.js")).toBe("// mine\n");
-    expect(read("README.md")).toBe("# mine\n");
+    writeFileSync(join(tmp, ENTRY), "// mine\n");
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "." }))).toBe(0);
+    expect(read(ENTRY)).toBe("// mine\n");
+    expect(stdout()).toContain("kept existing");
+    expect(stdout()).toContain(ENTRY);
+  });
+
+  it("is idempotent: a second run changes nothing and exits 0", async () => {
+    const run = (): Promise<number> =>
+      cmdInit(args({ name: "Twice", description: "d", framework: "openai" }));
+    expect(await run()).toBe(0);
+    const files = [ENTRY, "package.json", "Dockerfile", ".env.example", ".gitignore"];
+    const before = files.map((f) => read(f));
+    stdoutLines = [];
+    expect(await run()).toBe(0);
+    expect(files.map((f) => read(f))).toEqual(before);
     expect(stdout()).toContain("kept existing");
   });
 });
@@ -340,21 +446,53 @@ describe("detectExistingProject", () => {
     expect(detectExistingProject(join(tmp, "nope"))).toBeNull();
   });
 
-  it("redirects init to `gjallar wrap` and writes nothing", async () => {
+  it("scaffolds in place inside an existing project, like wrap", async () => {
+    // Until the init/wrap unification this redirected to `gjallar wrap` and
+    // exited 1. Now the entry file lands next to the operator's code and the
+    // missing project files are filled in around it.
     writeFileSync(join(tmp, "index.js"), "console.log(1);\n");
-    expect(await cmdInit(args({ name: "X", provider: "custom", dir: "x" }))).toBe(1);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("detected existing Node project (JavaScript source (index.js))");
     expect(stdout()).toContain("gjallar wrap");
-    expect(stdout()).toContain("gjallar_deploy.js");
-    expect(stdout()).toContain("--force-new");
     expect(existsSync(join(tmp, "x"))).toBe(false);
+    expect(read("index.js")).toBe("console.log(1);\n");
+    // The manifest is created first (declaring ESM), so the entry is `.js`.
+    expect(existsSync(join(tmp, ENTRY))).toBe(true);
+    expect((JSON.parse(read("package.json")) as Record<string, unknown>)["type"]).toBe("module");
+    expect(existsSync(join(tmp, "Dockerfile"))).toBe(true);
+  });
+
+  it("detects the project's framework instead of asking", async () => {
+    writeFileSync(
+      join(tmp, "package.json"),
+      JSON.stringify({ name: "shop-bot", type: "module", dependencies: { "@mastra/core": "^1" } }),
+    );
+    // `noPrompt` is in force: detection must settle the framework by itself.
+    expect(await cmdInit(args({ name: "Shop Bot" }))).toBe(0);
+    expect(stdout()).toContain("detected: mastra");
+    expect(stdout()).toContain("gjallar init --framework");
+    expect(read(ENTRY)).toContain("await myAgent.generate(message)");
+    const pkg = JSON.parse(read("package.json")) as Record<string, unknown>;
+    expect(pkg["name"]).toBe("shop-bot");
+    expect((pkg["dependencies"] as Record<string, string>)["@mastra/core"]).toBe("^1");
+    expect((pkg["dependencies"] as Record<string, string>)["gjallar-sdk"]).toBe(SDK_DEPENDENCY_RANGE);
+  });
+
+  it("does not mistake an `openai` dependency for a framework", async () => {
+    writeFileSync(
+      join(tmp, "package.json"),
+      JSON.stringify({ name: "x", type: "module", dependencies: { openai: "^4", "@mastra/core": "^1" } }),
+    );
+    expect(await cmdInit(args({ name: "X" }))).toBe(0);
+    expect(stdout()).not.toContain("multiple frameworks detected");
+    expect(stdout()).toContain("detected: mastra");
   });
 
   it("scaffolds into a slug subdir under --force-new", async () => {
     writeFileSync(join(tmp, "index.js"), "console.log(1);\n");
-    expect(
-      await cmdInit(args({ name: "New Agent", provider: "custom", forceNew: true })),
-    ).toBe(0);
-    expect(existsSync(join(tmp, "new-agent", "main.js"))).toBe(true);
+    expect(await cmdInit(args({ name: "New Agent", framework: "custom", forceNew: true }))).toBe(0);
+    expect(existsSync(join(tmp, "new-agent", ENTRY))).toBe(true);
+    expect(existsSync(join(tmp, ENTRY))).toBe(false);
     expect(read("index.js")).toBe("console.log(1);\n");
   });
 });
@@ -374,12 +512,15 @@ describe("looksEmpty", () => {
 
 describe("metadata", () => {
   it("ships TODO placeholders when no metadata flags are passed", async () => {
-    expect(await cmdInit(args({ name: "My Agent", provider: "claude", dir: "my-agent" }))).toBe(0);
-    const main = read("my-agent", "main.js");
-    expect(main).toContain('description: "TODO:');
-    expect(main).toContain('industry: "TODO:');
-    expect(main).toMatch(/capabilities: \["TODO:/);
-    expect(read("my-agent", "README.md")).toContain("TODO");
+    expect(await cmdInit(args({ name: "My Agent", framework: "anthropic", dir: "my-agent" }))).toBe(0);
+    const entry = read("my-agent", ENTRY);
+    expect(entry).toContain('description: "TODO:');
+    expect(entry).toContain('industry: "TODO:');
+    // Capabilities carry no init-only TODO: the renderer promotes the same
+    // placeholder Action wrap writes (Python: tests/test_cli.py pins the same).
+    expect(entry).toContain('id: "your_capability_id"');
+    expect(entry).toContain('description: "TODO: what your_capability_id does');
+    expect(entry).not.toMatch(/id: "TODO:/);
   });
 
   it("honors explicit flags over the placeholders", async () => {
@@ -390,36 +531,47 @@ describe("metadata", () => {
           description: "Italian restaurant",
           capabilities: " reservations , menu , ",
           industry: "restaurant",
-          provider: "claude",
+          framework: "anthropic",
           dir: "acme",
         }),
       ),
     ).toBe(0);
-    const main = read("acme", "main.js");
-    expect(main).toContain('industry: "restaurant"');
-    expect(main).toContain('description: "Italian restaurant"');
-    expect(main).toContain('capabilities: ["reservations", "menu"]');
-    expect(main).not.toContain("TODO: describe");
+    const entry = read("acme", ENTRY);
+    expect(entry).toContain('industry: "restaurant"');
+    expect(entry).toContain('description: "Italian restaurant"');
+    expect(entry).toContain('id: "reservations"');
+    expect(entry).toContain('"menu"');
+    expect(entry).not.toContain("TODO: describe");
+    expect(entry).not.toContain('industry: "TODO:');
   });
 
   it("falls back to the placeholder when --capabilities is all separators", async () => {
     expect(
-      await cmdInit(args({ name: "X", capabilities: " , , ", provider: "custom", dir: "x" })),
+      await cmdInit(args({ name: "X", capabilities: " , , ", framework: "custom", dir: "x" })),
     ).toBe(0);
-    expect(read("x", "main.js")).toMatch(/capabilities: \["TODO:/);
+    // The same `your_capability_id` Action wrap promotes — not an init-only TODO.
+    expect(read("x", ENTRY)).toContain('id: "your_capability_id"');
+    expect(read("x", ENTRY)).not.toMatch(/id: "TODO:/);
   });
 
-  it("only prompts for name and provider", async () => {
+  it("only prompts for name and framework, defaulting to anthropic", async () => {
     const asked: string[] = [];
     const prompt: PromptFn = async (message, defaultValue) => {
       asked.push(message);
       return defaultValue;
     };
     expect(await cmdInit(args({ prompt, dir: "any-agent" }))).toBe(0);
-    expect(asked).toEqual(["Name", "LLM (claude/openai/custom)"]);
-    const main = read("any-agent", "main.js");
-    expect(main).toContain('name: "My Agent"');
-    expect(main).toContain("ANTHROPIC_API_KEY");
+    expect(asked).toEqual(["Name", "Framework (anthropic/openai/custom)"]);
+    const entry = read("any-agent", ENTRY);
+    expect(entry).toContain('name: "My Agent"');
+    expect(entry).toContain("ANTHROPIC_API_KEY");
+  });
+
+  it("accepts a deprecated provider name at the framework prompt", async () => {
+    const prompt: PromptFn = async (message, defaultValue) =>
+      message.startsWith("Framework") ? "claude" : defaultValue;
+    expect(await cmdInit(args({ prompt, dir: "x" }))).toBe(0);
+    expect(read("x", ENTRY)).toContain("ANTHROPIC_API_KEY");
   });
 
   it("exits 130 with scripting guidance when there is no TTY", async () => {
@@ -428,35 +580,41 @@ describe("metadata", () => {
     expect(code).toBe(130);
     expect(stdout()).toContain("no interactive terminal");
     expect(stdout()).toContain("--name");
+    expect(stdout()).toContain("--framework");
     expect(existsSync(join(tmp, "x"))).toBe(false);
   });
 });
 
-// --- template escaping -------------------------------------------------------
+// --- project-file templates --------------------------------------------------
 
 describe("templates", () => {
-  it("escapes user text into valid JS string literals", () => {
-    const main = mainJs({
-      name: 'Bob"s "Agent"',
-      description: "line1\nline2 \\ backslash",
-      capabilities: ['say "hi"'],
-      industry: "software / SaaS",
-      provider: "custom",
-    });
-    expect(main).toContain('name: "Bob\\"s \\"Agent\\""');
-    expect(main).toContain('description: "line1\\nline2 \\\\ backslash"');
-    expect(main).toContain('capabilities: ["say \\"hi\\""]');
+  it("name the entry file and its run command in package.json", () => {
+    const js = JSON.parse(
+      packageJson({ slug: "a", description: "d", entryFile: "gjallar_deploy.js", lang: "js" }),
+    ) as Record<string, unknown>;
+    expect(js["main"]).toBe("gjallar_deploy.js");
+    expect((js["scripts"] as Record<string, string>)["start"]).toBe("node gjallar_deploy.js");
+    const ts = JSON.parse(
+      packageJson({ slug: "a", description: "d", entryFile: "gjallar_deploy.ts", lang: "ts" }),
+    ) as Record<string, unknown>;
+    expect((ts["scripts"] as Record<string, string>)["start"]).toBe("npx tsx gjallar_deploy.ts");
   });
 
-  it("renders a TODO description as an explicit invitation in the README", () => {
-    const withTodo = readme("Acme", "TODO: describe what your agent solves", "claude");
-    expect(withTodo).toContain("_TODO: describe what Acme solves.");
-    expect(withTodo).toContain("export ANTHROPIC_API_KEY=...");
-    expect(withTodo).toContain("docker build -t acme .");
-
-    const real = readme("Acme", "Real description", "custom");
-    expect(real).toContain("Real description");
-    expect(real).not.toContain("export ");
-    expect(real).toContain("docker run -p 8080:8080 -e YOUR_KEY=...");
+  it("run the entry file from the Dockerfile CMD", () => {
+    expect(dockerfile("js", "gjallar_deploy.js")).toContain('CMD ["node", "gjallar_deploy.js"]');
+    expect(dockerfile("js", "gjallar_deploy.mjs")).toContain('CMD ["node", "gjallar_deploy.mjs"]');
+    expect(dockerfile("ts", "gjallar_deploy.ts")).toContain('CMD ["npx", "tsx", "gjallar_deploy.ts"]');
   });
+
+  it("list GJALLAR_PUBLIC_URL and only the chosen provider key in .env.example", () => {
+    const withKey = envExample("OPENAI_API_KEY", "gjallar_deploy.js");
+    expect(withKey).toMatch(/(^|\n)#[^\n]+\nGJALLAR_PUBLIC_URL=\n/);
+    expect(withKey).toContain("OPENAI_API_KEY=");
+    expect(withKey).not.toContain("ANTHROPIC_API_KEY");
+    expect(withKey).toContain("--env-file=.env gjallar_deploy.js");
+    const withoutKey = envExample(null, "gjallar_deploy.js");
+    expect(withoutKey).toContain("GJALLAR_PUBLIC_URL=");
+    expect(withoutKey).not.toContain("API_KEY");
+  });
+
 });

@@ -24,6 +24,17 @@
  *   - `claude-agent-sdk`  : `@anthropic-ai/claude-agent-sdk` — `query()` stream
  *   - `custom`            : blank-slate handler with TODOs
  *
+ * Choose-only entries (never auto-detected — see `CHOOSE_ONLY_FRAMEWORKS`):
+ *   - `anthropic`         : the file IS the agent; the brain calls the Anthropic
+ *                           Messages API with global `fetch`
+ *   - `openai`            : same, against any OpenAI-compatible endpoint
+ *   - `custom`            : as above
+ *
+ * `gjallar init` renders the same entry file through {@link renderAdapter}
+ * and only adds the project files around it, so for one framework and the
+ * same metadata the two commands produce byte-identical entry files (the
+ * parity suite pins this).
+ *
  * Design note (inherited from Python): the templates emit only the metadata
  * the runtime actually needs (name, description, industry, actions, brain,
  * publicUrl). Rich listing metadata is collected at REGISTRATION time in the
@@ -50,6 +61,8 @@ export type FrameworkId =
   | "vercel-ai"
   | "openai-agents"
   | "claude-agent-sdk"
+  | "anthropic"
+  | "openai"
   | "custom";
 
 export interface AdapterContext {
@@ -75,25 +88,45 @@ interface AdapterSpec {
   header: readonly string[];
   /** Framework import lines placed above the operator's agent import. */
   imports: readonly string[];
-  /** What the operator must point the TODO import at. */
-  importTarget: string;
-  /** A realistic example import line for the TODO block. */
-  importExample: string;
+  /**
+   * The operator's own agent import, or `null` for a standalone template
+   * (`anthropic`, `openai`) where there is no existing agent: the file IS the
+   * agent, so an import anchor would point at nothing.
+   */
+  agentImport: AgentImport | null;
+  /**
+   * Environment variable the generated file reads at startup, or `null`.
+   * `init` threads it into the README, `.env.example` and the next-steps
+   * banner so the operator is told exactly what to export.
+   */
+  envKey: string | null;
   /** `true` when the handler takes (and uses) the `ctx` argument. */
   usesContext: boolean;
+  /**
+   * Module-level declarations placed between the imports and the handler
+   * (API key check, system prompt). Only standalone templates have one.
+   */
+  prelude?(name: string): readonly string[];
   /**
    * The handler body. Returns lines already indented two spaces. `lang` lets a
    * template add a TypeScript cast where the framework's return shape is
    * intentionally read loosely.
    */
   body(lang: ProjectLang): readonly string[];
+}
+
+interface AgentImport {
+  /** What the operator must point the TODO import at. */
+  target: string;
+  /** A realistic example import line for the TODO block. */
+  example: string;
   /**
    * `false` for `custom`, whose handler never references the operator's agent
    * — a live broken import there is pure friction. Framework templates keep
    * the import live so the failure is an obvious `ERR_MODULE_NOT_FOUND`
    * instead of a puzzling `myAgent is not defined`.
    */
-  importLive: boolean;
+  live: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,10 +173,13 @@ const MASTRA: AdapterSpec = {
     "unchanged — this adapter imports it and forwards calls.",
   ],
   imports: [],
-  importTarget: "your existing Mastra agent",
-  importExample: 'import { supportAgent as myAgent } from "./src/agents/support.js";',
+  agentImport: {
+    target: "your existing Mastra agent",
+    example: 'import { supportAgent as myAgent } from "./src/agents/support.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: false,
-  importLive: true,
   body: (lang) => [
     "  // Mastra agents answer with `.generate()`; the final reply is `.text`.",
     "  // If your agent uses Mastra memory, pass its thread options as the",
@@ -163,10 +199,13 @@ const LANGGRAPH: AdapterSpec = {
     "stays unchanged.",
   ],
   imports: [],
-  importTarget: "your compiled LangGraph workflow",
-  importExample: 'import { graph as myAgent } from "./src/graph.js";',
+  agentImport: {
+    target: "your compiled LangGraph workflow",
+    example: 'import { graph as myAgent } from "./src/graph.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: true,
-  importLive: true,
   body: (lang) => [
     "  // A checkpointer-backed graph keys its memory off `thread_id`; reusing",
     "  // Gjallar's ctx id is what makes multi-turn conversations work.",
@@ -194,10 +233,13 @@ const LANGCHAIN: AdapterSpec = {
     "executor — so it speaks Gjallar. Your chain stays unchanged.",
   ],
   imports: [],
-  importTarget: "your existing LangChain Runnable",
-  importExample: 'import { chain as myAgent } from "./src/chain.js";',
+  agentImport: {
+    target: "your existing LangChain Runnable",
+    example: 'import { chain as myAgent } from "./src/chain.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: false,
-  importLive: true,
   body: (lang) => [
     "  // Every LangChain Runnable speaks `.invoke()`. Pass what yours expects:",
     "  // a bare string for a chat model, `{ input: message }` for a classic",
@@ -224,10 +266,13 @@ const VERCEL_AI: AdapterSpec = {
     "goes in the call below — the rest of your project stays unchanged.",
   ],
   imports: ['import { generateText } from "ai";'],
-  importTarget: "your configured AI SDK model",
-  importExample: 'import { model as myAgent } from "./src/model.js";',
+  agentImport: {
+    target: "your configured AI SDK model",
+    example: 'import { model as myAgent } from "./src/model.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: false,
-  importLive: true,
   body: (lang) => [
     "  // `myAgent` is your configured model (e.g. `openai(\"gpt-4o\")`). Add",
     "  // `system`, `tools`, ... here exactly as you do elsewhere.",
@@ -249,10 +294,13 @@ const OPENAI_AGENTS: AdapterSpec = {
     "stays unchanged — this adapter imports it and forwards calls to `run()`.",
   ],
   imports: ['import { run } from "@openai/agents";'],
-  importTarget: "your existing OpenAI Agents SDK agent",
-  importExample: 'import { triageAgent as myAgent } from "./src/agent.js";',
+  agentImport: {
+    target: "your existing OpenAI Agents SDK agent",
+    example: 'import { triageAgent as myAgent } from "./src/agent.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: false,
-  importLive: true,
   body: (lang) => [
     `  const result = ${cast(
       lang,
@@ -276,10 +324,13 @@ const CLAUDE_AGENT_SDK: AdapterSpec = {
     "delete the `options` line below if your project does not configure one.",
   ],
   imports: ['import { query } from "@anthropic-ai/claude-agent-sdk";'],
-  importTarget: "your existing Claude Agent SDK options",
-  importExample: 'import { options as myAgent } from "./src/agent.js";',
+  agentImport: {
+    target: "your existing Claude Agent SDK options",
+    example: 'import { options as myAgent } from "./src/agent.js";',
+    live: true,
+  },
+  envKey: null,
   usesContext: false,
-  importLive: true,
   body: (lang) => [
     "  // Stream the one-shot query and collect the assistant's text blocks.",
     `  const parts${lang === "ts" ? ": string[]" : ""} = [];`,
@@ -302,16 +353,166 @@ const CUSTOM: AdapterSpec = {
     "framework, hit an internal service. It must return a string.",
   ],
   imports: [],
-  importTarget: "your existing agent",
-  importExample: 'import { agent as myAgent } from "./src/agent.js";',
+  agentImport: {
+    target: "your existing agent",
+    example: 'import { agent as myAgent } from "./src/agent.js";',
+    live: false,
+  },
+  envKey: null,
   usesContext: true,
-  importLive: false,
   body: () => [
     "  // TODO: replace with your agent invocation.",
     "  //   message         the user's text",
     "  //   ctx.contextId      conversation id, stable across turns",
     "  //   ctx.taskId  per-request id",
     "  return `You said: ${message}`;",
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// Standalone templates — no agent to wrap; the file IS the agent
+// ---------------------------------------------------------------------------
+//
+// These are what `gjallar init` used to emit as `main.js`. This SDK ships no
+// LLM helper (`llm.py` is out of the port's scope — see DESIGN.md), so the
+// brain calls the provider's HTTP API with global `fetch`: same wire shapes
+// and default models as Python's `claude()` / `openai()`, nothing to install
+// beyond the SDK itself.
+
+/**
+ * The system-prompt placeholder. It follows `init`'s convention — a value
+ * starting with `TODO:` is a value still owed by the operator — rather than
+ * the numbered `TODO (n of m)` used for the file's structural edits, because
+ * this one is a field to write, not a line to fix.
+ */
+function systemPromptTodo(name: string): string {
+  return `TODO: You are ${name}. Add 2-3 sentences on this agent's role and key constraints.`;
+}
+
+/**
+ * The `const SYSTEM = ...` declaration with its teaching comment. Only the
+ * standalone templates get one, and the reason is structural: every other
+ * template forwards to an agent the operator already configured elsewhere,
+ * so a prompt written here would be dead text at best and a silent override
+ * at worst. A standalone file has no such agent — this string is the whole
+ * personality of what gets published.
+ */
+function renderSystemPrompt(name: string): string[] {
+  return [
+    ...commentBlock([
+      "The LLM's system prompt — shapes every response. 2-3 sentences,",
+      "specific to this agent's role and key constraints. There is no agent",
+      "of your own behind this file, so nothing else decides how it answers:",
+      "this string is the whole personality you are publishing.",
+    ]),
+    `const SYSTEM = ${lit(systemPromptTodo(name))};`,
+  ];
+}
+
+function renderApiKeyGuard(envKey: string, hint: string): string[] {
+  return [
+    `// ${hint} \`export ${envKey}=...\` before running.`,
+    `const ${envKey} = process.env[${lit(envKey)}];`,
+    `if (!${envKey}) {`,
+    `  throw new Error(${lit(`${envKey} is not set — export it before starting the agent.`)});`,
+    "}",
+  ];
+}
+
+const ANTHROPIC: AdapterSpec = {
+  id: "anthropic",
+  label: "an agent backed by Anthropic",
+  packages: [],
+  header: [
+    "There is no existing agent to wrap: this file IS the agent. The brain",
+    "calls the Anthropic Messages API directly with global `fetch` — one API",
+    "key, nothing to install beyond the SDK itself.",
+    "",
+    "Because there is no agent behind this file, its `SYSTEM` prompt is this",
+    "agent's whole personality. Any value starting with `TODO:` is still owed.",
+  ],
+  imports: [],
+  agentImport: null,
+  envKey: "ANTHROPIC_API_KEY",
+  usesContext: false,
+  prelude: (name) => [
+    ...renderApiKeyGuard("ANTHROPIC_API_KEY", "Your Anthropic API key."),
+    "",
+    ...renderSystemPrompt(name),
+  ],
+  body: (lang) => [
+    '  const response = await fetch("https://api.anthropic.com/v1/messages", {',
+    '    method: "POST",',
+    "    headers: {",
+    '      "content-type": "application/json",',
+    '      "x-api-key": ANTHROPIC_API_KEY,',
+    '      "anthropic-version": "2023-06-01",',
+    "    },",
+    "    body: JSON.stringify({",
+    '      model: "claude-sonnet-4-5",',
+    "      max_tokens: 1024,",
+    "      system: SYSTEM,",
+    '      messages: [{ role: "user", content: message }],',
+    "    }),",
+    "    signal: AbortSignal.timeout(25000),",
+    "  });",
+    "  if (!response.ok) {",
+    "    throw new Error(`anthropic ${response.status}: ${await response.text()}`);",
+    "  }",
+    `  const data = ${cast(lang, "await response.json()", "{ content?: { type: string; text?: string }[] }")};`,
+    "  const text = (data.content ?? [])",
+    '    .filter((block) => block.type === "text")',
+    "    .map((block) => block.text)",
+    '    .join("");',
+    '  return text || "(no response)";',
+  ],
+};
+
+const OPENAI: AdapterSpec = {
+  id: "openai",
+  label: "an agent backed by OpenAI",
+  packages: [],
+  header: [
+    "There is no existing agent to wrap: this file IS the agent. The brain",
+    "calls the Chat Completions API directly with global `fetch`. `BASE_URL`",
+    "points at any OpenAI-compatible provider (Groq, Together, OpenRouter,",
+    "Ollama in OpenAI mode, ...) — the wire shape is identical.",
+    "",
+    "Because there is no agent behind this file, its `SYSTEM` prompt is this",
+    "agent's whole personality. Any value starting with `TODO:` is still owed.",
+  ],
+  imports: [],
+  agentImport: null,
+  envKey: "OPENAI_API_KEY",
+  usesContext: false,
+  prelude: (name) => [
+    ...renderApiKeyGuard("OPENAI_API_KEY", "Your OpenAI API key."),
+    'const BASE_URL = process.env["OPENAI_BASE_URL"] ?? "https://api.openai.com/v1";',
+    "",
+    ...renderSystemPrompt(name),
+  ],
+  body: (lang) => [
+    '  const response = await fetch(`${BASE_URL.replace(/\\/+$/, "")}/chat/completions`, {',
+    '    method: "POST",',
+    "    headers: {",
+    '      "content-type": "application/json",',
+    "      authorization: `Bearer ${OPENAI_API_KEY}`,",
+    "    },",
+    "    body: JSON.stringify({",
+    '      model: "gpt-4o-mini",',
+    "      max_tokens: 1024,",
+    "      messages: [",
+    '        { role: "system", content: SYSTEM },',
+    '        { role: "user", content: message },',
+    "      ],",
+    "    }),",
+    "    signal: AbortSignal.timeout(25000),",
+    "  });",
+    "  if (!response.ok) {",
+    "    throw new Error(`openai ${response.status}: ${await response.text()}`);",
+    "  }",
+    `  const data = ${cast(lang, "await response.json()", "{ choices?: { message?: { content?: string } }[] }")};`,
+    '  return data.choices?.[0]?.message?.content || "(no response)";',
   ],
 };
 
@@ -322,6 +523,8 @@ export const ADAPTER_TEMPLATES: Readonly<Record<FrameworkId, AdapterSpec>> = {
   "vercel-ai": VERCEL_AI,
   "openai-agents": OPENAI_AGENTS,
   "claude-agent-sdk": CLAUDE_AGENT_SDK,
+  anthropic: ANTHROPIC,
+  openai: OPENAI,
   custom: CUSTOM,
 };
 
@@ -329,8 +532,25 @@ export const SUPPORTED_FRAMEWORKS: readonly FrameworkId[] = Object.keys(
   ADAPTER_TEMPLATES,
 ) as FrameworkId[];
 
+/**
+ * Table keys an operator must ask for by name. Auto-detection never returns
+ * one: there is no dependency or import that means "this project is an
+ * anthropic agent" — `openai` in `package.json` is a client library, not a
+ * framework — and `custom` is the fallback, not a detection.
+ */
+export const CHOOSE_ONLY_FRAMEWORKS: ReadonlySet<FrameworkId> = new Set<FrameworkId>([
+  "anthropic",
+  "openai",
+  "custom",
+]);
+
 export function isSupportedFramework(value: string): value is FrameworkId {
   return Object.prototype.hasOwnProperty.call(ADAPTER_TEMPLATES, value);
+}
+
+/** The env var the generated file reads, or `null` when it reads none. */
+export function frameworkEnvKey(framework: FrameworkId): string | null {
+  return ADAPTER_TEMPLATES[framework].envKey;
 }
 
 /**
@@ -362,10 +582,11 @@ export const PYTHON_ONLY_FRAMEWORKS: Readonly<Record<string, string>> = {
  */
 export function renderAgentImportBlock(framework: FrameworkId, lang: ProjectLang): string {
   const spec = ADAPTER_TEMPLATES[framework];
+  if (spec.agentImport === null) return "";
   const lines = [
-    `TODO (1 of 2): point this import at ${spec.importTarget}.`,
+    `TODO (1 of 2): point this import at ${spec.agentImport.target}.`,
     "Example:",
-    `    ${spec.importExample}`,
+    `    ${spec.agentImport.example}`,
   ];
   if (lang === "ts") {
     lines.push(
@@ -376,7 +597,7 @@ export function renderAgentImportBlock(framework: FrameworkId, lang: ProjectLang
   const importLine = `import { YOUR_EXPORT as ${AGENT_BINDING} } from "./YOUR_MODULE.js";`;
   return [
     ...commentBlock(lines),
-    spec.importLive ? importLine : `// ${importLine}`,
+    spec.agentImport.live ? importLine : `// ${importLine}`,
   ].join("\n");
 }
 
@@ -468,22 +689,29 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
   const spec = ADAPTER_TEMPLATES[framework];
   const lang = ctx.lang;
 
-  const sections: string[][] = [
+  const sections: readonly (readonly string[])[] = [
     docComment([
       `Gjallar deployment adapter for ${spec.label}.`,
       "",
       ...spec.header,
       "",
-      "Generated by `gjallar wrap`. Next steps:",
-      "  1. point the import below at your agent",
+      "Generated by `gjallar init` / `gjallar wrap`. Next steps:",
+      spec.agentImport === null
+        ? "  1. write the SYSTEM prompt below"
+        : "  1. point the import below at your agent",
       "  2. describe each capability in your customer's words",
       `  3. run it, then \`gjallar verify <url>\` and \`gjallar publish\``,
     ]),
     [`// agent: ${slugify(ctx.name)}`],
     ['import { pathToFileURL } from "node:url";', "", ...renderSdkImports(spec, lang), ...spec.imports],
-    [renderAgentImportBlock(framework, lang)],
+    ...(spec.agentImport === null ? [] : [[renderAgentImportBlock(framework, lang)]]),
+    ...(spec.prelude === undefined ? [] : [spec.prelude(ctx.name)]),
     [
-      ...docComment(["Forward one Gjallar message to your agent and return its reply."]),
+      ...docComment([
+        spec.agentImport === null
+          ? "Answer one Gjallar message and return the reply."
+          : "Forward one Gjallar message to your agent and return its reply.",
+      ]),
       renderHandlerSignature(spec, lang),
       ...spec.body(lang),
       "}",

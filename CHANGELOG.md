@@ -1,5 +1,246 @@
 # Changelog
 
+## 0.22.0 — one scaffolding command, and no login to use it (2026-09-02)
+
+`gjallar init` and `gjallar wrap` were one agent under two names. `init` wrote
+a `main.py` built on `serve()`; `wrap` wrote a `gjallar_deploy.py` built on
+`define_agent()`; both of those are thin aliases over `build_agent`, so the two
+files described the same runtime twice — and every fix made to one template set
+had to be remembered for the other.
+
+There is now one scaffolding command. `gjallar init` writes the entry file and
+the files around it; `gjallar wrap` is a hidden alias onto the same code so
+existing scripts and guides keep working. `gjallar dev` is gone. Scaffolding no
+longer asks you to log in.
+
+The SDK also reads `GJALLAR_PUBLIC_URL` itself, so a deployment can flip the
+signature gate to strict without a code change, and `gjallar verify` gained a
+rung that tells you whether that actually happened.
+
+### `wrap` no longer requires an account
+
+`wrap` was gated because it uploaded a slice of your project to a hosted
+analyzer that drafted your agent's capabilities. That analyzer was removed in
+0.19.0 — the prompt moved into the published docs, for your own coding agent to
+run against your code in place — and the gate outlived its reason. It was
+attribution on a command that makes no request and produces a file of TODOs.
+
+Scaffolding is now open. `verify` and `publish` still require an account:
+`publish` submits your card to the registry with a bearer token, and that is
+the point where the network learns who you are.
+
+### One command, one flag set
+
+`init` and `wrap` share every flag. `--out`, `--force` and `--dry-run` used to
+be wrap-only; `--dir` and `--force-new` used to be init-only. All five work
+under either name.
+
+What each verb does is identical, and additive: the entry file is written if
+absent (`--force` overwrites), and Dockerfile / requirements.txt (or
+package.json) / .env.example / .gitignore are added when missing. Anything
+already on disk is kept and reported. So running it inside a repository that
+already has an agent adds Gjallar next to it without touching your code, which
+is what `wrap` was for.
+
+Behaviour that changed with the merge, all in `init`'s direction:
+
+- **No metadata is inferred.** `wrap` read a description out of package.json
+  and defaulted `industry` to `general`. Unset flags now leave `TODO:`
+  placeholders. What an agent claims is published in the operator's own words;
+  a scaffolder guessing it was the thing the TODOs exist to prevent.
+- **An existing entry file is kept, not refused.** `wrap` exited 1. The
+  scaffolder keeps your file, says so, and points at `--force`.
+- **requirements.txt is created when absent.** `wrap` only appended to an
+  existing one, so a repo without one got a Dockerfile that could not build.
+- **Nothing is written to a slug subdirectory.** TypeScript's `init` used to
+  drop the scaffold into `<slug>/` when the current directory was non-empty but
+  unrecognised. Python never did. `--force-new` is now the only way to get a
+  subdirectory.
+- **No README.md.** What it said is in the entry file's header and the
+  next-steps banner.
+- **Scaffolding emits no telemetry.** `wrap`'s events were attributable because
+  it was gated; the open command is silent.
+
+### `gjallar dev` is gone
+
+It ran `python <entry>` (Node: `node <entry>`) after looking for the entry file,
+and did none of the things a command called `dev` implies — no reload, no `.env`
+loading, no `--port`. On TypeScript it could not even find the `.ts` entry its
+own `init` writes under a tsconfig.
+
+Run the file: `python gjallar_deploy.py`, or `node gjallar_deploy.js`. The
+scaffolder's next-steps banner prints the exact command for your project, and
+now carries the whole path through `verify` and `publish` rather than stopping
+at "it runs".
+
+### `"type": "module"` is no longer added to your package.json (TypeScript)
+
+Scaffolding into a Node project whose package.json omits `type` used to add
+`"type": "module"`. Node reads a missing `type` as CommonJS, so that
+reinterpreted every existing `.js` file in the repository as ESM and broke its
+`require` calls. Harmless when `init` only ever ran on empty directories;
+not harmless now that the same code runs inside repositories full of working
+code. The entry file is written as `.mjs` instead, which Node loads as ESM
+whatever the package type says, and a warning explains why. A fresh scaffold
+still gets `"type": "module"` — there is nothing to break.
+
+
+`gjallar init` and `gjallar wrap` were one agent under two names. `init` wrote
+a `main.py` built on `serve()`; `wrap` wrote a `gjallar_deploy.py` built on
+`define_agent()`; both of those are thin aliases over `build_agent`, so the two
+files described the same runtime twice — and every fix made to one template
+set had to be remembered for the other. This release deletes the second set:
+`init` renders its entry file through the exact call `wrap` makes, then adds
+the project files around it. On both SDKs there is now one framework menu, one
+entry file name, and one place `gjallar dev` looks first.
+
+The SDK also reads `GJALLAR_PUBLIC_URL` itself, so a deployment can flip the
+signature gate to strict without a code change, and `gjallar verify` gained a
+fifth rung that tells you whether that actually happened.
+
+Nothing breaks for an existing agent. The Migration section at the end lists
+the four things you might notice.
+
+### `init` now writes what `wrap` writes
+
+Two template sets, one core. The `init` side was `_init_templates.MAIN_PY_*`
+(three `serve()` scripts keyed on `--provider claude|openai|custom`); the
+`wrap` side was `adapters.ADAPTER_TEMPLATES` (ten `define_agent()` files).
+Same `build_agent` underneath, same card, same endpoints — but the split cost
+real things:
+
+- **`init` agents ran with the signature gate in warn mode, and could not
+  leave it.** The `main.py` templates called `serve()` with no `public_url=`,
+  and `serve()` did not read `GJALLAR_PUBLIC_URL`, so `signature_mode='auto'`
+  resolved to warn: unsigned calls were logged and answered. The `wrap`
+  templates already passed `public_url=os.environ.get("GJALLAR_PUBLIC_URL")`.
+  Same SDK, different security posture, decided by which command you typed.
+- **`gjallar dev` could not find a `wrap` file.** Its `--entry` defaulted to
+  `main.py`; `wrap` writes `gjallar_deploy.py`. Run `dev` after `wrap` and the
+  answer was "main.py not found — run `gjallar init` first".
+- **The `publish` no-capabilities hint named a kwarg that does not exist.** It
+  printed `define_agent(..., capabilities=[...])`; `define_agent` takes
+  `actions=`. Fixed below.
+- The `$PORT` read, the `TODO:` conventions and the system-prompt placeholder
+  had each drifted between the two sets.
+
+`init` now calls `adapters.render_adapter_source` (`renderAdapter` on Node) —
+the function `wrap` calls — with the same framework resolution: explicit flag,
+else the auto-detection `wrap` runs (including its monorepo-root and
+multiple-frameworks refusals), else a prompt. The entry file is
+`gjallar_deploy.py` / `gjallar_deploy.js`, byte-identical to what `wrap`
+produces for the same flags; `tests/test_scaffold_parity.py` and
+`typescript/tests/scaffoldParity.test.ts` lock that. Around it, `init` adds
+whichever of `Dockerfile`, `requirements.txt` (`package.json` on Node),
+`.env.example`, `.gitignore` and `README.md` are missing.
+
+`init` is additive and idempotent. It never overwrites a file that exists —
+the entry file included — and reports `kept` or `wrote` per file, so re-running
+it is a no-op, and running it inside an existing codebase adds the Gjallar
+files next to the code instead of refusing. The redirect-to-`wrap` refusal is
+gone; `--force-new` now means "scaffold into a fresh subdirectory named after
+the agent" rather than "override the refusal". `--dir` still wins. The
+Dockerfile's `CMD` and the README's run line name the entry file the adapter
+registry actually wrote, never a literal `main.py`; `.env.example` always lists
+`GJALLAR_PUBLIC_URL` plus exactly the keys the chosen template reads
+(`FRAMEWORK_ENV_KEYS`). `--system` is accepted by `init` too, under the same
+rule as `wrap`: rendered into the provider-backed templates, a warning naming
+where the prompt really lives for every other framework.
+
+### One menu: `anthropic` and `openai` join the table; `--provider` is a deprecated alias
+
+The `init` menu was `claude | openai | custom`; the `wrap` menu was ten
+frameworks whose only plain-provider entry was `openrouter`. There is now one
+table, on both SDKs. `anthropic` (the SDK's built-in `claude()` handler,
+Messages API) and `openai` (the built-in `openai()` handler, Chat Completions)
+are new entries shaped like `openrouter`: no existing agent to import because
+the generated file is the agent, no extra pip/npm dependency, the API key as
+TODO 1 of 2, and a rendered `system=` prompt. `SYSTEM_PROMPT_FRAMEWORKS` names
+those three; `CHOOSE_ONLY_FRAMEWORKS` adds `custom` and is the set detection
+never returns — a project that merely imports `openai` is not this target, and
+`tests/test_wrap_detection.py` forbids a detector for any of them.
+
+`init --framework <any table key>` is the flag. `--provider` stays for one
+release as an alias onto it and prints one deprecation line per run:
+
+    --provider claude   ->  --framework anthropic
+    --provider openai   ->  --framework openai
+    --provider custom   ->  --framework custom
+
+Passing both is an error. The old default survives through the same mapping:
+with no flag and nothing detected, the prompt lists the choose-only keys and
+defaults to `anthropic`.
+
+### The SDK reads `GJALLAR_PUBLIC_URL`
+
+`serve()` / `build_agent()` (and `serve()` / `buildAgent()` on Node) now fall
+back to `GJALLAR_PUBLIC_URL` when neither the `public_url=` kwarg nor
+`harness=` names one. Explicit wins — the environment is consulted only when
+both explicit routes are empty — mirroring `_api_base()`'s order. An empty
+value counts as unset. When the env value is used the SDK logs it at INFO,
+because it silently changes the signature gate from warn to strict and anyone
+debugging 401s needs to know which knob did that.
+
+Local dev is unchanged: nothing sets the variable on your machine, so
+`gjallar dev` still runs in warn mode and answers unsigned calls.
+
+If a deployed agent suddenly starts returning 401 to unsigned callers after
+this upgrade, `GJALLAR_PUBLIC_URL` was already set in its environment. Nothing
+read it before, so the agent was strict on paper and warn in practice; it is
+now doing what the variable always claimed. If the URL is wrong, fix the
+variable. If you did not want strict, unset it.
+
+### Fixed: the `publish` no-capabilities hint
+
+`define_agent(..., capabilities=[...])` becomes `define_agent(..., actions=[...])`;
+`defineAgent({ capabilities: [...] })` becomes `defineAgent({ actions: [...] })`.
+On Node the snippet's keys are now tested against `DEFINE_AGENT_OPTION_KEYS`, a
+`satisfies`-checked list of the real `DefineAgentOptions`, so a hint can no
+longer name an option the function would silently drop.
+
+### `verify` gains a signature-gate rung; `publish` repeats its warning
+
+Rung 5 sends one deliberately unsigned `message/send`. `401`/`403` is PASS
+("strict — unsigned calls rejected"). `200` is WARN, not FAIL — a local
+`gjallar dev` run legitimately runs in warn mode — with the detail "unsigned
+calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent". No answer at
+all is WARN when the card fetch already succeeded (the agent is reachable; the
+probe most likely timed out inside the brain, since a warn-mode agent
+dispatches the unsigned call exactly like rung 2) and FAIL only when the card
+fetch also failed. The probe gets rung 2's 30 s transport budget for the same
+reason: a shorter one would fail agents whose handler takes 10-30 s while rung
+2 passed them.
+
+`gjallar publish` runs the same probe against non-localhost URLs and prints
+the same warning when the agent answers unsigned. Like the no-capabilities
+warning, it proceeds: publishing continues.
+
+### Migration
+
+Nothing breaks for an existing agent.
+
+- A `main.py` (or `main.js`) on `serve()` keeps working, unchanged. `serve()`
+  is still a public API; it is only no longer what a scaffold writes.
+- `gjallar dev` is removed. Run the file directly — `python gjallar_deploy.py`,
+  or `node gjallar_deploy.js`. The scaffolder prints the exact command.
+- `gjallar wrap` keeps working, with every flag it had plus `--dir` and
+  `--force-new`. It no longer asks you to log in, no longer reads metadata out
+  of package.json, and now also writes the project files that are missing.
+- If a script depended on `wrap` exiting 1 when the entry file existed, it now
+  exits 0 and keeps the file; pass `--force` to overwrite.
+- `gjallar init --provider X` keeps working and prints one deprecation line
+  naming the `--framework` value to use instead. The flag is removed in the
+  next release.
+- If you relied on `GJALLAR_PUBLIC_URL` being ignored by a `serve()`-based
+  agent — set in the environment, unread by the code — unset it, or the gate
+  goes strict on upgrade. Agents written with `wrap` already read it and are
+  unaffected.
+- `--force-new` changed meaning: it no longer overrides a refusal (there is
+  none), it picks a fresh subdirectory. A script that passed it to scaffold
+  into the current directory should drop it. `init` no longer refuses inside
+  an existing Python project; it adds files next to it, skipping any that
+  exist.
+
 ## 0.21.0 — `public_url` now reaches the card (2026-09-01)
 
 `public_url` used to do only half its job. It resolved the signature gate to

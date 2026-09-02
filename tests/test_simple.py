@@ -7,6 +7,9 @@ namespace because hand-written `GjallarAgent`-style agents depend on them.
 
 from __future__ import annotations
 
+import contextlib
+import logging
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -539,3 +542,111 @@ def test_serve_and_build_agent_accept_public_url_kwarg():
 
     assert "public_url" in inspect.signature(serve).parameters
     assert "public_url" in inspect.signature(build_agent).parameters
+
+
+# ---------------------------------------------------------------------------
+# public_url from the environment — GJALLAR_PUBLIC_URL fills in when neither
+# the kwarg nor harness= names one, and an explicit value always wins.
+# ---------------------------------------------------------------------------
+
+
+def _gate_mode(agent) -> str:
+    """The signature mode the running pipeline would actually enforce."""
+    from gjallar.harness.signature import SignatureGate
+
+    return SignatureGate(agent._harness_config, agent)._mode()
+
+
+@contextlib.contextmanager
+def _gjallar_log_records():
+    """Collect records from the ``gjallar`` logger itself.
+
+    ``caplog`` listens on the root logger, and ``serve()`` (exercised earlier in
+    this file) sets ``propagate=False`` on ``gjallar`` so uvicorn's handlers
+    never double-print. A handler on the logger sees the line either way.
+    """
+    records: list[logging.LogRecord] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    lg = logging.getLogger("gjallar")
+    handler = _Collect()
+    previous_level = lg.level
+    lg.addHandler(handler)
+    lg.setLevel(logging.INFO)
+    try:
+        yield records
+    finally:
+        lg.removeHandler(handler)
+        lg.setLevel(previous_level)
+
+
+def test_public_url_env_flips_gate_to_strict(monkeypatch):
+    monkeypatch.setenv("GJALLAR_PUBLIC_URL", "https://env.example.com")
+    with _gjallar_log_records() as records:
+        agent = build_agent(name="E", handler=_sync_handler)
+    assert agent._harness_config.public_url == "https://env.example.com"
+    assert _gate_mode(agent) == "strict"
+    env_lines = [r for r in records if "GJALLAR_PUBLIC_URL" in r.getMessage()]
+    assert len(env_lines) == 1, "exactly one info line must name the env source"
+    assert env_lines[0].levelno == logging.INFO
+    assert "strict" in env_lines[0].getMessage()
+
+
+def test_public_url_env_unset_leaves_gate_in_warn_mode(monkeypatch):
+    """Unchanged behaviour: no public_url anywhere means warn, not strict."""
+    monkeypatch.delenv("GJALLAR_PUBLIC_URL", raising=False)
+    agent = build_agent(name="E", handler=_sync_handler)
+    assert agent._harness_config.public_url is None
+    assert _gate_mode(agent) == "warn"
+
+
+def test_public_url_env_empty_string_counts_as_unset(monkeypatch):
+    """``GJALLAR_PUBLIC_URL=`` must not flip to strict with an empty agentDid."""
+    monkeypatch.setenv("GJALLAR_PUBLIC_URL", "")
+    agent = build_agent(name="E", handler=_sync_handler)
+    assert agent._harness_config.public_url is None
+    assert _gate_mode(agent) == "warn"
+
+
+def test_explicit_public_url_kwarg_beats_env(monkeypatch):
+    monkeypatch.setenv("GJALLAR_PUBLIC_URL", "https://env.example.com")
+    with _gjallar_log_records() as records:
+        agent = build_agent(
+            name="E", handler=_sync_handler, public_url="https://kwarg.example.com"
+        )
+    assert agent._harness_config.public_url == "https://kwarg.example.com"
+    assert not any("GJALLAR_PUBLIC_URL" in r.getMessage() for r in records), (
+        "the env must not be consulted, let alone logged, when a kwarg is given"
+    )
+
+
+def test_public_url_via_harness_config_beats_env(monkeypatch):
+    """define_agent(public_url=...) reaches build_agent through harness=, not
+    the kwarg, so the env fallback must also defer to that route."""
+    from gjallar import define_agent
+    from gjallar.harness import HarnessConfig
+
+    monkeypatch.setenv("GJALLAR_PUBLIC_URL", "https://env.example.com")
+    via_define = define_agent(
+        name="E", brain=_sync_handler, public_url="https://define.example.com"
+    )
+    assert via_define._harness_config.public_url == "https://define.example.com"
+
+    via_harness = build_agent(
+        name="E",
+        handler=_sync_handler,
+        harness=HarnessConfig(public_url="https://harness.example.com"),
+    )
+    assert via_harness._harness_config.public_url == "https://harness.example.com"
+
+
+def test_public_url_env_reaches_define_agent_when_nothing_explicit(monkeypatch):
+    from gjallar import define_agent
+
+    monkeypatch.setenv("GJALLAR_PUBLIC_URL", "https://env.example.com")
+    agent = define_agent(name="E", brain=_sync_handler)
+    assert agent._harness_config.public_url == "https://env.example.com"
+    assert _gate_mode(agent) == "strict"

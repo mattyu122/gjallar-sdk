@@ -207,8 +207,8 @@ And smoke-test the CLI:
 ```bash
 rm -rf /tmp/gjallar-smoke && mkdir /tmp/gjallar-smoke && cd /tmp/gjallar-smoke
 gjallar init --name "Smoke" --description "smoke test" \
-  --capabilities "x" --provider custom --dir smoke
-ls smoke/   # → main.py, requirements.txt, Dockerfile, .env.example, .gitignore, README.md
+  --capabilities "x" --framework custom --dir smoke
+ls smoke/   # → gjallar_deploy.py, requirements.txt, Dockerfile, .env.example, .gitignore, README.md
 ```
 
 ---

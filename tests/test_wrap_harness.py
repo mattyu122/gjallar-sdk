@@ -118,17 +118,40 @@ def test_openrouter_target_declares_no_extra_pip_deps():
     assert extra_deps == ()
 
 
-def test_openrouter_rendered_import_block_has_no_placeholder_import():
-    """Unlike every other wrap target, openrouter has no existing agent to
-    import — the generated file is already complete. The real pipeline block
-    must therefore be import-safe as generated: a YOUR_MODULE placeholder
-    would crash an otherwise runnable file at import time."""
+@pytest.mark.parametrize("framework", ["openrouter", "anthropic", "openai"])
+def test_provider_backed_rendered_import_block_has_no_placeholder_import(framework):
+    """Unlike the wrapping targets, the provider-backed ones have no existing
+    agent to import — the generated file is already complete. The real
+    pipeline block must therefore be import-safe as generated: a YOUR_MODULE
+    placeholder would crash an otherwise runnable file at import time.
+
+    Each needs its own entry in ``_adapter_blocks._AGENT_IMPORT_FALLBACK_BLOCKS``
+    (the API-key TODO); falling through to the ``custom`` block is the bug."""
     from gjallar.cli import _render_agent_import_block
 
-    block = _render_agent_import_block("openrouter")
-    assert "YOUR_MODULE" not in block
+    block = _render_agent_import_block(framework)
+    assert "YOUR_MODULE" not in block, (
+        f"{framework} fell through to the custom import block; add its own "
+        f"API-key TODO block to _adapter_blocks._AGENT_IMPORT_FALLBACK_BLOCKS."
+    )
     assert "TODO (1 of 2)" in block
     ast.parse(block)  # bootstrap + comments must stand alone as valid Python
+
+
+@pytest.mark.parametrize("framework", ["openrouter", "anthropic", "openai"])
+def test_provider_backed_full_render_is_runnable_as_generated(framework):
+    """The file ``gjallar wrap --framework <provider>`` writes must import
+    nothing that does not exist."""
+    from gjallar.adapters import render_adapter_source
+
+    src = render_adapter_source(
+        framework, name="Bella", description="An agent",
+        capabilities=["reservations"], industry="restaurant", system_prompt=None,
+    )
+    ast.parse(src)
+    assert "YOUR_MODULE" not in src
+    assert "TODO (1 of 2)" in src
+    assert "TODO (2 of 2)" in src
 
 
 def test_openrouter_full_pipeline_render_is_valid_and_complete():
