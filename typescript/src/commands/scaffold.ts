@@ -1,32 +1,19 @@
 /**
- * `gjallar wrap` — turn an EXISTING JavaScript agent into a Gjallar agent.
+ * The scaffolding pieces `gjallar init` is built from.
  *
- * Port of the Python SDK's `cmd_wrap` (see `../src/gjallar/cli.py`), retargeted
- * at the Node ecosystem. Unlike `init` this never creates a project: it drops a
- * single adapter file next to the operator's code and leaves their agent,
- * Dockerfile, CI and tests exactly as they were. `init` writes the SAME entry
- * file through the same renderer and only adds the project files around it;
- * {@link resolveFramework} is shared so both commands detect frameworks the
- * same way.
+ * Port of the Python SDK's `cmd_init` helpers (see `../src/gjallar/cli.py`),
+ * retargeted at the Node ecosystem. This file was `wrap.ts` and backed a second
+ * command of that name; 0.23.0 removed the command and kept the machinery,
+ * which `init` had already been sharing.
  *
- * The pipeline mirrors Python's:
+ * What lives here: the workspace check, framework resolution, metadata
+ * collection and the install-command helper — everything `init` needs before
+ * it renders. `init.ts` owns the command itself and the project files.
  *
- *   1. workspace check — running in a monorepo root is an error with a
- *      "cd into one of these" list, not a framework guess
- *   2. framework resolution — `--framework` beats auto-detection beats `custom`
- *   3. out-path conflict check BEFORE any other work (fail fast)
- *   4. metadata collection (flags → package.json → prompts in a TTY).
- *      Python converged on this in 0.19.0 when its hosted analyzer — which
- *      uploaded project context to an LLM to propose these — was removed.
- *   5. render + atomic write + the wrap → verify → publish banner
- *
- * Deviations from Python, all deliberate:
- *
- *   - **No dependency file is edited.** Python appends to `requirements.txt`
- *     when one exists. Hand-editing `package.json` means inventing a semver
- *     range and desynchronising the lockfile, so we print the exact install
- *     command for the project's package manager instead.
- *   - **No telemetry events.** The npm package has no telemetry surface.
+ * Deviation from Python, deliberate: **no dependency file is edited.** Python
+ * appends to `requirements.txt` when one exists. Hand-editing `package.json`
+ * means inventing a semver range and desynchronising the lockfile, so we print
+ * the exact install command for the project's package manager instead.
  */
 
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -47,8 +34,8 @@ import {
   detectFrameworks,
   detectWorkspaceSubprojects,
   inspectProject,
-} from "../wrap-detection.js";
-import type { ProjectProfile, WorkspaceSubproject } from "../wrap-detection.js";
+} from "../project-detection.js";
+import type { ProjectProfile, WorkspaceSubproject } from "../project-detection.js";
 
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
@@ -56,8 +43,6 @@ const print = (line = ""): void => {
 
 const FRAMEWORK_CHOICES = SUPPORTED_FRAMEWORKS.join("|");
 
-/** The two commands that render an entry file and share framework resolution. */
-export type ScaffoldCommand = "init" | "wrap";
 
 export interface WrapArgs {
   /** `--framework` — skip auto-detection. */
@@ -88,7 +73,6 @@ export interface WrapArgs {
 
 function printWorkspaceError(
   subprojects: readonly WorkspaceSubproject[],
-  command: ScaffoldCommand,
 ): void {
   print();
   print("  error: this looks like a workspace, not a single agent project.");
@@ -99,12 +83,12 @@ function printWorkspaceError(
     print(`    - ${name}    (${label})`);
   }
   print();
-  print(`  gjallar ${command} needs to run INSIDE the specific agent's directory`);
-  print("  (so the generated adapter lands next to the code it wraps).");
+  print(`  gjallar init needs to run INSIDE the specific agent's directory`);
+  print("  (so the generated adapter lands next to the code it serves).");
   print("  Pick one and cd into it first:");
   print();
   print(`    cd ${(subprojects[0] as WorkspaceSubproject).name}`);
-  print(`    gjallar ${command}`);
+  print(`    gjallar init`);
   print();
 }
 
@@ -116,7 +100,6 @@ function printWorkspaceError(
 function printPythonFrameworkError(
   requested: string,
   pythonName: string,
-  command: ScaffoldCommand,
 ): void {
   print();
   print(`  error: --framework ${requested} is a Python framework.`);
@@ -126,22 +109,22 @@ function printPythonFrameworkError(
   print();
   print("     1. Your agent is Python — use the Python SDK instead:");
   print("          pip install gjallar");
-  print(`          gjallar ${command} --framework ${pythonName}`);
+  print(`          gjallar init --framework ${pythonName}`);
   print();
   print("     2. Your agent is JavaScript — pick a JS framework:");
-  print(`          gjallar ${command} --framework <${FRAMEWORK_CHOICES}>`);
+  print(`          gjallar init --framework <${FRAMEWORK_CHOICES}>`);
   print();
 }
 
 /**
- * Decide which adapter template to use — shared by `wrap` and `init`.
+ * Decide which adapter template to use.
  *
  * `requested` is the `--framework` value (any table key, case-insensitive).
  * Without one, the project at `root` is inspected. Returns:
  *
  *   - a framework id when one was requested or unambiguously detected;
  *   - `null` when nothing was requested and nothing was detected — the caller
- *     picks its own fallback (`wrap` uses `custom`; `init` asks);
+ *     picks its own fallback (`init` asks);
  *   - an exit code when we refuse to guess: unknown name, workspace root, or
  *     several frameworks detected at once.
  *
@@ -152,7 +135,6 @@ function printPythonFrameworkError(
 export function resolveFramework(
   requested: string | null | undefined,
   root: string,
-  command: ScaffoldCommand,
 ): FrameworkId | number | null {
   // The workspace check runs FIRST so an operator standing in a monorepo root
   // never falls into the "multiple frameworks → pick one" trap, where picking
@@ -161,7 +143,7 @@ export function resolveFramework(
   if (!requested) {
     const subprojects = detectWorkspaceSubprojects(root);
     if (subprojects.length >= 2) {
-      printWorkspaceError(subprojects, command);
+      printWorkspaceError(subprojects);
       return 1;
     }
   }
@@ -170,7 +152,7 @@ export function resolveFramework(
     const key = requested.toLowerCase();
     const pythonName = PYTHON_ONLY_FRAMEWORKS[key];
     if (pythonName !== undefined) {
-      printPythonFrameworkError(key, pythonName, command);
+      printPythonFrameworkError(key, pythonName);
       return 1;
     }
     if (!isSupportedFramework(key)) {
@@ -189,14 +171,14 @@ export function resolveFramework(
   if (detected.length === 1) {
     const only = detected[0] as FrameworkId;
     print(`  detected: ${only}`);
-    print(`  (override with: gjallar ${command} --framework <${FRAMEWORK_CHOICES}>)`);
+    print(`  (override with: gjallar init --framework <${FRAMEWORK_CHOICES}>)`);
     return only;
   }
   if (detected.length > 1) {
     // Ambiguous — refuse to guess. A real case: one repo holding both a
     // LangGraph and an OpenAI Agents agent.
     print(`  multiple frameworks detected: ${detected.join(", ")}.`);
-    print(`  re-run with: gjallar ${command} --framework <${detected.join("|")}>`);
+    print(`  re-run with: gjallar init --framework <${detected.join("|")}>`);
     return 1;
   }
   return null;

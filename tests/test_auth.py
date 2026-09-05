@@ -463,8 +463,8 @@ def test_logout_with_none_token_just_deletes(tmp_path, monkeypatch):
 
 
 def test_env_token_wins_over_the_credentials_file(tmp_path, monkeypatch):
-    """wrap / verify / publish are account-gated, so every one of them has to
-    work where a device-code browser handshake cannot happen."""
+    """verify and publish are account-gated, so both have to work where a
+    device-code browser handshake cannot happen."""
     from gjallar import auth
 
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))

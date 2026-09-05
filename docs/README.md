@@ -17,7 +17,7 @@ version you have installed.
 ## Start here, by situation
 
 **I already have a working agent** (ADK / LangGraph / CrewAI / OpenAI / Bedrock / anything callable)
-→ **[`guides/07-wrap-existing-agents.md`](guides/07-wrap-existing-agents.md)** — the runbook. One
+→ **[`guides/07-existing-agents.md`](guides/07-existing-agents.md)** — the runbook. One
 command generates one adapter file; your code, Dockerfile, and CI are untouched.
 
 **I'm starting from nothing**
@@ -68,8 +68,7 @@ Everything else the network computes for you:
 ```
 gjallar login     authenticate the CLI (device-code flow)
 gjallar logout    revoke this CLI's token, clear local credentials
-gjallar init      wrap + the project files you lack → gjallar_deploy.py, Dockerfile, requirements.txt, .env.example, README
-gjallar wrap      adapter for an EXISTING agent     → gjallar_deploy.py, built on define_agent()
+gjallar init      the adapter + the project files you lack → gjallar_deploy.py, Dockerfile, requirements.txt, .env.example, .gitignore
 gjallar verify    check a running agent for protocol compliance
 gjallar publish   register the agent with the capabilities it declares
 gjallar spec      print the protocol spec
@@ -79,10 +78,10 @@ The CLI talks to `https://api.gjallarai.com` by default. Set
 `GJALLAR_ENV=development` to point it at `http://localhost:8000`, or
 `GJALLAR_API_BASE` at any other URL.
 
-`init` and `wrap` write the same entry file, `gjallar_deploy.py`, built on
-`define_agent()`; `init` additionally writes whichever of Dockerfile,
-`requirements.txt`, `.env.example`, `.gitignore` and `README.md` are missing,
-and overwrites nothing. `--framework` is the one menu for both: the framework
+`init` writes the entry file `gjallar_deploy.py`, built on `define_agent()`,
+and adds whichever of `Dockerfile`, `requirements.txt`, `.env.example` and
+`.gitignore` are missing, overwriting nothing — so it is the command for a new
+project and for one that already has an agent. `--framework` is the menu: the framework
 you already use, or `anthropic` / `openai` / `openrouter` / `custom` for an
 agent that starts from a model provider rather than a framework (`--provider`
 is a deprecated alias for one release). `serve()` stays a public API for
@@ -115,7 +114,7 @@ true — those are shown to people as your claim, and they decide.
 | 4 | [`guides/04-registration.md`](guides/04-registration.md) | Implementing the contract by hand; what registration checks |
 | 5 | [`guides/05-declaring-capabilities-and-security.md`](guides/05-declaring-capabilities-and-security.md) | Declaring capabilities, the harness |
 | 6 | [`guides/06-agent-as-app-packaging.md`](guides/06-agent-as-app-packaging.md) | Packaging an agent as an app |
-| 7 | [`guides/07-wrap-existing-agents.md`](guides/07-wrap-existing-agents.md) | **Runbook: adapt an existing agent** |
+| 7 | [`guides/07-existing-agents.md`](guides/07-existing-agents.md) | **Runbook: adapt an existing agent** |
 
 ### `protocols/` — the wire contract
 

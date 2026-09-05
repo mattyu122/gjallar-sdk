@@ -1,14 +1,14 @@
 """Per-framework adapter-template fallback blocks.
 
-``wrap`` does not try to work out where the operator's agent lives — it
-drops one of these blocks into the rendered ``gjallar_deploy.py`` so the
+The scaffolder does not try to work out where the operator's agent lives —
+it drops one of these blocks into the rendered ``gjallar_deploy.py`` so the
 user has a clear "replace this" anchor with a working example for their
 framework. Guessing the import was what the hosted analyzer used to do;
 a wrong guess reads as a working line and fails at import time, which is
 worse than a TODO that cannot be mistaken for finished.
 
-Extracted from ``cli.py`` so the wrap-rendering machinery's text fixtures
-live next to the framework registry rather than inside the CLI flow.
+Extracted from ``cli.py`` so the rendering machinery's text fixtures live
+next to the framework registry rather than inside the CLI flow.
 
 Keys match ``SUPPORTED_FRAMEWORKS`` in ``adapters.py``. Public functions
 are re-exported from ``cli`` so existing tests (which import via
@@ -109,7 +109,7 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
     # YOUR_MODULE placeholder here would crash an otherwise runnable file at
     # import time; the TODO is the API key instead. Every key in that set
     # needs its own entry: falling through to "custom" is the bug
-    # tests/test_wrap_harness.py guards against.
+    # tests/test_adapter_templates.py guards against.
     "anthropic": (
         "# TODO (1 of 2): export ANTHROPIC_API_KEY before running this file\n"
         "# (create a key at https://console.anthropic.com/settings/keys).\n"

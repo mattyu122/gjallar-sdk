@@ -2,11 +2,11 @@
  * Account gate for the commands that are not free to run.
  *
  * `gjallar init` scaffolds an empty project and stays open. Everything past
- * that — `wrap`, `verify`, `publish` — needs an account, so the toolchain has
- * one answer rather than a per-flag mix of open and closed.
+ * that — `verify`, `publish` — needs an account, so the toolchain has one
+ * answer rather than a per-flag mix of open and closed.
  *
- * Nothing here is a technical necessity: `wrap` writes a local file and
- * `verify` talks to the agent you are running. The gate is a product decision
+ * Nothing here is a technical necessity: `verify` talks to the agent you are
+ * already running. The gate is a product decision
  * about who may use the toolchain, and it has two consequences worth stating
  * plainly rather than discovering: these commands cannot run fully offline, and
  * CI must supply `GJALLAR_API_TOKEN`, because no pipeline can complete a

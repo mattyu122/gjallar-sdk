@@ -1,4 +1,4 @@
-"""Tests for the adapter templates behind ``gjallar wrap``.
+"""Tests for the adapter templates behind ``gjallar init``.
 
 The templates in ``adapters.py`` are rendered with ``str.format()`` to produce
 the ``gjallar_deploy.py`` a developer receives. The caller passes Python source
@@ -15,8 +15,8 @@ These tests pin four invariants:
      openai, openrouter) — whose generated file IS the agent — render a
      ``system=`` prompt onto their ``claude()`` / ``openai()`` brain, and no
      other target does.
-  5. ``render_adapter_source`` — the one render path ``init`` and ``wrap``
-     share — produces exactly what the templates produce by hand.
+  5. ``render_adapter_source`` — the one render path the CLI takes —
+     produces exactly what the templates produce by hand.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def test_template_has_required_placeholders(framework):
 
 
 def _render(framework: str, *, system_block: str | None = None) -> str:
-    """Render one template the way ``cmd_wrap`` renders it."""
+    """Render one template the way ``cmd_init`` renders it."""
     template, _, _ = ADAPTER_TEMPLATES[framework]
     return template.format(
         name=repr("Test Agent"),
@@ -85,7 +85,7 @@ def test_template_never_passes_system_to_the_gjallar_builder(framework):
     'system'``.
 
     Before 0.7.0a2 every framework template emitted ``system={system},`` into
-    the builder call and every wrap user hit that TypeError on their first
+    the builder call and every operator hit that TypeError on their first
     ``python gjallar_deploy.py``. Pin the fix at the level that actually
     matters: parse the rendered file and check the builder call's keywords,
     rather than banning the substring ``system=`` file-wide.
@@ -200,7 +200,7 @@ def test_provider_backed_template_reads_its_key_from_env_and_declares_no_pip_dep
     framework, env_key,
 ):
     """The brain is gjallar's own httpx-based helper. The key comes from the
-    environment, and a non-empty deps tuple would make wrap append a package
+    environment, and a non-empty deps tuple would make init append a package
     the generated file never imports."""
     src = _render(framework)
     assert f'os.environ["{env_key}"]' in src
@@ -213,9 +213,9 @@ def test_provider_backed_template_reads_its_key_from_env_and_declares_no_pip_dep
 
 
 def test_render_adapter_source_is_the_manual_render():
-    """``init`` and ``wrap`` both call this; it must be exactly the template
-    rendered with repr()-ed values, the slug, the actions block, the real
-    import block and the system block."""
+    """The CLI calls this; it must be exactly the template rendered with
+    repr()-ed values, the slug, the actions block, the real import block and
+    the system block."""
     for framework in ("custom", "anthropic"):
         expected = ADAPTER_TEMPLATES[framework][0].format(
             name=repr("Bella Italia"),
@@ -347,7 +347,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     to make metadata decisions before they've even registered.
 
     Anti-regression: do NOT add an optional-kwargs hint block to the
-    wrap templates without a strong product reason (e.g., a kwarg that
+    adapter templates without a strong product reason (e.g., a kwarg that
     MUST be set at deploy time, not registration time). See the design
     note at the top of ``adapters.py``.
 
@@ -395,7 +395,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     # ``tags=`` is banned as an agent-level kwarg but REQUIRED on the promoted
     # per-capability ``Action`` — the registry embeds "name. description. tags"
     # from the card the agent serves, so capability tags exist only if they are
-    # in this file. The first capability renders as a LIVE Action (TS-wrap
+    # in this file. The first capability renders as a LIVE Action (TS
     # parity), so a blanket "no tags= anywhere" scan is wrong. Two rules
     # replace it:
     #   1. the define_agent(...) call itself takes no ``tags`` keyword

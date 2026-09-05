@@ -73,7 +73,7 @@ something gjallar reinvents.
 In: `Action` (scopes), `define_agent(brain=...)`, `gjallar publish`.
 
 Deliberately later: typed action input/output (structured calls), payment
-settlement, framework wrap-adapters (`wrap_langgraph`/`wrap_adk`/…), and
+settlement, importable framework adapters (`adapt_langgraph`/`adapt_adk`/…), and
 intent-based smart routing.
 
 ## Backend dependency (for maintainers)

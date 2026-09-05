@@ -16,12 +16,12 @@
 | 4 | [`04-registration.md`](04-registration.md) | Submit your agent for review + trust signals |
 | 5 | [`05-declaring-capabilities-and-security.md`](05-declaring-capabilities-and-security.md) | Declaring capabilities, and the harness |
 | 6 | [`06-agent-as-app-packaging.md`](06-agent-as-app-packaging.md) | Packaging an agent as an app |
-| 7 | [`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) | **Runbook: adapt an agent you already have** |
+| 7 | [`07-existing-agents.md`](07-existing-agents.md) | **Runbook: adapt an agent you already have** |
 
 **Already have a working agent?** Go straight to
-[`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) — it is the
-step-by-step runbook from `wrap` to discoverable, and you do not rebuild
-anything.
+[`07-existing-agents.md`](07-existing-agents.md) — it is the
+step-by-step runbook from `gjallar init` to discoverable, and you do not
+rebuild anything.
 
 ---
 
@@ -32,22 +32,20 @@ three commands.
 ```bash
 pip install gjallar
 
-# Starting fresh (empty directory, no existing code):
+# Empty directory, or a project that already has an agent — same command:
 gjallar init
 
-# Adding to an existing project (Google ADK / LangGraph / CrewAI / etc.):
-gjallar wrap --framework <yours>
+# Adding to an existing project, naming the framework instead of detecting it:
+gjallar init --framework <yours>
 
-# Either path ends the same way:
 python gjallar_deploy.py
 ```
 
-Both commands write the same entry file, `gjallar_deploy.py`, built on
-`define_agent()`. `init` is `wrap` plus the project files you are missing
-(`Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore`, `README.md`):
-it is additive, so in a directory that already has an agent it wraps that agent
-and adds only what is absent, and it never overwrites a file. `wrap` writes the
-one file and nothing else. You don't have to memorise the distinction.
+`init` writes the entry file `gjallar_deploy.py`, built on `define_agent()`,
+and adds whichever of `Dockerfile`, `requirements.txt`, `.env.example` and
+`.gitignore` are missing. It is additive: in a directory that already has an
+agent it adapts that agent and adds only what is absent, and it never
+overwrites a file, so re-running it is a no-op.
 
 ---
 
@@ -86,12 +84,11 @@ Writes these files into the current directory, each only if it is absent
 (`--force-new` scaffolds into a subdirectory named after the slug instead):
 
 ```
-gjallar_deploy.py  # your agent — the same file `wrap` writes
+gjallar_deploy.py  # your agent
 requirements.txt   # pinned to gjallar
 Dockerfile         # host-agnostic; CMD runs gjallar_deploy.py
 .env.example       # GJALLAR_PUBLIC_URL plus the API key your framework reads
 .gitignore
-README.md          # tailored to this agent
 ```
 
 No `fly.toml`, `render.yaml`, or `railway.json` — the scaffold is deliberately
@@ -264,28 +261,28 @@ If you would rather not use the CLI, the
 
 If your code already runs as a Google ADK / LangGraph / CrewAI / OpenAI
 Assistants / Bedrock / generic HTTP service, don't start over. One command
-generates a thin adapter file that imports your existing agent and wraps it
-with the Gjallar protocol:
+generates a thin adapter file that imports your existing agent and adapts it
+to the Gjallar protocol:
 
 ```bash
-gjallar wrap --framework google-adk \
-              --name "My Agent" \
-              --description "what I solve" \
-              --capabilities "a,b"
+gjallar init --framework google-adk \
+             --name "My Agent" \
+             --description "what I solve" \
+             --capabilities "a,b"
 # → wrote gjallar_deploy.py
 ```
 
 Open `gjallar_deploy.py`, change the one TODO line to your real import, then
 run `python gjallar_deploy.py`. Your existing code, Dockerfile, and CI stay
-untouched.
+untouched — `init` never overwrites a file that is already there.
 
-**Full step-by-step:** [`07-wrap-existing-agents.md`](07-wrap-existing-agents.md) —
-the runbook from `wrap` through `verify`, `publish`, approval, and
+**Full step-by-step:** [`07-existing-agents.md`](07-existing-agents.md) —
+the runbook from `init` through `verify`, `publish`, approval, and
 confirming your agent is actually routable. ADK-specific adapter:
 [`02-google-adk.md`](02-google-adk.md).
 
 The full, current `--framework` list is in the
-[SDK README](../../README.md#existing-agent-google-adk-langgraph-crewai-gjallar-wrap),
+[SDK README](../../README.md#existing-agent-google-adk-langgraph-crewai),
 which is locked to the template registry by a test — so it cannot drift the way
 this sentence used to. (The `http` target was removed in 0.9.0: for an agent
 behind a URL, use `custom` and call your endpoint from the handler.)

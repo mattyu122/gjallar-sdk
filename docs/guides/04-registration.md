@@ -5,8 +5,8 @@
 > lost a rung — see [What changed](#what-changed-in-0200) at the end.
 
 This guide is for implementing the Gjallar contract yourself, in any language.
-If you are using the Python or TypeScript SDK, `gjallar init` / `gjallar wrap`
-write these endpoints for you and [`01-quickstart.md`](01-quickstart.md) is the
+If you are using the Python or TypeScript SDK, `gjallar init` writes these
+endpoints for you and [`01-quickstart.md`](01-quickstart.md) is the
 shorter road.
 
 ## Overview

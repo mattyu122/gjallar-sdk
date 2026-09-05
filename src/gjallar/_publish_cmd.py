@@ -42,8 +42,8 @@ _NO_TOKEN_HELP = """  publish needs you to be signed in.
 
       gjallar login
 
-  Only `gjallar init`, `dev` and `spec` work signed out; `wrap` and
-  `verify` will start the device-code flow for you."""
+  Only `gjallar init` and `gjallar spec` work signed out; `gjallar verify`
+  will start the device-code flow for you."""
 
 _NO_CAPABILITIES_WARNING = """  warning: your card declares no capabilities.
 

@@ -1,10 +1,8 @@
 """`gjallar` command-line interface.
 
-Eight subcommands; these four are the zero-to-live path:
+Six subcommands. These two are the zero-to-live path:
 
     gjallar init    scaffold an agent project (entry file + project files)
-    gjallar wrap    generate the entry file alone, for an EXISTING agent
-    gjallar dev     run ./gjallar_deploy.py (or main.py) locally
     gjallar verify  check a running agent for Gjallar compliance
 
 and these four surround it:
@@ -20,14 +18,17 @@ Design principles:
   httpx, stdlib pathlib).
 - Every prompt has a non-interactive equivalent flag, so the CLI can be
   scripted.
-- `init` and `wrap` write the SAME entry file (gjallar_deploy.py, rendered by
-  `adapters.render_adapter_source`). `wrap` writes only that file — it does
-  NOT touch Dockerfile, requirements.txt, or README. `init` additionally adds
-  whichever of Dockerfile / requirements.txt / .env.example / .gitignore /
-  README.md are missing, and never overwrites one that exists. The Dockerfile
-  is host-agnostic; we intentionally do NOT ship host-specific configs
-  (fly.toml, render.yaml, railway.json) — they bias the operator into one
-  host. Operators run the host's own init against the container.
+- ONE scaffolding command. There were two — `init` for a new project and
+  `wrap` for an existing one — writing the same entry file through
+  `adapters.render_adapter_source` from two implementations that drifted.
+  0.22.0 collapsed them; 0.23.0 removed the second name. `init` writes the
+  entry file and adds whichever of Dockerfile / requirements.txt /
+  .env.example / .gitignore are missing, never overwriting one that exists,
+  which is what makes it safe to run inside a repository that already has an
+  agent. The Dockerfile is host-agnostic; we intentionally do NOT ship
+  host-specific configs (fly.toml, render.yaml, railway.json) — they bias the
+  operator into one host. Operators run the host's own init against the
+  container.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ from gjallar.adapters import (
     SYSTEM_PROMPT_FRAMEWORKS,
     slugify,
 )
-from gjallar.wrap_detection import (
+from gjallar.project_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
     detect_workspace_subprojects,
@@ -111,12 +112,12 @@ from gjallar._spec_cmd import cmd_spec  # noqa: E402
 def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> str:
     """Interactive prompt with optional telemetry instrumentation.
 
-    When ``prompt_name`` is provided, fires wrap_prompt_shown /
-    wrap_prompt_answered / wrap_aborted events.
+    When ``prompt_name`` is provided, fires the three scaffolding-prompt
+    events the API's allowlist declares (app/models/sdk_telemetry.py). Their
+    names are wire identifiers and keep the old spelling.
 
-    NOTHING PASSES IT TODAY. The events were emitted by ``cmd_wrap``, which
-    was gated behind a login and so had an account to attribute them to.
-    ``wrap`` is now an alias for ``cmd_init``, which is open and deliberately
+    NOTHING PASSES IT TODAY. The events belonged to the login-gated second
+    scaffolder that 0.23.0 removed; ``cmd_init`` is open and deliberately
     silent — an unauthenticated front door should not phone home. The
     machinery is kept, not deleted: wiring it to ``publish`` (which is gated,
     and is the real conversion event) is the obvious next home for it.
@@ -180,7 +181,7 @@ from gjallar._adapter_blocks import (  # noqa: E402
 def _print_workspace_error(
     subprojects: list[tuple[str, list[str]]],
 ) -> None:
-    """Print the actionable error when the operator runs ``gjallar wrap``
+    """Print the actionable error when the operator runs ``gjallar init``
     in a monorepo workspace instead of inside a specific agent project.
 
     Lists each detected subproject + its framework so the operator can
@@ -199,24 +200,24 @@ def _print_workspace_error(
         else:
             print(f"    - {name}    (framework: custom / undetected)")
     print()
-    print("  gjallar wrap needs to run INSIDE the specific agent's")
+    print("  gjallar init needs to run INSIDE the specific agent's")
     print("  directory (so the generated gjallar_deploy.py lands next to")
-    print("  the code it wraps). Pick one and cd into it first:")
+    print("  the code it serves). Pick one and cd into it first:")
     print()
     example = subprojects[0][0]
     print(f"    cd {example}")
-    print( "    gjallar wrap")
+    print( "    gjallar init")
     print()
 
 
 def _print_http_framework_removed_error() -> None:
     """Print the helpful error shown when someone invokes
-    ``gjallar wrap --framework http`` post-0.9.0.
+    ``gjallar init --framework http`` post-0.9.0.
 
     The HTTP shim template was removed in 0.9.0 — see CHANGELOG and
     ``docs/protocols/Gjallar-migration-http-shim.md`` for rationale. This
-    helper centralizes the "what to do instead" message so the wrap
-    CLI surfaces three concrete migration paths instead of just
+    helper centralizes the "what to do instead" message so the scaffolding
+    command surfaces three concrete migration paths instead of just
     "unknown framework" boilerplate.
     """
     print()
@@ -237,7 +238,7 @@ def _print_http_framework_removed_error() -> None:
     print()
     print("     3. Use a framework-native template:")
     print(
-        f"          gjallar wrap --framework "
+        f"          gjallar init --framework "
         f"<{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>"
     )
     print()
@@ -270,8 +271,8 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
     Returns the detected key, ``None`` when nothing matched (the caller picks
     its own fallback), or an ``int`` exit code when we refuse to proceed —
     a monorepo workspace root, or several frameworks matched and we will
-    not guess. ``command`` names the caller in the override hint so an
-    ``init`` user is not told to re-run ``wrap``.
+    not guess. ``command`` names the caller in the override hint, so the
+    hint always spells a command the operator can paste.
 
     The workspace check runs FIRST so the operator never falls into the
     "multiple frameworks detected -> pick one with --framework" trap when
@@ -357,12 +358,16 @@ def _print_network_error_hint(reason_suffix: str) -> None:
         )
 
 
-def _print_login_failure_next_steps() -> None:
-    """The two-line next-step footer shown after any device_login failure."""
-    print(f"     {_DIM}re-run `gjallar wrap` once you've resolved the issue.{_RESET}")
+def _print_login_failure_next_steps(command_hint: str) -> None:
+    """The next-step footer shown after any device_login failure.
+
+    It names the command the operator actually ran. It used to name a fixed
+    one, so a failed `gjallar verify` told them to re-run something else.
+    """
+    print(f"     {_DIM}re-run `{command_hint}` once you've resolved the issue.{_RESET}")
 
 
-def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
+def _ensure_login(command_hint: str, *, why: str = "") -> bool:
     """Ensure a valid credential is present before an account-gated command runs.
 
     Returns True when the caller is safe to proceed (token loaded, refreshed,
@@ -370,10 +375,9 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
     actively tried to log in and failed — in that case the caller should
     exit ``1`` rather than silently degrading to manual prompts.
 
-    The gate is about attribution, not about authorising a request: ``wrap``
-    makes no network call of its own. It produces the adapter that gets
-    deployed into the network, so the account that produced it is worth
-    knowing before the file exists.
+    ``command_hint`` is required rather than defaulted: every message this
+    function prints names it, and a default would silently name the wrong
+    command in whichever caller forgot to pass one.
 
     Transient refresh failures (network blip etc.) intentionally return True.
     A stale-but-present credential is not a reason to block local file
@@ -401,7 +405,7 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
                 return True
 
     # No valid token on disk. Run the device-code flow inline so the user
-    # doesn't have to bounce between `gjallar login` and `gjallar wrap`.
+    # doesn't have to bounce between `gjallar login` and the command they ran.
     # Never start a browser handshake nobody can complete. Without this a
     # pipeline, a container, or a test runner blocks on device-code polling
     # until it times out, and the operator sees a hang instead of the one line
@@ -423,7 +427,7 @@ def _ensure_login(command_hint: str = "gjallar wrap", *, why: str = "") -> bool:
         print(_err(f"login failed: {exc.reason}{suffix}"))
         if exc.reason == "network-error":
             _print_network_error_hint(suffix)
-        _print_login_failure_next_steps()
+        _print_login_failure_next_steps(command_hint)
         return False
     except KeyboardInterrupt:
         print()
@@ -489,10 +493,10 @@ def _warn_if_system_prompt_is_unused(
 def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     """Append ``pkg`` to ``root/requirements.txt`` if one exists and the pkg is missing.
 
-    No-op if requirements.txt does not exist — ``wrap`` does not create one
-    because existing projects typically use Poetry, pipenv, uv, or
-    pyproject.toml, and we should not guess which. (``init`` creates the file
-    first and then calls this, so the append logic lives in one place.)
+    No-op if requirements.txt does not exist, because a project without one
+    typically uses Poetry, pipenv, uv, or pyproject.toml and we should not
+    guess which. (``init`` creates the file first and then calls this, so the
+    append logic lives in one place.)
     """
     req = root / "requirements.txt"
     if not req.exists():
@@ -515,12 +519,25 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="gjallar", description="Gjallar CLI — scaffold, run, verify."
+        prog="gjallar", description="Gjallar CLI — scaffold, verify, publish."
     )
     parser.add_argument(
         "--version", action="version", version=f"gjallar {__version__}"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    # `wrap` was removed in 0.23.0. argparse would answer a script that still
+    # uses it with "invalid choice: 'wrap'", which says the command is wrong
+    # but not what replaced it. Intercepted before parsing so the operator gets
+    # the one line they need; exit code 2 matches argparse's own usage error.
+    if (argv if argv is not None else sys.argv[1:])[:1] == ["wrap"]:
+        print(
+            "gjallar wrap was removed in 0.23.0. Use gjallar init — it writes "
+            "the same entry file, and adds any missing project files without "
+            "overwriting what you already have.",
+            file=sys.stderr,
+        )
+        return 2
 
     login_p = sub.add_parser(
         "login", help="authenticate the CLI against the Gjallar API "
@@ -535,18 +552,19 @@ def main(argv: list[str] | None = None) -> int:
     )
     logout_p.set_defaults(func=cmd_logout)
 
-    # ONE scaffolding command with two names. `wrap` stays as a hidden alias
-    # so the scripts, bookmarks and published guides that say `gjallar wrap`
-    # keep working; `--help` shows only `init`. They were separate commands
-    # because `wrap` uploaded the operator's source to a hosted analyzer;
-    # that is gone, and what remained was `init` minus the project files.
-    for verb in ("init", "wrap"):
+    # ONE scaffolding command. `wrap` was a second name for it until 0.23.0 —
+    # separate originally because it uploaded the operator's source to a hosted
+    # analyzer, and once that was gone what remained was `init` minus the
+    # project files. It is intercepted below rather than simply absent, so a
+    # script that still says `gjallar wrap` gets told what to run instead of
+    # argparse's "invalid choice".
+    for verb in ("init",):
         p = sub.add_parser(
             verb,
             help=(
                 "scaffold an agent: gjallar_deploy.py, plus Dockerfile / "
                 "requirements.txt / .env.example if missing"
-            ) if verb == "init" else argparse.SUPPRESS,
+            ),
         )
         p.add_argument("--name")
         p.add_argument("--description")
@@ -570,8 +588,8 @@ def main(argv: list[str] | None = None) -> int:
             "--system",
             help="system prompt for the generated agent "
                  f"({' / '.join(sorted(SYSTEM_PROMPT_FRAMEWORKS))} only — every "
-                 "other framework takes its system prompt from the agent you "
-                 "are wrapping)",
+                 "other framework takes its system prompt from the agent it "
+                 "forwards to)",
         )
         p.add_argument("--dir", help="target directory (default: current directory)")
         p.add_argument(

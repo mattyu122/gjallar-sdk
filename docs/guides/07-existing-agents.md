@@ -1,10 +1,12 @@
 # Runbook — adapt an existing agent to Gjallar
 
 > For operators who already have a working agent and want it on the network.
-> You do not rebuild it. `wrap` writes **one** file that adapts your existing
-> callable onto the protocol; your code, Dockerfile, and CI stay untouched.
+> You do not rebuild it. `gjallar init` writes one file that adapts your
+> existing callable onto the protocol, and adds only the project files you are
+> missing; your code, Dockerfile, and CI stay untouched.
 >
-> Last run end to end against SDK **0.18.0**. Two commands in stage 8 changed
+> Last run end to end against SDK **0.18.0** as `gjallar wrap`, which 0.23.0
+> removed in favour of the one command below. Two commands in stage 8 changed
 > in 0.20.0 and were corrected from the server's own routes rather than by a
 > fresh run: semantic search now needs a bearer token, and the streaming
 > endpoint is `/network/turn/stream`, not `/network/task/stream`.
@@ -14,7 +16,7 @@
 | Stage | Command | Proves |
 |---|---|---|
 | [1 Preflight](#1--preflight) | — | your agent is a plain callable |
-| [2 Wrap](#2--wrap) | `gjallar wrap` | adapter generated |
+| [2 Scaffold](#2--scaffold) | `gjallar init` | adapter generated |
 | [3 Wire the handler](#3--wire-the-handler) | edit one line | your agent is reachable |
 | [4 Declare actions](#4--declare-actions) | edit `actions=[…]` | claims are findable |
 | [5 Run](#5--run-it) | `python gjallar_deploy.py` | serves the two routes |
@@ -59,8 +61,8 @@ language instead of using the SDK.
 
 ## 1 — Preflight
 
-`wrap` adapts a **callable**. Before wrapping, confirm your agent is reachable
-as a plain function or object in your project:
+The adapter calls a **callable**. Before you scaffold, confirm your agent is
+reachable as a plain function or object in your project:
 
 ```python
 # agent.py  — no Gjallar knowledge whatsoever
@@ -75,28 +77,28 @@ entry point first.
 
 ```bash
 pip install gjallar          # the package is `gjallar`, not `gjallar-sdk`
-python agent.py              # prove it works BEFORE wrapping
+python agent.py              # prove it works BEFORE you adapt it
 ```
 
-Wrapping a broken agent produces a broken Gjallar agent with more moving parts
-to debug.
+Adapting a broken agent produces a broken Gjallar agent with more moving
+parts to debug.
 
 ---
 
-## 2 — Wrap
+## 2 — Scaffold
 
 Run from your project root so the file lands beside your code.
 
 ```bash
 cd ~/my-existing-agent
-gjallar wrap
+gjallar init
 ```
 
 Framework detection is signal-driven, not guesswork: it distinguishes
 `langgraph` from plain `langchain`, requires the OpenAI *Assistants* surface
 rather than just the `openai` package, and narrows Bedrock to the
-`bedrock-agent-runtime` client. Detection failing never blocks the wrap — it
-falls back to `custom`.
+`bedrock-agent-runtime` client. Detection failing never blocks the scaffold —
+it falls back to `custom`.
 
 <!-- This table is locked to ADAPTER_TEMPLATES in src/gjallar/adapters.py by
      tests/test_docs_sync.py — change the registry and this table together. -->
@@ -134,12 +136,12 @@ what `gjallar init` offers when it finds no framework to detect.
 
 ### Passing metadata up front
 
-`wrap` asks for name, description and capabilities when you pass none. Give
+`init` asks for name, description and capabilities when you pass none. Give
 them as flags to skip the prompts — useful in CI, and the only way to run it
 non-interactively:
 
 ```bash
-gjallar wrap \
+gjallar init \
   --framework custom \
   --name "TableTalk" \
   --description "Recommends restaurants and books tables by cuisine, neighbourhood and price range." \
@@ -152,8 +154,8 @@ writing the file.
 
 **Your system prompt is not one of these flags, and that is deliberate.** The
 adapter calls the agent you already built, so the prompt that shapes its
-answers lives in that agent's own configuration — `wrap` neither reads it nor
-writes one. The exceptions are `--framework anthropic`, `openai` and
+answers lives in that agent's own configuration — the scaffolder neither
+reads it nor writes one. The exceptions are `--framework anthropic`, `openai` and
 `openrouter`, where there is no agent behind the file (the file *is* the
 agent): there, `--system "..."` writes the prompt into the generated
 `claude(...)` / `openai(...)` call, and leaving it off writes a `TODO:`
@@ -161,7 +163,7 @@ placeholder so an unedited scaffold does not quietly publish a stock persona.
 Pass `--system` on any other framework and the CLI says it is not using it
 rather than dropping it silently.
 
-> **`wrap` sends nothing anywhere and calls no model.** It renders a template
+> **`init` sends nothing anywhere and calls no model.** It renders a template
 > from the values you supply. When you do not pass `--framework` it reads your
 > dependency manifests and up to 200 local `.py` files to detect your framework
 > — locally; nothing leaves the machine. Pass `--framework` to skip even that.
@@ -172,11 +174,11 @@ rather than dropping it silently.
 
 ### What it writes
 
-**One file: `gjallar_deploy.py`.** It will not touch your `Dockerfile`,
-`requirements.txt`, `README.md`, or tests. `gjallar init` writes the identical
-file and then adds whichever of those project files you are missing — also
-without overwriting anything — so it is a fine choice here too; `wrap` is the
-spelling that promises to add nothing else.
+**`gjallar_deploy.py`, plus whichever of `Dockerfile`, `requirements.txt`,
+`.env.example` and `.gitignore` are absent.** Nothing that already exists is
+touched — not your Dockerfile, not your requirements, not your tests — so in a
+repository that is already set up, the entry file is usually all that appears.
+Re-running is a no-op.
 
 ---
 
@@ -442,27 +444,33 @@ you silently lose selections you would have won.
 
 | Symptom | Fix |
 |---|---|
-| `UnicodeEncodeError: 'cp950' … '✓'` | `PYTHONUTF8=1`. **The file was already written** — only the success tick failed to print, so the wrap actually succeeded |
-| CLI hangs with no output | `GJALLAR_TELEMETRY=off` — it's waiting on an interactive consent prompt |
+| `UnicodeEncodeError: 'cp950' … '✓'` | `PYTHONUTF8=1`. **The file was already written** — only the success tick failed to print, so the scaffold actually succeeded |
 | `Permission denied` on `.venv/Scripts/gjallar.exe` | Use `python -m gjallar.cli` |
 
 ---
 
-## `init` vs `wrap`
+## If you are looking for `gjallar wrap`
 
-`init` is `wrap` plus the project files you are missing. Both write the same
-`gjallar_deploy.py`, built on `define_agent(...)`, from the same `--framework`
-table (the model-provider keys `anthropic`, `openai`, `openrouter` and `custom`
-included; `--provider` is a deprecated alias for one release).
+There were two scaffolding commands. `wrap` wrote the entry file alone for an
+existing agent; `init` wrote it plus the project files for a new one. They
+rendered the same file from two implementations that kept drifting, so 0.22.0
+collapsed them and 0.23.0 removed the second name. Running `gjallar wrap`
+prints one line naming `gjallar init` and exits 2.
 
-| | `init` | `wrap` |
-|---|---|---|
-| Writes | `gjallar_deploy.py`, plus whichever of `Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore`, `README.md` are absent | **One file** (`gjallar_deploy.py`) |
-| Run it with | `python gjallar_deploy.py` | `python gjallar_deploy.py` |
-| Your system prompt | Stays in the agent you wrapped, except the model-provider keys, where the file *is* the agent and `--system` writes it | Same |
-| Touches your files | **Never** — existing files are kept, never overwritten | **Never** |
-| Needs login | No | Yes — attribution only; nothing is uploaded |
-| Framework detection | Automatic, `--framework` overrides | Automatic, `--framework` overrides |
+Nothing about the existing-agent path got worse in the merge: `init` is
+additive and never overwrites, so in a repository that already has an agent it
+adds the entry file and whatever project files are genuinely missing, and
+nothing else. It also no longer needs a login — `wrap` was gated because it
+used to upload your source to a hosted analyzer, and that is gone.
+
+| | `gjallar init` |
+|---|---|
+| Writes | `gjallar_deploy.py`, plus whichever of `Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore` are absent |
+| Run it with | `python gjallar_deploy.py` |
+| Your system prompt | Stays in the agent it forwards to, except the model-provider keys, where the file *is* the agent and `--system` writes it |
+| Touches your files | **Never** — existing files are kept, never overwritten |
+| Needs login | No |
+| Framework detection | Automatic, `--framework` overrides |
 
 `serve()` remains a public API for agents you write by hand; no scaffold writes
 it. Whichever shape you run, `GJALLAR_PUBLIC_URL` in the agent's environment is
@@ -477,7 +485,7 @@ No-code platforms (n8n, Dify, Zapier) are not code SDKs you can import into an
 adapter file, and the old HTTP-bridge approach was removed in 0.9.0 for doubling
 infrastructure. Joining from one of those means implementing the two-route
 protocol as a native node in that platform — a separate effort, not
-`gjallar wrap`. Run `gjallar spec` for what to build.
+`gjallar init`. Run `gjallar spec` for what to build.
 
 ---
 

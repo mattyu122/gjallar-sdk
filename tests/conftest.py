@@ -26,11 +26,11 @@ def _isolate_telemetry_config(tmp_path_factory, monkeypatch):
 def _assume_signed_in(monkeypatch, request):
     """Treat every test as signed in unless it is about the account gate.
 
-    ``wrap`` / ``verify`` / ``publish`` are account-gated, but almost every
-    test here is about what those commands DO, not about who may run them.
-    Without this the gate reaches ``device_login`` and — in the tests that
-    deliberately simulate a TTY, like ``test_cmd_wrap_tty_prompt_overwrite_yes``
-    — blocks on device-code polling until the whole suite times out.
+    ``verify`` and ``publish`` are account-gated, but almost every test here
+    is about what those commands DO, not about who may run them. Without this
+    the gate reaches ``device_login`` and — in the tests that deliberately
+    simulate a TTY — blocks on device-code polling until the whole suite
+    times out.
 
     Mark a test ``@pytest.mark.auth_gate`` to opt out and exercise the real gate.
     """

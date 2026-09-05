@@ -3,7 +3,7 @@
 Publish an agent on the [Gjallar](https://gjallarai.com) network from Node.js.
 
 This package is the TypeScript port of the Python [`gjallar`](https://pypi.org/project/gjallar/)
-SDK and is **wire-aligned with Python gjallar 0.16.1**: an agent built with
+SDK and is **wire-aligned with Python gjallar 0.23.0**: an agent built with
 `gjallar-sdk` is indistinguishable on the wire from a Python-built one — same
 agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 (what/why/fix + `request_id`), same Ed25519 invocation-proof verification
@@ -11,8 +11,8 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 
 - Node.js >= 18, **zero runtime dependencies** (`node:crypto`, `node:http`,
   global `fetch`, `node:async_hooks` only).
-- Published to npm as `gjallar-sdk`; ships a `gjallar` CLI (`init`, `wrap`,
-  `dev`, `verify`, `publish`, `spec`, `login`).
+- Published to npm as `gjallar-sdk`; ships a `gjallar` CLI (`login`,
+  `logout`, `init`, `verify`, `spec`, `publish`).
 
 ## Requirements
 
@@ -25,11 +25,11 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 
 Two ways in. Scaffold, or write the file by hand.
 
-**Scaffold.** `init` and `wrap` write the same entry file, `gjallar_deploy.js`
-(`.ts` in a TypeScript project), built on `defineAgent()`. `wrap` writes that
-one file around an agent you already have; `init` is `wrap` plus whichever of
-`package.json`, `Dockerfile`, `.env.example`, `.gitignore` and `README.md` you
-are missing — additive, never overwriting. One menu, `--framework`: the
+**Scaffold.** `init` writes the entry file `gjallar_deploy.js` (`.ts` in a
+TypeScript project), built on `defineAgent()`, and adds whichever of
+`package.json`, `Dockerfile`, `.env.example` and `.gitignore` you are missing —
+additive, never overwriting, so it is the same command for an empty directory
+and for an agent you already have. One menu, `--framework`: the
 framework you use (`mastra`, `langgraph`, `langchain`, `vercel-ai`,
 `openai-agents`, `claude-agent-sdk`, auto-detected from `package.json`), or
 `anthropic` / `openai` / `custom` for an agent that starts from a model provider
@@ -37,7 +37,7 @@ rather than a framework (`--provider` is a deprecated alias for one release).
 
 ```bash
 npx gjallar init --framework anthropic   # empty directory → whole project
-npx gjallar wrap                         # existing project → gjallar_deploy.js only
+npx gjallar init                         # existing project → adapter + what is missing
 ```
 
 **By hand.** `serve()` is the shorthand for the same two endpoints. It stays a
@@ -223,12 +223,11 @@ against, or the registry will reject your token.
 
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
-| `gjallar init [--framework NAME]`   | `wrap` plus the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`, README). Additive; never overwrites |
-| `gjallar wrap [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()` around an existing agent. Touches nothing else |
+| `gjallar init [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()`, and adds the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`). Additive; never overwrites |
 | `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, `-32601` on unknown methods, HTTPS + card/invoke origin match |
 | `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
 | `gjallar spec`                      | Print the protocol spec                                         |
-| `gjallar login` / `logout`          | Device-code sign-in; `wrap`, `verify` and `publish` need it     |
+| `gjallar login` / `logout`          | Device-code sign-in; `verify` and `publish` need it             |
 
 ## Power user — `GjallarAgent` directly
 
@@ -246,8 +245,8 @@ const app = await agent.createApp(); // { handler, listen } — node:http Reques
 
 ## Scope
 
-Wire-aligned with Python `gjallar` 0.16.1. All eight CLI commands are ported;
-`wrap` targets the JS ecosystem (`mastra`, `langgraph`, `langchain`,
+Wire-aligned with Python `gjallar` 0.23.0. All six CLI commands are ported;
+the adapter templates target the JS ecosystem (`mastra`, `langgraph`, `langchain`,
 `vercel-ai`, `openai-agents`, `claude-agent-sdk`) instead of the Python
 frameworks, and the `anthropic` / `openai` templates call the provider's HTTP
 API with `fetch` rather than through bundled LLM helper functions, which this

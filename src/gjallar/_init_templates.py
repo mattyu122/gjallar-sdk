@@ -1,15 +1,16 @@
 """Project files emitted by ``gjallar init`` around the entry file.
 
 The entry file itself (``gjallar_deploy.py``) is NOT here: ``init`` renders
-it through ``adapters.render_adapter_source``, the same call ``gjallar wrap``
-makes, so the two commands cannot drift. Until 0.22.0 this module carried a
-second template set (``MAIN_PY_*``, built on ``serve()``) and every fix to
-one set had to be remembered for the other.
+it through ``adapters.render_adapter_source``. Until 0.22.0 this module
+carried a second template set (``MAIN_PY_*``, built on ``serve()``) for the
+second scaffolding command, and every fix to one set had to be remembered
+for the other.
 
 What remains is plain text content for the files ``init`` adds when they
-are missing — ``Dockerfile``, ``.env.example``, ``.gitignore``, ``README.md``
-— plus the ``TODO:`` placeholders ``init`` plugs into the entry file when
-the operator passes no metadata flags.
+are missing — ``Dockerfile``, ``.env.example``, ``.gitignore`` — plus the
+``TODO:`` placeholders ``init`` plugs into the entry file when the operator
+passes no metadata flags. No README is among them: see ``_init_cmd`` for why
+the scaffolder stopped writing one.
 
 Vendor-neutral by design: we ship a generic Dockerfile but NOT a
 host-specific config (no ``fly.toml`` / ``render.yaml`` / ``railway.json``).
@@ -50,7 +51,7 @@ import textwrap
 # Default TODO placeholders — exported so cmd_init can plug them in when
 # the operator doesn't pass an explicit CLI flag. Capabilities have no
 # placeholder here: an empty list makes ``render_actions_literal`` promote
-# the same ``your_capability_id`` Action ``wrap`` writes.
+# the ``your_capability_id`` Action.
 # ---------------------------------------------------------------------------
 
 TODO_DESCRIPTION = "TODO: describe what your agent solves in 1-2 sentences"
@@ -118,7 +119,3 @@ def env_example(framework: str) -> str:
         lines.extend(f"{key}=" for key in provider_keys)
     return "\n".join(lines) + "\n"
 
-
-# ---------------------------------------------------------------------------
-# README composer — formatted at scaffold time with the user's metadata.
-# ---------------------------------------------------------------------------

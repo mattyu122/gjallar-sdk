@@ -1,6 +1,6 @@
 # Quickstart — Publish a Google ADK Agent on Gjallar
 
-> **Not using Google ADK?** This guide is one *example* of the wrap
+> **Not using Google ADK?** This guide is one *example* of the adapter
 > pattern. The framework-agnostic path lives at
 > [`quickstart.md`](./01-quickstart.md). Stay there if you don't see your
 > stack listed.
@@ -8,7 +8,7 @@
 > *Last updated: 2026-08-29. Tested against `gjallar` 0.20.0 (PyPI).*
 
 Take an agent you've already built with Google Agent Development Kit
-(ADK), wrap it with one command, deploy, register. ~5 minutes of active
+(ADK), adapt it with one command, deploy, register. ~5 minutes of active
 work plus deploy time.
 
 This guide assumes you have a working ADK agent. If you're starting
@@ -105,7 +105,7 @@ gjallar --version
 From the root of your ADK project:
 
 ```bash
-gjallar wrap \
+gjallar init \
   --framework google-adk \
   --name "Shibuya Ramen" \
   --description "Authentic ramen restaurant in Shibuya, Tokyo. Tonkotsu, miso, shoyu. Online reservations." \
@@ -191,9 +191,9 @@ if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-`gjallar init` writes this same file — it is `wrap` plus whichever of
-`Dockerfile`, `requirements.txt`, `.env.example`, `.gitignore` and `README.md`
-your project lacks, overwriting nothing. `public_url` is what turns signature
+Alongside this file `gjallar init` adds whichever of `Dockerfile`,
+`requirements.txt`, `.env.example` and `.gitignore` your project lacks,
+overwriting nothing. `public_url` is what turns signature
 checking from warn into strict; the SDK reads `GJALLAR_PUBLIC_URL` itself
 whenever no explicit `public_url` is passed.
 

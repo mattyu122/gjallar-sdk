@@ -9,7 +9,7 @@
  *     machine and in CI. Same class of bug as the Python `conftest.py` telemetry
  *     isolation.
  *
- *  2. `wrap` / `verify` / `publish` are account-gated, but nearly every test is
+ *  2. `verify` and `publish` are account-gated, but nearly every test is
  *     about what those commands DO, not who may run them. Setting the CI
  *     credential signs the whole suite in the same way a pipeline would — no
  *     module mocking, and it exercises the real `loadToken` path.

@@ -1,4 +1,4 @@
-# Migrating off `gjallar wrap --framework http`
+# Migrating off `--framework http`
 
 **The HTTP shim template is deprecated in 0.8.0a5 and scheduled for
 removal in 0.9.0.** This guide walks through the three replacement
@@ -222,7 +222,7 @@ Once 0.9.0 lands and `--framework http` is removed, the equivalent is:
 
 This is structurally the same as the old shim, but you own the code,
 the response-shape mapping is explicit (not buried in a TODO), and you
-can iterate on it without `gjallar wrap` regenerating it.
+can iterate on it without the scaffolder regenerating it.
 
 Template starter (no SDK dependency beyond `gjallar`):
 
@@ -283,6 +283,7 @@ immediate re-validation.
 - Or email support@gjallar.io with subject `[HTTP-SHIM-MIGRATION]`
 
 The deprecation timeline:
-- **0.8.0a5** (current): warning emitted when `gjallar wrap --framework http` is invoked
+- **0.8.0a5**: warning emitted when `--framework http` is invoked (the
+  command was `gjallar wrap` then; it is `gjallar init` since 0.23.0)
 - **0.9.0** (next minor release): `--framework http` removed; invoking it returns an error pointing to this guide
 - **No version**: existing generated `gjallar_deploy.py` files keep working forever — the SDK runtime doesn't care which framework generated them. Only the CLI flag is going away.

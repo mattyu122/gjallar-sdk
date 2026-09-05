@@ -29,9 +29,9 @@ _DOC_TABLES = [
         id="readme",
     ),
     pytest.param(
-        _REPO_ROOT / "docs" / "guides" / "07-wrap-existing-agents.md",
+        _REPO_ROOT / "docs" / "guides" / "07-existing-agents.md",
         "| `--framework` | Detected from |",
-        id="wrap-guide",
+        id="existing-agents-guide",
     ),
 ]
 

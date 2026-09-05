@@ -338,7 +338,7 @@ export const DEFINE_AGENT_OPTION_KEYS: readonly string[] = Object.freeze(
  * Thin alias over {@link buildAgent} — `actions` are capabilities, `brain` is
  * the handler, and `publicUrl` flows into the harness so
  * `signatureMode='auto'` resolves to strict for a real deployment. The brain
- * is intentionally just a handler here; framework wrap-adapters are a
+ * is intentionally just a handler here; the framework adapters are a
  * separate increment.
  */
 export function defineAgent(opts: DefineAgentOptions): GjallarAgent {

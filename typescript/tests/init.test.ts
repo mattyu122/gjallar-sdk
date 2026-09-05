@@ -5,10 +5,10 @@
  * deprecated `--provider` alias), plus the Node-specific contracts:
  * `"type": "module"` in package.json and a node_modules `.gitignore` entry.
  *
- * The entry file `init` writes is `gjallar_deploy.<ext>`, the same file
- * `wrap` writes; byte-level parity between the two lives in
- * `scaffoldParity.test.ts`. What is pinned here is `init`'s own behaviour
- * around that file.
+ * The entry file `init` writes is `gjallar_deploy.<ext>`; what that file
+ * contains, and that it is the same whether the directory was empty or
+ * already a project, lives in `scaffoldOutput.test.ts`. What is pinned here
+ * is `init`'s own behaviour around that file.
  *
  * Hermetic: every case runs inside a fresh `os.tmpdir()` directory passed via
  * `cwd`, and prompts are injected — the real HOME, cwd, and stdin are never
@@ -294,7 +294,7 @@ describe("package.json", () => {
     expect(merged.warnings.join(" ")).toContain("ESM-only");
   });
 
-  it("writes an .mjs entry into a commonjs project, exactly as wrap would", async () => {
+  it("writes an .mjs entry into a commonjs project", async () => {
     writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "legacy", type: "commonjs" }));
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
     expect(existsSync(join(tmp, "gjallar_deploy.mjs"))).toBe(true);
@@ -384,8 +384,9 @@ describe("target directory rules", () => {
   });
 
   it("adds to a non-empty --dir target without touching what is there", async () => {
-    // Until the init/wrap unification this was a refusal ("exists and is not
-    // empty"). init is additive now: the operator's files stay, ours arrive.
+    // Until the two scaffolders were unified this was a refusal ("exists and
+    // is not empty"). init is additive now: the operator's files stay, ours
+    // arrive.
     mkdirSync(join(tmp, "x"));
     writeFileSync(join(tmp, "x", "existing.txt"), "do not overwrite");
     expect(await cmdInit(args({ name: "X", framework: "anthropic", dir: "x" }))).toBe(0);
@@ -446,14 +447,14 @@ describe("detectExistingProject", () => {
     expect(detectExistingProject(join(tmp, "nope"))).toBeNull();
   });
 
-  it("scaffolds in place inside an existing project, like wrap", async () => {
-    // Until the init/wrap unification this redirected to `gjallar wrap` and
-    // exited 1. Now the entry file lands next to the operator's code and the
-    // missing project files are filled in around it.
+  it("scaffolds in place inside an existing project", async () => {
+    // Until the two scaffolders were unified this redirected to a second
+    // command and exited 1. Now the entry file lands next to the operator's
+    // code and the missing project files are filled in around it.
     writeFileSync(join(tmp, "index.js"), "console.log(1);\n");
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
     expect(stdout()).toContain("detected existing Node project (JavaScript source (index.js))");
-    expect(stdout()).toContain("gjallar wrap");
+    expect(stdout()).toContain("Existing files are kept");
     expect(existsSync(join(tmp, "x"))).toBe(false);
     expect(read("index.js")).toBe("console.log(1);\n");
     // The manifest is created first (declaring ESM), so the entry is `.js`.
@@ -516,8 +517,8 @@ describe("metadata", () => {
     const entry = read("my-agent", ENTRY);
     expect(entry).toContain('description: "TODO:');
     expect(entry).toContain('industry: "TODO:');
-    // Capabilities carry no init-only TODO: the renderer promotes the same
-    // placeholder Action wrap writes (Python: tests/test_cli.py pins the same).
+    // Capabilities carry no TODO of their own: the renderer promotes a
+    // placeholder Action (Python: tests/test_cli.py pins the same).
     expect(entry).toContain('id: "your_capability_id"');
     expect(entry).toContain('description: "TODO: what your_capability_id does');
     expect(entry).not.toMatch(/id: "TODO:/);
@@ -549,7 +550,7 @@ describe("metadata", () => {
     expect(
       await cmdInit(args({ name: "X", capabilities: " , , ", framework: "custom", dir: "x" })),
     ).toBe(0);
-    // The same `your_capability_id` Action wrap promotes — not an init-only TODO.
+    // The renderer's `your_capability_id` Action — not a capability TODO.
     expect(read("x", ENTRY)).toContain('id: "your_capability_id"');
     expect(read("x", ENTRY)).not.toMatch(/id: "TODO:/);
   });

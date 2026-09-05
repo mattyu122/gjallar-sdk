@@ -530,31 +530,15 @@ describe("main() dispatch", () => {
     });
   });
 
-  it("routes wrap to the same scaffolder as init", async () => {
-    // `wrap` is a hidden alias, not a second command: same parser, same
-    // handler. It stays so the guides and scripts that say `gjallar wrap`
-    // keep working after the merge.
+  it("answers `wrap` by naming what replaced it, and scaffolds nothing", async () => {
+    // Removed in 0.23.0. The generic unknown-command path would say the
+    // command is wrong without saying what to run, so this one is answered
+    // explicitly. Exit 2 is the usage-error code, so a CI step that checks
+    // the code still fails the way it did.
     const { cmdInit } = await import("../src/commands/init.js");
-    expect(
-      await main([
-        "wrap", "--framework", "mastra", "--name", "S", "--out", "a.js",
-        "--dry-run", "--force",
-      ]),
-    ).toBe(0);
-    expect(cmdInit).toHaveBeenLastCalledWith({
-      name: "S", description: null, capabilities: null, industry: null,
-      framework: "mastra", provider: null, dir: null, out: "a.js",
-      forceNew: false, force: true, dryRun: true,
-    });
-  });
-
-  it("accepts --dir on wrap too, because it is the same command", async () => {
-    // Before the merge `wrap --dir` was a usage error. One flag set now.
-    const { cmdInit } = await import("../src/commands/init.js");
-    expect(await main(["wrap", "--dir", "elsewhere"])).toBe(0);
-    expect(cmdInit).toHaveBeenLastCalledWith(
-      expect.objectContaining({ dir: "elsewhere" }),
-    );
+    expect(await main(["wrap", "--framework", "mastra", "--name", "S"])).toBe(2);
+    expect(cmdInit).not.toHaveBeenCalled();
+    expect(stderr()).toContain("gjallar init");
   });
 
   it("no longer has a dev command", async () => {

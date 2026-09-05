@@ -3,7 +3,7 @@
  *
  * Port of the Python SDK's `_init_cmd.py`, translated to the Node ecosystem.
  *
- * `init` and `wrap` write the SAME entry file: `gjallar_deploy.<ext>`,
+ * `init` writes the entry file `gjallar_deploy.<ext>`,
  * rendered by `adapters.ts` from the same framework table, so the two are
  * byte-identical for the same framework and metadata. `init` differs only by
  * additionally writing, when absent, the project files around it —
@@ -14,7 +14,7 @@
  * `init` is additive and idempotent: it never overwrites a file that exists,
  * so re-running it is a no-op that reports what it kept, and running it inside
  * an existing Node project drops the entry file in place (with framework
- * detection) exactly as `wrap` would, then fills in the missing project
+ * detection), then fills in the missing project
  * files. `--force-new` scaffolds into a fresh subdirectory instead.
  *
  * Public surface:
@@ -54,9 +54,9 @@ import {
   packageJson,
   slugify,
 } from "../templates.js";
-import { inspectProject } from "../wrap-detection.js";
-import type { ProjectProfile } from "../wrap-detection.js";
-import { installCommand, resolveFramework } from "./wrap.js";
+import { inspectProject } from "../project-detection.js";
+import type { ProjectProfile } from "../project-detection.js";
+import { installCommand, resolveFramework } from "./scaffold.js";
 
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
@@ -141,7 +141,7 @@ export function looksEmpty(dir: string): boolean {
  * project, else `null`.
  *
  * An existing project is scaffolded IN PLACE (the entry file lands next to
- * the code, as `wrap` would put it) rather than in a nested subdirectory.
+ * the code) rather than in a nested subdirectory.
  * Deliberately conservative — only obvious signals, never a stray file:
  *
  *   - `package.json` naming a package or declaring dependencies
@@ -419,7 +419,7 @@ interface ScaffoldResult {
  * Write the scaffold into `target`.
  *
  * `package.json` goes first, deliberately: the entry file's extension follows
- * the manifest's `"type"` exactly as `wrap` decides it (`.js` under
+ * the manifest's `"type"` (`.js` under
  * `"module"`, `.mjs` otherwise), so a fresh scaffold must declare
  * `"type": "module"` before the project is inspected.
  */
@@ -532,7 +532,7 @@ function printNextSteps(target: Target, framework: FrameworkId, result: Scaffold
  * and asking the operator to invent them produces guesswork. Explicit flags
  * (scripted / CI use) are always honored.
  *
- * Capabilities default to an empty list, not a TODO: `wrap` yields the same
+ * Capabilities default to an empty list, not a TODO: the renderer yields the same
  * empty list when the flag is omitted, and the adapter renderer promotes it to
  * the `your_capability_id` Action, so the two commands write one entry file.
  */
@@ -582,12 +582,12 @@ export async function cmdInit(args: InitArgs): Promise<number> {
   const target = resolveTarget(args, baseDir, slug);
   if (target.detected !== null) {
     print(`  detected existing Node project (${target.detected}) — adding the`);
-    print("  Gjallar files here, like `gjallar wrap`. Existing files are kept.");
+    print("  Gjallar files here. Existing files are kept.");
   }
 
-  // Explicit flag, else detection in the target directory (the same
-  // resolution `wrap` runs), else ask — defaulting to the old provider.
-  const resolved = resolveFramework(requested, target.path, "init");
+  // Explicit flag, else detection in the target directory, else ask —
+  // defaulting to the old provider.
+  const resolved = resolveFramework(requested, target.path);
   if (typeof resolved === "number") return resolved;
   let framework: FrameworkId;
   if (resolved !== null) {

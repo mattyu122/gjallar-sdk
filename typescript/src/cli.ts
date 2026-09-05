@@ -56,8 +56,7 @@ commands:
       (mastra | langgraph | langchain | vercel-ai | openai-agents |
        claude-agent-sdk | anthropic | openai | custom; frameworks are
        auto-detected from package.json, the last three must be chosen.
-       --provider claude|openai|custom is a deprecated alias for --framework.
-       'gjallar wrap' is a hidden alias for this command.)
+       --provider claude|openai|custom is a deprecated alias for --framework.)
   verify <url>
       check a running agent for Gjallar compliance
   spec
@@ -130,10 +129,20 @@ export async function main(argv: readonly string[]): Promise<number> {
       parseOptions(rest, { booleans: [], values: [] });
       return await cmdSpec();
     }
-    if (cmd === "init" || cmd === "wrap") {
-      // One scaffolder, two names. `wrap` stays as a hidden alias so the
-      // scripts and guides that say `gjallar wrap` keep working; it was ever
-      // a separate command because it uploaded the operator's source to a
+    if (cmd === "wrap") {
+      // Removed in 0.23.0. Answered explicitly rather than falling through to
+      // the generic unknown-command path, so a script that still says
+      // `gjallar wrap` is told what to run instead of only that it is wrong.
+      process.stderr.write(
+        "gjallar wrap was removed in 0.23.0. Use gjallar init — it writes the " +
+          "same entry file, and adds any missing project files without " +
+          "overwriting what you already have.\n",
+      );
+      return 2;
+    }
+    if (cmd === "init") {
+      // One scaffolder. `wrap` was a second name for it until 0.23.0 —
+      // separate originally because it uploaded the operator's source to a
       // hosted analyzer, and that is gone.
       const { opts } = parseOptions(rest, {
         booleans: ["--force-new", "--force", "--dry-run", "--yes"],

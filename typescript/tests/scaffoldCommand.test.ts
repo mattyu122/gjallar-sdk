@@ -1,11 +1,12 @@
 /**
- * `gjallar wrap` tests — framework detection, adapter rendering, and the
+ * `gjallar init` tests — framework detection, adapter rendering, and the
  * command's write/refuse decisions.
  *
- * Mirrors the assertions of the Python suite (`../tests/test_wrap_detection.py`
- * and the wrap half of `../tests/test_cli.py`) against the JS-ecosystem port:
- * deps-and-imports detection, workspace refusal, ambiguity refusal, the
- * TODO-anchored import block, and the wrap → verify → publish banner.
+ * Mirrors the assertions of the Python suite
+ * (`../tests/test_project_detection.py` and the scaffolding half of
+ * `../tests/test_cli.py`) against the JS-ecosystem port: deps-and-imports
+ * detection, workspace refusal, ambiguity refusal, the TODO-anchored import
+ * block, and the init → verify → publish banner.
  *
  * Hermetic: every case runs inside a fresh `os.tmpdir()` directory. Nothing
  * touches the real HOME, the user's project, or the network.
@@ -32,7 +33,7 @@ import {
   detectFrameworks,
   detectWorkspaceSubprojects,
   inspectProject,
-} from "../src/wrap-detection.js";
+} from "../src/project-detection.js";
 
 // --- tmp project scaffolding -------------------------------------------------
 
@@ -40,7 +41,7 @@ let roots: string[] = [];
 
 /** Create a throwaway project directory from a `{relativePath: contents}` map. */
 function makeProject(files: Record<string, string | object>): string {
-  const root = mkdtempSync(join(tmpdir(), "gjallar-wrap-"));
+  const root = mkdtempSync(join(tmpdir(), "gjallar-init-"));
   roots.push(root);
   for (const [rel, body] of Object.entries(files)) {
     const path = join(root, rel);
@@ -185,7 +186,7 @@ describe("detectFrameworks", () => {
   });
 
   it("survives a missing directory", () => {
-    expect(detectFrameworks(join(tmpdir(), "gjallar-wrap-does-not-exist-xyz"))).toEqual([]);
+    expect(detectFrameworks(join(tmpdir(), "gjallar-init-does-not-exist-xyz"))).toEqual([]);
   });
 });
 
@@ -442,7 +443,7 @@ describe("renderAdapter", () => {
 // cmdInit
 // ===========================================================================
 
-describe("cmdInit (the scaffolder formerly reached as wrap)", () => {
+describe("cmdInit", () => {
   // cmdInit asks for a Name when no --name is given; cmdWrap used to derive
   // one from package.json. Supply it so these stay non-interactive.
   const base = {
@@ -494,7 +495,7 @@ describe("cmdInit (the scaffolder formerly reached as wrap)", () => {
     expect(output()).not.toContain("--probes-from");
   });
 
-  it("prints the wrap → verify → publish next steps", async () => {
+  it("prints the init → verify → publish next steps", async () => {
     const root = makeProject({ "package.json": { name: "x", type: "module" } });
     await cmdInit({ ...base, cwd: root });
     const out = output();
@@ -541,7 +542,7 @@ describe("cmdInit (the scaffolder formerly reached as wrap)", () => {
       "gjallar_deploy.js": "// mine\n",
     });
     // Additive: an existing entry file is kept and the run still succeeds,
-    // with a --force hint. `wrap` used to exit 1 here.
+    // with a --force hint. The second scaffolder used to exit 1 here.
     expect(await cmdInit({ ...base, cwd: root })).toBe(0);
     expect(readFileSync(join(root, "gjallar_deploy.js"), "utf8")).toBe("// mine\n");
     expect(output()).toContain("--force");
@@ -621,7 +622,7 @@ describe("cmdInit (the scaffolder formerly reached as wrap)", () => {
     expect(output()).toContain("--framework <mastra|openai-agents>");
   });
 
-  it("refuses to wrap a workspace root and names the subprojects", async () => {
+  it("refuses to scaffold a workspace root and names the subprojects", async () => {
     const root = makeProject({
       "voyager/package.json": { dependencies: { "@mastra/core": "^1" } },
       "hermes/package.json": { dependencies: { "@openai/agents": "^0.1" } },

@@ -1,6 +1,6 @@
 # gjallar-sdk (npm) — Porting Contract
 
-TypeScript/Node.js port of the Python `gjallar` package (v0.16.1, the published
+TypeScript/Node.js port of the Python `gjallar` package (v0.23.0, the published
 PyPI release). **The Python source in `../src/gjallar/` is the ground truth** —
 when this document and the Python source disagree, the Python source wins, and
 this document has a bug (fix it).
@@ -40,18 +40,18 @@ this document has a bug (fix it).
 | `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
-| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 8 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
+| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
-| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — `wrap` plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`, README); additive, never overwrites |
-| `commands/wrap.ts`, `wrap-detection.ts`, `adapters.ts` | `wrap_detection.py`, `adapters.py`, `_adapter_blocks.py` | `gjallar wrap` — detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`; the same render `init` uses |
+| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites |
+| `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()` |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
-| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.16.1"` |
+| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.23.0"` |
 
-**CLI parity: all 8 Python commands are implemented** (login, logout, init, wrap,
-dev, verify, spec, publish).
+**CLI parity: all 6 Python commands are implemented** (login, logout, init,
+verify, spec, publish).
 
-The one deliberate divergence is `wrap`'s TARGETS. Python detects Python
-frameworks (adk, crewai, langgraph-py, …); wrapping those from Node is
+The one deliberate divergence is the adapter TARGETS. Python detects Python
+frameworks (adk, crewai, langgraph-py, …); adapting those from Node is
 meaningless, so the TS port keeps the concept and structure but targets the JS
 ecosystem: **mastra, langgraph, langchain, vercel-ai, openai-agents,
 claude-agent-sdk, custom**, detected from the project's `package.json`.

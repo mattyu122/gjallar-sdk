@@ -5,12 +5,12 @@ Extracted from ``cli.py`` so the file stays under the project's
 (no auth, no network, no LLM) so it's the natural first thing to split
 out.
 
-``init`` is the ONLY scaffolding command; ``gjallar wrap`` is a hidden alias
-onto ``cmd_init`` so existing scripts and docs keep working. They were ever
-two commands because ``wrap`` uploaded the operator's source to a hosted
-analyzer to draft the agent's capabilities — that was removed in 0.19.0, the
-prompt moved into the published docs for the operator's own coding agent, and
-what was left of ``wrap`` was ``init`` minus the project files.
+``init`` is the ONLY scaffolding command. There was a second one, ``wrap``,
+which existed because it uploaded the operator's source to a hosted analyzer
+to draft the agent's capabilities. That upload was removed in 0.19.0 and the
+prompt moved into the published docs for the operator's own coding agent,
+which left ``wrap`` as ``init`` minus the project files. 0.22.0 made it an
+alias; 0.23.0 removed the name.
 
 Around the entry file ``init`` adds whichever of Dockerfile /
 requirements.txt / .env.example / .gitignore are missing. It is additive and
@@ -109,8 +109,8 @@ def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
     """Pick the template ``init`` writes, or return an exit code.
 
     Priority: ``--framework`` > deprecated ``--provider`` alias >
-    auto-detection of ``root`` (the same detection ``wrap`` runs, including
-    its workspace and ambiguity refusals) > a prompt whose default is the
+    auto-detection of ``root`` (including its workspace and ambiguity
+    refusals) > a prompt whose default is the
     old ``--provider`` default mapped through the alias table. The prompt
     lists only the choose-only keys because anything detectable would have
     been detected; any table key is still accepted.
@@ -296,9 +296,9 @@ def _print_next_steps(target: Path, framework: str, entry_file: str) -> None:
 def cmd_init(args: argparse.Namespace) -> int:
     """Scaffold an agent: the entry file, plus the files around it.
 
-    The one scaffolding command. ``gjallar wrap`` is a hidden alias onto this
-    same function — it was a separate command only because it used to upload
-    the operator's source to a hosted analyzer, and that is gone.
+    The one scaffolding command. ``gjallar wrap`` was a second name for it
+    until 0.23.0 — a separate command only because it used to upload the
+    operator's source to a hosted analyzer, and that is gone.
 
     Writes ``gjallar_deploy.py`` and adds Dockerfile / requirements.txt /
     .env.example / .gitignore where they are missing. Nothing that exists is

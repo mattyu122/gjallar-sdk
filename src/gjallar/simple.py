@@ -333,8 +333,8 @@ def define_agent(
     Thin alias over :func:`build_agent` — ``actions`` are capabilities, ``brain``
     is the handler, and ``public_url`` flows into the harness so
     ``signature_mode='auto'`` resolves to strict for a real deployment. The brain
-    is intentionally just a handler here; framework wrap-adapters are a separate
-    increment.
+    is intentionally just a handler here; the framework adapters are a
+    separate increment.
     """
     from gjallar.harness import HarnessConfig
 

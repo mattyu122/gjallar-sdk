@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.23.0 — `gjallar wrap` is gone (2026-09-05)
+
+0.22.0 collapsed the two scaffolding commands into one implementation and kept
+`wrap` as a hidden alias so nothing broke while the docs caught up. They have.
+The name is now removed.
+
+```
+$ gjallar wrap --framework langgraph
+gjallar wrap was removed in 0.23.0. Use gjallar init — it writes the same entry
+file, and adds any missing project files without overwriting what you already
+have.
+$ echo $?
+2
+```
+
+Exit code 2 is argparse's own usage-error code, so a pipeline that checks the
+code still fails the way it did. The alternative — letting the parser answer
+with `invalid choice: 'wrap'` — says the command is wrong without saying what
+replaced it, which is the part an operator standing in their repository
+actually needs.
+
+**Nothing about the existing-agent path got worse.** `gjallar init` is additive
+and never overwrites: run it inside a repository that already has an agent and
+it writes `gjallar_deploy.py` and adds only the project files that are genuinely
+absent. It needs no login, where `wrap` did.
+
+### What to change
+
+| If your script says | Use |
+|---|---|
+| `gjallar wrap` | `gjallar init` |
+| `gjallar wrap --framework X` | `gjallar init --framework X` |
+| `gjallar wrap --out FILE` | `gjallar init --out FILE` |
+
+Every flag `wrap` took, `init` takes. `--no-llm` is still accepted and still
+does nothing.
+
+### Also in this release
+
+- **The CLI sends no telemetry, and the README no longer says it does.** The
+  events were emitted by the login-gated scaffolder; nothing has posted one
+  since 0.22.0, and no first-run consent prompt fires. `GJALLAR_TELEMETRY=off`
+  and the config file are still read, so an existing opt-out keeps working.
+  The five `wrap_*` event names stay as they are: they are pinned by a
+  `Literal` on the server, so renaming them on this side alone would turn any
+  future event into a 422.
+- **`_ensure_login` requires its command hint.** It defaulted to `"gjallar
+  wrap"`, and the footer printed after a failed sign-in named that command
+  whatever you had actually run. The parameter is now required and the footer
+  names the real command.
+- **Docs.** `docs/guides/07-wrap-existing-agents.md` is now
+  `07-existing-agents.md`; the runbook, both READMEs and the TypeScript
+  DESIGN note are rewritten around the one command. `gjallar dev`, removed in
+  0.22.0, no longer appears in any command table.
+
 ## 0.22.0 — one scaffolding command, and no login to use it (2026-09-02)
 
 `gjallar init` and `gjallar wrap` were one agent under two names. `init` wrote

@@ -11,6 +11,13 @@ Gjallar account.
 
 The user can disable telemetry anytime via env var ``GJALLAR_TELEMETRY=off``
 or by deleting/editing ``~/.config/gjallar/config.json``.
+
+The five event names all begin ``wrap_`` because they were minted for the
+scaffolding command that 0.23.0 removed. They are wire values, pinned by a
+``Literal`` on the server (``app/models/sdk_telemetry.py`` in gjallar-api),
+so renaming them here alone turns every posted event into a 422. Nothing in
+this SDK emits any of them today; if they are ever wired up again, rename
+both sides in one change.
 """
 from __future__ import annotations
 
@@ -101,9 +108,9 @@ def save_config(cfg: Config) -> None:
 def first_run_prompt() -> Config:
     """Ask the user once. Default Y (opt-in recommended).
 
-    Was called from cmd_wrap. Nothing calls it now: scaffolding is open and
-    silent, so there is no gated command left that prompts. See the note on
-    ``cli._prompt``.
+    Was called from the login-gated second scaffolder that 0.23.0 removed.
+    Nothing calls it now: scaffolding is open and silent, so there is no
+    gated command left that prompts. See the note on ``cli._prompt``.
     """
     print()
     print("  Help improve gjallar by sharing anonymous usage data? [Y/n]")

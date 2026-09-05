@@ -151,7 +151,7 @@ gjallar --version
 ## Step 2 — Generate the adapter
 
 ```bash
-gjallar wrap \
+gjallar init \
   --name "My Agent" \
   --description "What my agent solves, in one sentence." \
   --capabilities "chat,faq"
@@ -204,10 +204,10 @@ if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-That's the whole template. `gjallar init` writes this same file — it is `wrap`
-plus whichever of `Dockerfile`, `requirements.txt`, `.env.example`,
-`.gitignore` and `README.md` you are missing, and it overwrites nothing, so
-either command is fine here. `public_url` is what turns signature checking from
+That's the whole template. Alongside it `gjallar init` adds whichever of
+`Dockerfile`, `requirements.txt`, `.env.example` and `.gitignore` you are
+missing, and it overwrites nothing, so it is safe to run inside a project you
+already have. `public_url` is what turns signature checking from
 warn into strict; the SDK reads `GJALLAR_PUBLIC_URL` itself whenever no explicit
 `public_url` is passed, so a hand-written `serve()` script picks it up too.
 
@@ -333,7 +333,7 @@ URL — the registry fetches your card itself, so a `localhost` URL registers
 a card nobody can read. And the agent knows its own public **base** URL (the
 origin, not the card path): `GJALLAR_PUBLIC_URL` **in the agent's own
 environment**, which the SDK reads at start-up whether the file came from
-`init`, `wrap` or your own editor. That is what turns strict signature checking
+`init` or your own editor. That is what turns strict signature checking
 on. It is not a prefix on this command; nothing in the publish path reads it.
 
 Automated checks run in seconds, and then a person reads the application.
@@ -401,7 +401,7 @@ unknown methods.
 ## Where to go from here
 
 - **[Google ADK quickstart](./02-google-adk.md)** — pre-filled adapter for ADK agents
-- **[Wrap an existing agent](./07-wrap-existing-agents.md)** — the full runbook from `wrap` to discoverable
+- **[Adapt an existing agent](./07-existing-agents.md)** — the full runbook from `gjallar init` to discoverable
 - **[Declaring capabilities + security](./05-declaring-capabilities-and-security.md)** — what the network does and does not check
 - **[A2A protocol](../protocols/a2a-protocol.md)** — JSON-RPC 2.0 dispatch on `/a2a` (the Gjallar transport)
 - **[Agent card schema](../protocols/agent-card-schema.md)** — what to publish at `/.well-known/gjallar.json`

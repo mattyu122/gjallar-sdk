@@ -1,4 +1,4 @@
-"""Tests for the `gjallar` CLI — init scaffold, dev, verify, login/logout, wrap."""
+"""Tests for the `gjallar` CLI — init scaffold, verify, login/logout, spec, publish."""
 
 from __future__ import annotations
 
@@ -70,8 +70,8 @@ def test_gjallar_spec_prints_ahp_spec(capsys):
     assert "http.createServer" in out
 
 
-def test_wrap_framework_http_removed_helpful_error(capsys):
-    """``gjallar wrap --framework http`` was removed in 0.9.0. Anyone
+def test_framework_http_removed_helpful_error(capsys):
+    """``--framework http`` was removed in 0.9.0. Anyone
     still invoking it gets a migration-specific error message (NOT just
     the generic "unknown framework" boilerplate), so operators landing
     here from old docs / tutorials / muscle memory understand WHAT
@@ -131,7 +131,7 @@ def test_python_dash_m_gjallar_runs_cli():
     # the subcommands an operator expects.
     out = result.stdout
     assert "gjallar" in out.lower()
-    for subcmd in ("init", "wrap", "verify", "dev"):
+    for subcmd in ("login", "logout", "init", "verify", "spec", "publish"):
         assert subcmd in out, f"`{subcmd}` subcommand missing from --help"
 
 
@@ -147,14 +147,15 @@ def test_slug_normalizes_name():
 
 
 # ---------------------------------------------------------------------------
-# init — the same entry file wrap writes, plus the project files
+# init — the entry file, plus the project files
 # ---------------------------------------------------------------------------
-# 0.22.0 unified the two scaffolds. ``init`` renders ``gjallar_deploy.py``
-# through ``adapters.render_adapter_source`` exactly as ``wrap`` does (the
-# byte-for-byte lock is tests/test_scaffold_parity.py) and only adds the
-# project files around it. The tests here pin what is specific to init: the
-# ``--provider`` alias, the additive/idempotent file handling, detection
-# reuse, and the TODO placeholders.
+# 0.22.0 unified the two scaffolds and 0.23.0 removed the second name.
+# ``init`` renders ``gjallar_deploy.py`` through
+# ``adapters.render_adapter_source`` and adds the project files around it
+# (tests/test_scaffold.py covers what it writes). The tests here pin what is
+# specific to the command wiring: the ``--provider`` alias, the
+# additive/idempotent file handling, detection reuse, and the TODO
+# placeholders.
 
 _PROJECT_FILES = ("requirements.txt", "Dockerfile", ".env.example", ".gitignore",)
 
@@ -177,8 +178,8 @@ def test_cmd_init_scaffolds_anthropic_via_the_deprecated_provider_alias(
     entry = (target / "gjallar_deploy.py").read_text()
     assert "from gjallar import Action, claude, define_agent" in entry
     assert "name='Bella Italia'" in entry
-    # Capabilities render the way wrap renders them: the first promoted to a
-    # full Action, the rest as routable ids.
+    # The first capability is promoted to a full Action, the rest render as
+    # routable ids.
     assert "id='reservations'" in entry
     assert "'menu'," in entry
     for f in _PROJECT_FILES:
@@ -288,7 +289,7 @@ def test_cmd_init_rejects_provider_and_framework_together(tmp_path, monkeypatch,
 
 def test_cmd_init_accepts_any_table_key_as_framework(tmp_path, monkeypatch):
     """``--framework`` is not limited to the old provider trio: every
-    ADAPTER_TEMPLATES key works, and the file is the one wrap would write."""
+    ADAPTER_TEMPLATES key works, and each writes that template's entry file."""
     from gjallar.adapters import SUPPORTED_FRAMEWORKS
 
     monkeypatch.chdir(tmp_path)
@@ -406,7 +407,7 @@ def test_cmd_init_creates_requirements_with_the_extra_deps_of_the_framework(tmp_
     assert "langgraph" in lines
 
 
-def test_cmd_init_auto_detects_the_framework_like_wrap(tmp_path, monkeypatch, capsys):
+def test_cmd_init_auto_detects_the_framework(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("langgraph>=0.2\n")
     args = _args(name="X", description="Y", capabilities="", framework=None, provider=None, dir=None)
@@ -414,7 +415,8 @@ def test_cmd_init_auto_detects_the_framework_like_wrap(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "detected: langgraph" in out
     assert "gjallar init --framework" in out
-    assert "gjallar wrap --framework" not in out
+    # The hint must spell a command that still exists.
+    assert "gjallar wrap" not in out
     assert "LangGraph" in (tmp_path / "gjallar_deploy.py").read_text()
 
 
@@ -452,8 +454,8 @@ def test_cmd_init_prompts_for_framework_with_the_old_default_when_nothing_detect
 def test_cmd_init_in_an_existing_project_adds_alongside_instead_of_refusing(
     tmp_path, monkeypatch, capsys,
 ):
-    """Until 0.22.0 init refused here and pointed at wrap. It now does what
-    wrap does for the entry file and adds the missing project files."""
+    """Until 0.22.0 init refused here and pointed at a second command. It now
+    writes the entry file and adds the missing project files."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "existing.py").write_text("# my agent\n")
     args = _args(
@@ -480,7 +482,7 @@ def test_cmd_init_in_an_existing_project_adds_alongside_instead_of_refusing(
 # the scaffold ships with TODO placeholders rather than prompting for invented
 # metadata. There's no code yet for the analyzer to read, so asking the user
 # to guess produces vague guesswork. Better: ship the TODO and let them fill
-# in by hand later or via `gjallar wrap` once the handler exists.
+# in by hand later once the handler exists.
 
 
 def test_cmd_init_uses_todo_placeholders_when_no_metadata_flags(tmp_path, monkeypatch):
@@ -501,8 +503,8 @@ def test_cmd_init_uses_todo_placeholders_when_no_metadata_flags(tmp_path, monkey
     assert "description='TODO:" in entry, (
         "description should be a TODO placeholder when --description was not passed"
     )
-    # No capabilities -> the same placeholder Action wrap promotes, with
-    # TODO description and tags.
+    # No capabilities -> one placeholder Action, with TODO description and
+    # tags.
     assert "id='your_capability_id'" in entry
     assert 'description="TODO: what your_capability_id does' in entry
     assert "industry='TODO:" in entry, (
@@ -852,14 +854,14 @@ def test_verify_does_not_crash_on_message_send_html_200(capsys):
 
 
 # ---------------------------------------------------------------------------
-# wrap — generates an adapter file
+# the entry file itself, across every framework template
 # ---------------------------------------------------------------------------
 
 
 def _forbid_input(monkeypatch, *, reason: str) -> None:
     """Replace ``builtins.input`` with a guard that fails the test if
-    called. Used by every test that asserts the wrap command must NOT
-    fall through to manual Name/Description/Capabilities prompts after
+    called. Used by every test that asserts the scaffolding command must
+    NOT fall through to manual Name/Description/Capabilities prompts after
     auto-generate was the user's stated intent.
 
     Centralised so future tests share the idiom (and so the trick of
@@ -871,7 +873,7 @@ def _forbid_input(monkeypatch, *, reason: str) -> None:
     monkeypatch.setattr("builtins.input", _boom)
 
 
-def _wrap_args(**kw) -> object:
+def _init_args(**kw) -> object:
     defaults = dict(
         framework="custom",
         name="Existing Agent",
@@ -891,12 +893,12 @@ def _wrap_args(**kw) -> object:
 
 @pytest.mark.parametrize(
     "framework",
-    # ``http`` removed in 0.9.0 — see test_wrap_framework_http_removed_helpful_error
+    # ``http`` removed in 0.9.0 — see test_framework_http_removed_helpful_error
     ["google-adk", "langgraph", "crewai", "openai-assistants", "bedrock", "custom"],
 )
-def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
+def test_cmd_init_all_frameworks_render(tmp_path, monkeypatch, framework):
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args(framework=framework)) == 0
+    assert cli.cmd_init(_init_args(framework=framework)) == 0
     out = tmp_path / "gjallar_deploy.py"
     assert out.exists(), f"{framework} did not write the adapter file"
     text = out.read_text()
@@ -908,7 +910,8 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     assert "tags=" in text
     assert "Probe" not in text
     # No silent default: an unset --industry leaves a TODO for the operator
-    # rather than publishing a guess. (`wrap` used to substitute 'general'.)
+    # rather than publishing a guess. (One of the two scaffolders used to
+    # substitute 'general'.)
     assert "industry='TODO:" in text
     # None of these frameworks renders a system prompt: each forwards to an
     # agent the operator already configured, so that agent's own prompt is the
@@ -921,12 +924,12 @@ def test_cmd_wrap_all_frameworks_render(tmp_path, monkeypatch, framework):
     )
 
 
-def test_cmd_wrap_openrouter_renders_system_prompt_todo(tmp_path, monkeypatch):
+def test_cmd_init_openrouter_renders_system_prompt_todo(tmp_path, monkeypatch):
     """openrouter's generated file IS the agent, so gjallar owns its system
     prompt — and with no --system given it must say out loud that the prompt
     is still owed rather than silently publishing the SDK's stock persona."""
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args(framework="openrouter")) == 0
+    assert cli.cmd_init(_init_args(framework="openrouter")) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     # repr() picks double quotes here because the placeholder contains an
     # apostrophe ("this agent's role") — that is the point of repr-rendering.
@@ -934,11 +937,11 @@ def test_cmd_wrap_openrouter_renders_system_prompt_todo(tmp_path, monkeypatch):
     ast.parse(text)
 
 
-def test_cmd_wrap_openrouter_renders_the_supplied_system_prompt(
+def test_cmd_init_openrouter_renders_the_supplied_system_prompt(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
-    args = _wrap_args(framework="openrouter", system="Book tables. Never guess.")
+    args = _init_args(framework="openrouter", system="Book tables. Never guess.")
     assert cli.cmd_init(args) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "system='Book tables. Never guess.'" in text
@@ -946,7 +949,7 @@ def test_cmd_wrap_openrouter_renders_the_supplied_system_prompt(
     ast.parse(text)
 
 
-def test_cmd_wrap_system_flag_on_other_framework_warns_and_still_succeeds(
+def test_cmd_init_system_flag_on_other_framework_warns_and_still_succeeds(
     tmp_path, monkeypatch, capsys
 ):
     """Until 0.20.0 this dropped the value on the floor with exit 0 and no
@@ -954,7 +957,7 @@ def test_cmd_wrap_system_flag_on_other_framework_warns_and_still_succeeds(
     personality. The file is still correct, so the exit code is unchanged;
     what changes is that they are told where the prompt actually lives."""
     monkeypatch.chdir(tmp_path)
-    args = _wrap_args(framework="crewai", system="You are a helpful bot.")
+    args = _init_args(framework="crewai", system="You are a helpful bot.")
     assert cli.cmd_init(args) == 0
     out = capsys.readouterr().out
     assert "--system is not used for crewai" in out
@@ -964,14 +967,14 @@ def test_cmd_wrap_system_flag_on_other_framework_warns_and_still_succeeds(
     assert "You are a helpful bot." not in text
 
 
-def test_cmd_wrap_without_system_flag_stays_quiet(tmp_path, monkeypatch, capsys):
-    """The warning must fire on a passed --system, not on every wrap."""
+def test_cmd_init_without_system_flag_stays_quiet(tmp_path, monkeypatch, capsys):
+    """The warning must fire on a passed --system, not on every scaffold."""
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args(framework="crewai")) == 0
+    assert cli.cmd_init(_init_args(framework="crewai")) == 0
     assert "--system is not used" not in capsys.readouterr().out
 
 
-def test_wrap_system_help_names_its_scope():
+def test_system_help_names_its_scope():
     """The help text is where an operator learns the flag is narrow. It used
     to read 'system prompt (agent personality)' while the value was silently
     discarded for all ten frameworks."""
@@ -980,39 +983,33 @@ def test_wrap_system_help_names_its_scope():
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf), pytest.raises(SystemExit):
-        cli.main(["wrap", "--help"])
+        cli.main(["init", "--help"])
     help_text = buf.getvalue()
     assert "openrouter only" in help_text
-    assert "the agent you are wrapping" in help_text
+    assert "the agent it forwards to" in help_text
 
 
-def test_cmd_wrap_force_overwrites(tmp_path, monkeypatch):
+def test_cmd_init_force_overwrites(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     target = tmp_path / "gjallar_deploy.py"
     target.write_text("# stale\n")
-    assert cli.cmd_init(_wrap_args(force=True)) == 0
+    assert cli.cmd_init(_init_args(force=True)) == 0
     assert "from gjallar import Action, define_agent" in target.read_text()
 
 
-def test_cmd_wrap_respects_custom_out_path(tmp_path, monkeypatch):
+def test_cmd_init_respects_custom_out_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args(out="foo.py")) == 0
+    assert cli.cmd_init(_init_args(out="foo.py")) == 0
     assert (tmp_path / "foo.py").exists()
-    assert cli.cmd_init(_wrap_args(out="deploy/gjallar.py")) == 0
+    assert cli.cmd_init(_init_args(out="deploy/gjallar.py")) == 0
     assert (tmp_path / "deploy" / "gjallar.py").exists()
 
 
-def test_cmd_wrap_rejects_unknown_framework(tmp_path, monkeypatch, capsys):
-    monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args(framework="bogus")) == 1
-    assert "unknown framework" in capsys.readouterr().out
-
-
-def test_cmd_wrap_appends_gjallar_to_existing_requirements(tmp_path, monkeypatch):
+def test_cmd_init_appends_gjallar_to_existing_requirements(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     req = tmp_path / "requirements.txt"
     req.write_text("fastapi==0.110.0\nhttpx>=0.25\n")
-    assert cli.cmd_init(_wrap_args(framework="google-adk")) == 0
+    assert cli.cmd_init(_init_args(framework="google-adk")) == 0
     text = req.read_text()
     assert "fastapi==0.110.0" in text
     assert "httpx>=0.25" in text
@@ -1020,22 +1017,23 @@ def test_cmd_wrap_appends_gjallar_to_existing_requirements(tmp_path, monkeypatch
     assert "google-adk" in text
 
 
-def test_cmd_wrap_does_not_duplicate_existing_pin(tmp_path, monkeypatch):
+def test_cmd_init_does_not_duplicate_existing_pin(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     req = tmp_path / "requirements.txt"
     req.write_text("gjallar==0.1.0\n")
-    assert cli.cmd_init(_wrap_args(framework="custom")) == 0
+    assert cli.cmd_init(_init_args(framework="custom")) == 0
     lines = [ln for ln in req.read_text().splitlines() if "gjallar" in ln]
     assert len(lines) == 1, f"duplicated pin: {lines}"
 
 
 def test_scaffold_creates_requirements_when_absent(tmp_path, monkeypatch):
-    """Behaviour change: `wrap` left requirements.txt alone when it did not
-    exist, `init` created it, and they are now one command. The merged rule is
-    `init`'s — a repository that has an agent but no requirements.txt gets one
-    naming gjallar, which is what makes the generated Dockerfile build."""
+    """Behaviour change: the second scaffolder left requirements.txt alone
+    when it did not exist, `init` created it, and they are now one command.
+    The merged rule is `init`'s — a repository that has an agent but no
+    requirements.txt gets one naming gjallar, which is what makes the
+    generated Dockerfile build."""
     monkeypatch.chdir(tmp_path)
-    assert cli.cmd_init(_wrap_args()) == 0
+    assert cli.cmd_init(_init_args()) == 0
     reqs = tmp_path / "requirements.txt"
     assert reqs.exists()
     assert "gjallar" in reqs.read_text()
@@ -1162,7 +1160,7 @@ def test_cmd_init_force_new_detects_the_framework_of_the_target_not_the_cwd(
 
 
 # ─────────────────────────────────────────────────────────────────
-# Telemetry wiring tests for cmd_wrap
+# Telemetry wiring tests for cmd_init
 # ─────────────────────────────────────────────────────────────────
 
 
@@ -1211,16 +1209,15 @@ def test_cmd_init_does_not_emit_telemetry(tmp_path, monkeypatch):
 
 
 # ─────────────────────────────────────────────────────────────────
-# Account gate wiring in cmd_wrap
+# Account gate wiring in cmd_init
 # ─────────────────────────────────────────────────────────────────
 
 
-def _make_wrap_namespace(**overrides) -> argparse.Namespace:
+def _make_init_namespace(**overrides) -> argparse.Namespace:
     """An argparse.Namespace shaped like the scaffolding command's.
 
-    ``init`` and ``wrap`` are one command sharing one flag set, so one
-    fixture serves both. The name is historical: the tests that use it were
-    written against ``wrap``.
+    Kept separate from ``_init_args`` because these tests exercise the
+    account gate and telemetry, where every metadata flag defaults to None.
     """
     defaults = dict(
         framework="custom", name=None, description=None,
@@ -1244,25 +1241,25 @@ def _fake_token() -> "object":
     )
 
 
-def test_cmd_wrap_dry_run_does_not_write(tmp_path, monkeypatch):
+def test_cmd_init_dry_run_does_not_write(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     monkeypatch.setattr("gjallar.auth.load_token", lambda: _fake_token())
 
     (tmp_path / "README.md").write_text("x")
-    rc = cmd_init(_make_wrap_namespace(name="Dry", description="d", capabilities="c"))
+    rc = cmd_init(_make_init_namespace(name="Dry", description="d", capabilities="c"))
     assert rc == 0 and (tmp_path / "gjallar_deploy.py").exists()
     (tmp_path / "gjallar_deploy.py").unlink()
 
-    rc = cmd_init(_make_wrap_namespace(
+    rc = cmd_init(_make_init_namespace(
         name="Dry", description="d", capabilities="c", dry_run=True,
     ))
     assert rc == 0
     assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
-def test_cmd_wrap_never_uploads_project_files(tmp_path, monkeypatch):
-    """``wrap`` must not send the operator's source anywhere. Ever.
+def test_cmd_init_never_uploads_project_files(tmp_path, monkeypatch):
+    """The scaffolding command must not send the operator's source anywhere.
 
     Regression lock for the removed hosted analyzer, which walked the whole
     project tree and POSTed up to 120K chars of it to /api/v1/sdk/analyze.
@@ -1294,19 +1291,19 @@ def test_cmd_wrap_never_uploads_project_files(tmp_path, monkeypatch):
     (tmp_path / ".netrc").write_text("machine x login y password hunter2hunter2")
     (tmp_path / "README.md").write_text("# a project")
 
-    rc = cmd_init(_make_wrap_namespace(
+    rc = cmd_init(_make_init_namespace(
         name="Quiet", description="d", capabilities="c",
     ))
     assert rc == 0
 
     assert all("/sdk/analyze" not in url for url, _ in posted)
     blob = repr(posted)
-    assert secret not in blob, "wrap uploaded .npmrc contents"
-    assert "hunter2hunter2" not in blob, "wrap uploaded .netrc contents"
-    assert "# a project" not in blob, "wrap uploaded README contents"
+    assert secret not in blob, "init uploaded .npmrc contents"
+    assert "hunter2hunter2" not in blob, "init uploaded .netrc contents"
+    assert "# a project" not in blob, "init uploaded README contents"
 
 
-def test_cmd_wrap_still_accepts_legacy_no_llm_flag(tmp_path, monkeypatch):
+def test_cmd_init_still_accepts_legacy_no_llm_flag(tmp_path, monkeypatch):
     """``--no-llm`` is a no-op now, but must not become an unknown-flag error.
 
     Older docs and CI scripts pass it to opt out of the hosted analyzer.
@@ -1320,7 +1317,7 @@ def test_cmd_wrap_still_accepts_legacy_no_llm_flag(tmp_path, monkeypatch):
     answers = iter(["X", "x", "a"])
     monkeypatch.setattr("builtins.input", lambda *_: next(answers))
 
-    rc = cmd_init(_make_wrap_namespace(no_llm=True))
+    rc = cmd_init(_make_init_namespace(no_llm=True))
     assert rc == 0
     assert "X" in (tmp_path / "gjallar_deploy.py").read_text()
 
@@ -1404,10 +1401,9 @@ def test_cmd_logout_noop_when_not_signed_in(tmp_path, monkeypatch, capsys):
 # ─────────────────────────────────────────────────────────────────
 #
 # The standalone "hint" helper (``_print_hosted_unavailable_hint``) was
-# removed when the wrap command started forcing an inline login instead
+# removed when the gated commands started forcing an inline login instead
 # of silently degrading to manual prompts. The auth-gate decision is now
-# tested end-to-end via ``test_cmd_wrap_no_token_triggers_inline_login``
-# and friends above.
+# tested directly against ``_ensure_login`` below.
 
 
 def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
@@ -1446,7 +1442,7 @@ def test_every_framework_has_a_fallback_block(framework):
 # Run-anywhere sys.path bootstrap regression test
 # ─────────────────────────────────────────────────────────────────
 #
-# Voyager's first wrap output crashed at ``python gjallar_deploy.py``
+# Voyager's first scaffold crashed at ``python gjallar_deploy.py``
 # with ``ModuleNotFoundError: No module named 'voyager'`` — the
 # generated file used a sibling import but ``python -m`` / ``runpy``
 # launch modes don't auto-add the script's directory to sys.path. The
@@ -1574,7 +1570,7 @@ def test_scaffold_banner_points_at_verify_and_publish(capsys, tmp_path):
 # ─────────────────────────────────────────────────────────────────
 # The account gate itself
 #
-# These were written against `cmd_wrap`, which no longer has a gate:
+# These were written against the scaffolder, which no longer has a gate:
 # scaffolding is local, makes no request, and produces a file of TODOs, so
 # there is nothing to attribute and nothing to authorise. `verify` and
 # `publish` still gate, and they reach the same `_ensure_login`, so the

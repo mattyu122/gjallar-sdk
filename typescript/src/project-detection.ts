@@ -1,7 +1,7 @@
 /**
- * Auto-detect the agent framework for `gjallar wrap` (Node/JS edition).
+ * Auto-detect the agent framework for `gjallar init` (Node/JS edition).
  *
- * Port of the Python SDK's `wrap_detection.py` retargeted at the JavaScript
+ * Port of the Python SDK's `project_detection.py` retargeted at the JavaScript
  * ecosystem: the signals are `package.json` dependencies plus source imports
  * instead of `requirements.txt` / `pyproject.toml` plus Python imports.
  *
@@ -30,7 +30,7 @@
  *   - **Built-ins only.** `node:fs` / `node:path`; zero runtime dependencies.
  *   - **Forgiving.** Malformed manifests, unreadable paths, exotic encodings —
  *     all are "no signal here, move on". Detection failing must never block
- *     `gjallar wrap`.
+ *     `gjallar init`.
  *
  * Deviation from Python (deliberate): we do NOT read lockfiles. Python's
  * `uv.lock` / `poetry.lock` readers are authoritative there, but a JS lockfile
@@ -178,7 +178,7 @@ export function readPackageJson(path: string): Record<string, unknown> | null {
     const parsed: unknown = JSON.parse(text);
     return isRecord(parsed) ? parsed : null;
   } catch {
-    logger.debug(`wrap: unparsable package.json at ${path}`);
+    logger.debug(`init: unparsable package.json at ${path}`);
     return null;
   }
 }
@@ -264,7 +264,7 @@ const detectMastra: Detector = (deps, src) =>
 const detectLanggraph: Detector = (deps, src) =>
   hasScopedDep(deps, "@langchain/langgraph") || LANGGRAPH_IMPORT_RE.test(src);
 
-// langchain !== langgraph: `.invoke()` on a Runnable is a different wrap than
+// langchain !== langgraph: `.invoke()` on a Runnable is a different shape than
 // driving a compiled StateGraph with `{messages}` state + a thread_id.
 const detectLangchain: Detector = (deps, src) =>
   hasDep(deps, "langchain") || hasScopedDep(deps, "@langchain/") || LANGCHAIN_IMPORT_RE.test(src);
@@ -292,7 +292,7 @@ const DETECTORS: readonly (readonly [string, Detector])[] = [
  * Every name {@link detectFrameworks} can return. The adapter table also holds
  * choose-only keys (`anthropic`, `openai`, `custom`) that deliberately have no
  * detector: an `openai` dependency is a client library, not a framework, and
- * `custom` is the fallback. The wrap suite pins the two sets as disjoint.
+ * `custom` is the fallback. The detection suite pins the two sets as disjoint.
  */
 export const DETECTABLE_FRAMEWORKS: readonly string[] = DETECTORS.map(([name]) => name);
 
@@ -329,8 +329,8 @@ export function detectFrameworks(root: string): string[] {
   try {
     deps = collectDeps(root);
   } catch {
-    // Detection must never block `gjallar wrap`.
-    logger.debug(`wrap: dependency collection failed under ${root}`);
+    // Detection must never block `gjallar init`.
+    logger.debug(`init: dependency collection failed under ${root}`);
     return [];
   }
 
@@ -339,7 +339,7 @@ export function detectFrameworks(root: string): string[] {
     try {
       if (fn(deps, "")) fired.add(name);
     } catch {
-      logger.debug(`wrap: detector ${name} failed on the deps-only pass`);
+      logger.debug(`init: detector ${name} failed on the deps-only pass`);
     }
   }
 
@@ -354,14 +354,14 @@ export function detectFrameworks(root: string): string[] {
           try {
             if (fn(deps, chunk)) fired.add(name);
           } catch {
-            logger.debug(`wrap: detector ${name} failed on ${path}`);
+            logger.debug(`init: detector ${name} failed on ${path}`);
           }
         }
         if (fired.size === DETECTORS.length) break;
       }
     } catch {
       // Walk-level failure — keep whatever the manifest pass found.
-      logger.debug(`wrap: source walk failed under ${root}`);
+      logger.debug(`init: source walk failed under ${root}`);
     }
   }
 
@@ -419,8 +419,8 @@ export interface WorkspaceSubproject {
  *
  * An empty list means `root` is not a workspace; a list of two or more means
  * the operator is standing in a monorepo root rather than inside a specific
- * agent, and `wrap` should tell them to `cd` into one (the generated adapter
- * has to land next to the code it wraps).
+ * agent, and the CLI should tell them to `cd` into one (the generated
+ * adapter has to land next to the code it serves).
  *
  * Bounded: direct children only, vendored and hidden directories skipped.
  */
@@ -439,7 +439,7 @@ export function detectWorkspaceSubprojects(root: string): WorkspaceSubproject[] 
     try {
       frameworks = detectFrameworks(dir);
     } catch {
-      logger.debug(`wrap: detectFrameworks failed on ${dir}`);
+      logger.debug(`init: detectFrameworks failed on ${dir}`);
     }
     subprojects.push({ name, frameworks });
   }

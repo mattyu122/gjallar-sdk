@@ -1,4 +1,4 @@
-"""Harness-aware wrap templates + new code-SDK targets (wrap on-ramp)."""
+"""The adapter templates: harness-aware forwarding, and the provider-backed ones."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def test_openai_agents_target_renders_and_uses_runner():
 
 
 def test_detect_openai_agents():
-    from gjallar.wrap_detection import detect_frameworks
+    from gjallar.project_detection import detect_frameworks
 
     d = pathlib.Path(tempfile.mkdtemp())
     (d / "main.py").write_text("from agents import Agent, Runner\nagent = Agent(name='x')\n")
@@ -73,7 +73,7 @@ def test_claude_agent_sdk_target_renders_and_collects_text():
 
 
 def test_detect_claude_agent_sdk():
-    from gjallar.wrap_detection import detect_frameworks
+    from gjallar.project_detection import detect_frameworks
 
     d = pathlib.Path(tempfile.mkdtemp())
     (d / "main.py").write_text("from claude_agent_sdk import query\n")
@@ -111,7 +111,7 @@ def test_openrouter_model_is_an_editable_module_constant():
 
 def test_openrouter_target_declares_no_extra_pip_deps():
     """The brain is gjallar's own httpx-based openai() handler and httpx is
-    already a core dependency. A non-empty tuple here would make wrap append
+    already a core dependency. A non-empty tuple here would make init append
     a requirement the generated file never imports."""
     _template, filename, extra_deps = ADAPTER_TEMPLATES["openrouter"]
     assert filename == "gjallar_deploy.py"
@@ -120,7 +120,7 @@ def test_openrouter_target_declares_no_extra_pip_deps():
 
 @pytest.mark.parametrize("framework", ["openrouter", "anthropic", "openai"])
 def test_provider_backed_rendered_import_block_has_no_placeholder_import(framework):
-    """Unlike the wrapping targets, the provider-backed ones have no existing
+    """Unlike the forwarding targets, the provider-backed ones have no existing
     agent to import — the generated file is already complete. The real
     pipeline block must therefore be import-safe as generated: a YOUR_MODULE
     placeholder would crash an otherwise runnable file at import time.
@@ -140,7 +140,7 @@ def test_provider_backed_rendered_import_block_has_no_placeholder_import(framewo
 
 @pytest.mark.parametrize("framework", ["openrouter", "anthropic", "openai"])
 def test_provider_backed_full_render_is_runnable_as_generated(framework):
-    """The file ``gjallar wrap --framework <provider>`` writes must import
+    """The file ``gjallar init --framework <provider>`` writes must import
     nothing that does not exist."""
     from gjallar.adapters import render_adapter_source
 
@@ -155,7 +155,7 @@ def test_provider_backed_full_render_is_runnable_as_generated(framework):
 
 
 def test_openrouter_full_pipeline_render_is_valid_and_complete():
-    """Render exactly what ``gjallar wrap --framework openrouter`` writes
+    """Render exactly what ``gjallar init --framework openrouter`` writes
     (real import block, not a test stand-in) and confirm it parses with no
     placeholder import left behind."""
     from gjallar.cli import _render_agent_import_block
@@ -188,7 +188,7 @@ def test_openrouter_is_not_auto_detected():
     merely calls OpenRouter must not trip detection (a LangGraph or CrewAI
     agent using OpenRouter as its LLM would otherwise degrade from clean
     single-framework detection into a spurious ambiguity error)."""
-    from gjallar.wrap_detection import detect_frameworks
+    from gjallar.project_detection import detect_frameworks
 
     d = pathlib.Path(tempfile.mkdtemp())
     (d / "main.py").write_text(

@@ -1,4 +1,4 @@
-"""The adapter source templates ``gjallar init`` / ``wrap`` render.
+"""The adapter source templates ``gjallar init`` renders.
 
 Split out of ``adapters.py`` when that file passed the project's 800-line
 budget: the twelve templates are ~600 lines of generated-code text, and the
@@ -13,8 +13,9 @@ is full of braces, and interpolating at definition time would fight them.
 """
 from __future__ import annotations
 
-# Design note (0.8.0a4, amended for wrap parity): the wrap templates emit
-# only the required kwargs — name, description, industry, actions, brain —
+# Design note (0.8.0a4, amended when the two scaffolders merged): these
+# templates emit only the required kwargs — name, description, industry,
+# actions, brain —
 # plus the ``actions = [...]`` statement ``render_actions_literal`` builds.
 # The full signature accepts ~10 more (agent-level tags, location,
 # languages, pricing_model, version, provider, eval_llm, ...), and we

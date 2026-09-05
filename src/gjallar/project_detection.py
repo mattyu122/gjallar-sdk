@@ -1,7 +1,7 @@
-"""Auto-detect the agent framework for ``gjallar wrap``.
+"""Auto-detect the agent framework for ``gjallar init``.
 
 Reads the project's dependency manifests + Python imports to infer which
-adapter template fits. Lets ``gjallar wrap`` skip the framework prompt in
+adapter template fits. Lets ``gjallar init`` skip the framework prompt in
 the common case — the user runs the command, the CLI announces what it
 detected, the user accepts or overrides with ``--framework``.
 
@@ -22,7 +22,7 @@ Detection is signal-driven (deps + imports), never guesswork:
                           ambiguity error. They are the choose-only keys of
                           ``adapters.CHOOSE_ONLY_FRAMEWORKS`` and need an
                           explicit ``--framework``; ``_DETECTORS`` must never
-                          grow an entry for one (tests/test_wrap_detection.py
+                          grow an entry for one (tests/test_project_detection.py
                           locks that).
 * ``custom``            — fallback when nothing else matches; also choose-only.
 
@@ -45,7 +45,7 @@ Design constraints
   matches the package's ``requires-python = ">=3.11"``.
 * **Forgiving** — malformed manifests, syntax errors in user code, missing
   files, unreadable paths — all are treated as "no signal here, move on".
-  Detection failing must never block ``gjallar wrap``.
+  Detection failing must never block ``gjallar init``.
 """
 
 from __future__ import annotations
@@ -320,7 +320,7 @@ def _collect_deps(root: Path) -> set[str]:
 
     Walks subdirectories (capped depth, skip-dirs respected) so monorepo
     layouts like ``apps/voyager/requirements.txt`` are discovered even when
-    the user invokes ``gjallar wrap`` from the monorepo root. Lockfiles
+    the user invokes ``gjallar init`` from the monorepo root. Lockfiles
     (uv.lock, poetry.lock) and split requirement files (requirements-dev.txt,
     requirements-prod.txt) are picked up the same way.
     """
@@ -376,7 +376,7 @@ def _detect_google_adk(deps: set[str], src: str) -> bool:
 
 def _detect_langgraph(deps: set[str], src: str) -> bool:
     # langgraph !== langchain. We want the StateGraph-based framework
-    # specifically, since the wrap template calls graph.ainvoke().
+    # specifically, since the langgraph template calls graph.ainvoke().
     return "langgraph" in deps or bool(_LANGGRAPH_IMPORT_RE.search(src))
 
 
@@ -395,7 +395,8 @@ def _detect_claude_agent_sdk(deps: set[str], src: str) -> bool:
 
 def _detect_openai_assistants(deps: set[str], src: str) -> bool:
     # `openai` in deps is necessary but NOT sufficient — vanilla chat.completions
-    # users would be miswrapped. Confirm the Assistants beta surface is used.
+    # users would get the wrong template. Confirm the Assistants beta surface
+    # is used.
     if "openai" not in deps:
         return False
     return bool(_OPENAI_ASSISTANTS_USAGE_RE.search(src))
@@ -404,7 +405,7 @@ def _detect_openai_assistants(deps: set[str], src: str) -> bool:
 def _detect_bedrock(deps: set[str], src: str) -> bool:
     # `boto3` covers all AWS — narrow to AgentCore by requiring the agent-runtime
     # client name. Bedrock's foundation-model invoke uses a different client
-    # ("bedrock-runtime") which is NOT what the wrap template handles.
+    # ("bedrock-runtime") which is NOT what the bedrock template handles.
     if "boto3" not in deps:
         return False
     return bool(_BEDROCK_AGENT_RUNTIME_RE.search(src))
@@ -453,7 +454,7 @@ def detect_frameworks(root: Path) -> list[str]:
     try:
         deps = _collect_deps(root)
     except Exception:
-        # Detection must never block `gjallar wrap`. If anything throws
+        # Detection must never block `gjallar init`. If anything throws
         # (permission errors, encoding nightmares), fall through to ``custom``.
         logger.debug("dep collection failed under %s", root, exc_info=True)
         return []
@@ -510,7 +511,7 @@ def detect_frameworks(root: Path) -> list[str]:
 # Workspace / monorepo detection
 # ---------------------------------------------------------------------------
 #
-# Operators run ``gjallar wrap`` in a monorepo workspace ("deploy_agents/"
+# Operators run ``gjallar init`` in a monorepo workspace ("deploy_agents/"
 # containing voyager/, hermes/, openclaw/, ...) and hit the multi-framework
 # error. The misleading bit: the error suggests ``--framework X`` to
 # disambiguate, but picking one framework doesn't help — the operator is
@@ -519,7 +520,7 @@ def detect_frameworks(root: Path) -> list[str]:
 #
 # Workspace shape: ≥ 2 direct-child subdirectories that each look like an
 # agent project (have a manifest or canonical agent file at their top).
-# When detected, the wrap CLI lists the subprojects with their detected
+# When detected, the CLI lists the subprojects with their detected
 # frameworks and tells the operator to cd into one of them.
 
 # Files whose presence at a directory's top level signals "this is an
@@ -547,7 +548,7 @@ def _looks_like_agent_project(path: Path) -> bool:
                 return True
     except OSError:
         # Permission errors, missing dirs, etc. — treat as "not a project"
-        # rather than throwing. Detection must never block ``gjallar wrap``.
+        # rather than throwing. Detection must never block ``gjallar init``.
         return False
     return False
 
@@ -560,8 +561,8 @@ def detect_workspace_subprojects(
 
     Returns a list of ``(subdir_name, [framework_names])`` tuples for
     each direct-child subdirectory that looks like an agent project.
-    The caller decides what to do with the list — typically the wrap
-    CLI surfaces it as a "cd into one of these" hint.
+    The caller decides what to do with the list — typically the CLI
+    surfaces it as a "cd into one of these" hint.
 
     Bounded: iterates only direct children (no recursion past depth 1
     via ``detect_frameworks(child)``). Skips vendored dirs + hidden dirs
@@ -608,14 +609,14 @@ def detect_workspace_subprojects(
 # Two valid Google ADK project shapes:
 #
 #   (a) "agent" shape: project exports a top-level ``root_agent = Agent(...)``
-#       (or ``LlmAgent(...)``, ``SequentialAgent(...)``, etc). The wrap
+#       (or ``LlmAgent(...)``, ``SequentialAgent(...)``, etc). The
 #       template's job is to import that instance, wrap it in a fresh
 #       ``Runner``, and forward calls. This is GOOGLE_ADK_TEMPLATE.
 #
 #   (b) "callable" shape: project ALREADY wraps its own Runner internally
 #       (e.g. inside an ``_ensure_runner()`` factory) and exports a
 #       top-level ``def handler(message: str) -> str`` at module level.
-#       The wrap template's job here is to import that callable and pass
+#       The template's job here is to import that callable and pass
 #       it directly to ``serve()`` — no second Runner needed. This is
 #       GOOGLE_ADK_HANDLER_TEMPLATE.
 #
@@ -641,7 +642,7 @@ def detect_workspace_subprojects(
 # ``user = MyServiceAgent(...)`` (a generic class ending in ``Agent``)
 # and triggered the wrong template. Operator subclasses are rare in
 # practice — if they show up, we add them to the allowlist explicitly
-# (false positives here pick the wrong wrap template and break the
+# (false positives here pick the wrong template and break the
 # agent at import time, so we err on the side of "miss → fall through
 # to callable shape" which is the safer default).
 _ADK_AGENT_INSTANCE_RE = re.compile(

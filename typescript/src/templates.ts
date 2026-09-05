@@ -6,10 +6,9 @@
  * instead of `python:3.12-slim`.
  *
  * The entry file itself is NOT here. `init` renders `gjallar_deploy.<ext>`
- * through `adapters.ts` — the same renderer `gjallar wrap` uses — so the two
- * commands write byte-identical entry files for the same framework and
- * metadata. What lives here is everything `init` adds around that file, each
- * template taking the entry filename so its run line names what was written.
+ * through `adapters.ts`. What lives here is everything `init` adds around
+ * that file, each template taking the entry filename so its run line names
+ * what was written.
  *
  * Everything here is pure content generation — no filesystem, no process
  * state — so `commands/init.ts` owns the IO and this module stays trivially
@@ -30,12 +29,11 @@
  *   industry up front (and getting rushed guesses), the scaffold ships
  *   `TODO:` values in those slots. The operator fills them in by hand once
  *   the handler is real. Capabilities have no placeholder here: an empty list
- *   makes the adapter renderer promote the same `your_capability_id` Action
- *   `wrap` writes, so `init` and `wrap` stay byte-identical.
+ *   makes the adapter renderer promote the `your_capability_id` Action.
  */
 
 import { VERSION } from "./index.js";
-import type { ProjectLang } from "./wrap-detection.js";
+import type { ProjectLang } from "./project-detection.js";
 
 // ---------------------------------------------------------------------------
 // Default TODO placeholders
@@ -65,7 +63,7 @@ export function slugify(name: string): string {
  * The argv that runs the entry file: plain `node` for JavaScript, `npx tsx`
  * for a TypeScript project (the SDK ships no build step for the operator's
  * entry). One source for the Dockerfile CMD, the README, `package.json`'s
- * start script and the `wrap` / `init` next-steps banners.
+ * start script and `init`'s next-steps banner.
  */
 export function entryRunCommand(lang: ProjectLang, entryFile: string): readonly string[] {
   return lang === "ts" ? ["npx", "tsx", entryFile] : ["node", entryFile];
@@ -162,8 +160,8 @@ export function mergePackageJson(existing: string): PackageJsonMerge {
     // Do NOT add "type": "module" to a manifest that omits it. Node treats a
     // missing `type` as CommonJS, so writing it would reinterpret every
     // existing .js file in the repository as ESM and break their `require`
-    // calls. This merge path now also serves `gjallar wrap`, which runs
-    // inside repositories full of someone else's working code.
+    // calls. This merge path runs inside repositories full of someone
+    // else's working code, not only fresh scaffolds.
     //
     // Nothing is lost: the entry file is written as .mjs, which Node loads as
     // ESM whatever the package type says. A fresh scaffold still gets

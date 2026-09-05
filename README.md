@@ -8,33 +8,33 @@ Both commands write the same entry file, `gjallar_deploy.py`, built on
 `define_agent()`. They differ only in what they write around it — pick by
 whether you already have a project.
 
-**Starting fresh** (empty directory) — `init` writes `gjallar_deploy.py` plus
-the project files: `requirements.txt`, `Dockerfile`, `.env.example`,
-`.gitignore`, `README.md`:
+One command, `gjallar init`, covers both cases. It writes
+`gjallar_deploy.py` and adds whichever of `requirements.txt`, `Dockerfile`,
+`.env.example` and `.gitignore` are missing.
+
+**Starting fresh** (empty directory):
 ```bash
 pip install gjallar
 gjallar init          # prompts for a name and a framework → writes the project
 ```
 
-**Adding to existing code** (ADK / LangGraph / CrewAI / OpenAI Assistants / …)
-— `wrap` writes `gjallar_deploy.py` and nothing else:
+**Adding to existing code** (ADK / LangGraph / CrewAI / OpenAI Assistants / …):
 ```bash
 pip install gjallar
-gjallar login                          # verify and publish need an account
-gjallar wrap --framework <yours>       # writes gjallar_deploy.py — nothing else is touched
+gjallar init --framework <yours>       # adapts your agent; existing files are kept
 python gjallar_deploy.py
 ```
 
-`init` is `wrap` plus the project files you are missing. It is additive: run
-it in a directory that already has an agent and it wraps that agent, then adds
-only the files that are absent — nothing that exists is overwritten, so
-re-running it is a no-op. Both commands produce the same running agent, and
+`init` is additive: run it in a directory that already has an agent and it
+adapts that agent, then adds only the files that are absent — nothing that
+exists is overwritten, so re-running it is a no-op. Both paths produce the
+same running agent, and
 Run the agent with `python gjallar_deploy.py`. There is no wrapper command;
 the scaffolder prints the exact line for your project.
 
-`init`, `dev` and `spec` work signed out. `wrap`, `verify` and `publish` need an
-account; `wrap` and `verify` start the browser handshake for you if you have not
-run `login` yet. The CLI talks to `https://api.gjallarai.com` by default — set
+`init` and `spec` work signed out. `verify` and `publish` need an account;
+`verify` starts the browser handshake for you if you have not run `login`
+yet. The CLI talks to `https://api.gjallarai.com` by default — set
 `GJALLAR_ENV=development` if you are running the backend yourself.
 
 ## What `gjallar_deploy.py` contains
@@ -97,8 +97,8 @@ you chose:
   `--system "..."` writes it for you, and without the flag it ships as a
   `TODO:` value until you write it. It shapes every response your agent gives,
   so it is the one field worth writing before you publish.
-- **Every other framework** — your system prompt stays inside the agent you
-  wrapped. gjallar does not touch it, and does not read it. Pass `--system`
+- **Every other framework** — your system prompt stays inside the agent it
+  forwards to. gjallar does not touch it, and does not read it. Pass `--system`
   there and the CLI prints a warning and changes nothing, because writing a
   prompt into the adapter would override the one you already configured.
 
@@ -167,9 +167,7 @@ The `gjallar` command's workflow subcommands (`login` / `logout` handle auth):
 
 | Subcommand | Use for                                                                    |
 |------------|----------------------------------------------------------------------------|
-| `init`     | `wrap` plus the project files you are missing (Dockerfile, requirements, `.env.example`, README). Additive; never overwrites. |
-| `wrap`     | Writes `gjallar_deploy.py` around an existing agent. Touches nothing else. |
-| `dev`      | Runs the entry file locally — the first of `gjallar_deploy.py`, `main.py`, `gjallar_serve.py` that exists; `--entry` overrides. |
+| `init`     | Writes `gjallar_deploy.py`, and adds the project files you are missing (Dockerfile, requirements, `.env.example`, `.gitignore`). Additive; never overwrites. |
 | `verify`   | Checks a running agent and reports pass/fail on card fetch and `/a2a` invoke.   |
 | `publish`  | Registers the agent on the network with the capabilities it declares.      |
 | `spec`     | Prints the Gjallar protocol spec to stdout.                               |
@@ -199,19 +197,19 @@ not ship host-specific configs (no `fly.toml` / `render.yaml`) because
 they bias the operator into one host; run the host's own init against
 the container if you want that.
 
-### Existing agent (Google ADK, LangGraph, CrewAI, …): `gjallar wrap`
+### Existing agent (Google ADK, LangGraph, CrewAI)
 
-If you already have an agent built with another framework, run `wrap`. It
-writes a single `gjallar_deploy.py` file that imports your existing agent and
-wraps it so it speaks Gjallar. Your code, your `Dockerfile`, your CI, your
-deploy pipeline stay exactly as they are. (`init` in the same directory would
-write the same file and then add whichever project files you lack.)
+If you already have an agent built with another framework, run `init` inside
+it. It writes a `gjallar_deploy.py` that imports your existing agent and
+adapts it to speak Gjallar, then adds whichever project files you lack. Your
+code, your `Dockerfile`, your CI and your deploy pipeline stay exactly as
+they are — nothing that already exists is overwritten.
 
 ```bash
-gjallar wrap --framework google-adk \
-              --name "My Agent" \
-              --description "what I do" \
-              --capabilities "a,b"
+gjallar init --framework google-adk \
+             --name "My Agent" \
+             --description "what I do" \
+             --capabilities "a,b"
 ```
 
 Supported frameworks (`--framework`):
@@ -238,7 +236,7 @@ Supported frameworks (`--framework`):
 `custom` and call your endpoint from the handler. Old generated files keep
 working; only the CLI flag was removed.)
 
-After `wrap`:
+After `init`:
 
 1. Open the generated `gjallar_deploy.py`.
 2. Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real import.
@@ -400,17 +398,17 @@ choose. The bidding round above runs only when the orchestrator is asked to
 pick one on the user's behalf. Either way, what decides whether you appear is
 your card — nothing tests whether your agent can do what the card says.
 
-## What `wrap` writes
+## What `init` writes
 
-`gjallar wrap` renders one adapter file and stops. It calls no model and sends
-nothing anywhere. Without `--framework` it reads your dependency manifests and
-up to 200 local `.py` files to detect your framework, locally. Metadata comes
-from the
-flags you pass, or from three prompts when you pass none:
+`gjallar init` renders the adapter file, adds the missing project files, and
+stops. It calls no model and sends nothing anywhere. Without `--framework` it
+reads your dependency manifests and up to 200 local `.py` files to detect your
+framework, locally. Metadata comes from the flags you pass, or from three
+prompts when you pass none:
 
 ```bash
 cd ~/code/my-existing-agent
-gjallar wrap --framework google-adk \
+gjallar init --framework google-adk \
   --name "Voyager" \
   --description "Travel concierge that searches and books flights" \
   --capabilities "flight-search,booking"
@@ -433,8 +431,9 @@ The two description fields do different jobs, and it is worth knowing which:
 
 The network does not check either one. They are shown to people as your claim.
 
-**Earlier versions did more than this.** Through 0.18.0, `wrap` uploaded a
-budgeted slice of your project to a hosted endpoint and wrote back the
+**Earlier versions did more than this.** Through 0.18.0 a second scaffolding
+command, `gjallar wrap`, uploaded a budgeted slice of your project to a
+hosted endpoint and wrote back the
 name, description, capabilities and import line an LLM proposed for it.
 That is gone, for two reasons:
 
@@ -449,29 +448,18 @@ That is gone, for two reasons:
 
 `--no-llm` is still accepted so older scripts do not break; it now does
 nothing, because nothing calls a model. `--review` is gone — there is no
-proposal to review.
+proposal to review. The command itself was removed in 0.23.0: running
+`gjallar wrap` prints the line that names `gjallar init` and exits 2.
 
 
-## Telemetry (opt-in)
+## Telemetry
 
-`gjallar wrap` collects anonymous usage data to help us understand where
-users get stuck. On first run, you'll be asked Y/n. Default is yes.
-
-**What's collected:** event types (`wrap_started`, `wrap_prompt_shown`,
-`wrap_prompt_answered`, `wrap_file_written`, `wrap_aborted`), timing between
-prompts, SDK version, detected framework, and a random installation UUID
-generated locally.
-
-**What's NOT collected:** any file content, file paths, project contents,
-or anything tying the installation_id to a Gjallar account.
-
-**Opt out:**
-
-```bash
-export GJALLAR_TELEMETRY=off
-# or
-rm ~/.config/gjallar/config.json
-```
+**The CLI sends no telemetry.** It was collected by the login-gated
+scaffolding command that 0.23.0 removed; scaffolding is open and silent now,
+and no command left in the CLI posts an event. The config file
+(`~/.config/gjallar/config.json`) and the `GJALLAR_TELEMETRY=off` environment
+variable are still read, so an existing opt-out keeps working and nothing has
+to be un-done. There is nothing to opt out of.
 
 ## License
 

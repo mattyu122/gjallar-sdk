@@ -1,13 +1,13 @@
-"""Tests for ``gjallar wrap`` framework auto-detection.
+"""Tests for ``gjallar init`` framework auto-detection.
 
 Covers three layers:
 
-1. ``wrap_detection.detect_frameworks`` — the pure function that inspects
+1. ``project_detection.detect_frameworks`` — the pure function that inspects
    manifests + imports and returns a list of matched framework names.
-2. ``wrap_detection.detect_adk_handler_shape`` — secondary discriminator
+2. ``project_detection.detect_adk_handler_shape`` — secondary discriminator
    that runs after a google-adk match to pick between the Agent-wrap
    template and the callable-passthrough template.
-3. ``cli.cmd_wrap`` — the CLI integration that consumes both detection
+3. ``cli.cmd_init`` — the CLI integration that consumes both detection
    results, falls back to ``custom`` on no match, refuses to guess on
    ambiguity, and prints the override hint.
 """
@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from gjallar import cli
 from gjallar.adapters import CHOOSE_ONLY_FRAMEWORKS, SUPPORTED_FRAMEWORKS
-from gjallar.wrap_detection import (
+from gjallar.project_detection import (
     _DETECTORS,
     detect_adk_handler_shape,
     detect_frameworks,
@@ -70,7 +70,7 @@ def test_detect_crewai_from_pipfile(tmp_path):
 
 
 def test_openai_assistants_requires_beta_threads_usage(tmp_path):
-    """``openai`` in deps alone is NOT enough — that would miswrap vanilla
+    """``openai`` in deps alone is NOT enough — that would mis-template vanilla
     chat.completions agents. The beta.threads / beta.assistants surface must
     actually be used in source."""
     (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
@@ -79,7 +79,7 @@ def test_openai_assistants_requires_beta_threads_usage(tmp_path):
         "client = OpenAI()\n"
         "resp = client.chat.completions.create(model='gpt-4', messages=[])\n"
     )
-    # No beta.threads → no match. Falls through to custom in cmd_wrap.
+    # No beta.threads → no match. Falls through to custom in cmd_init.
     assert detect_frameworks(tmp_path) == []
 
 
@@ -94,7 +94,7 @@ def test_openai_assistants_detected_when_beta_threads_used(tmp_path):
 
 
 def test_bedrock_requires_agent_runtime_usage(tmp_path):
-    """``boto3`` alone is too broad — any AWS code would miswrap. Confirm
+    """``boto3`` alone is too broad — any AWS code would mis-template. Confirm
     the bedrock-agent-runtime client is used."""
     (tmp_path / "requirements.txt").write_text("boto3>=1.34\n")
     (tmp_path / "agent.py").write_text(
@@ -421,12 +421,12 @@ def test_streaming_stops_early_once_all_detectors_fired(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# cli.cmd_wrap — auto-detect integration
+# cli.cmd_init — auto-detect integration
 # ---------------------------------------------------------------------------
 
 
 def _args(**kw):
-    """Build a fake argparse.Namespace for cmd_wrap."""
+    """Build a fake argparse.Namespace for cmd_init."""
     defaults = dict(
         framework=None,  # ← auto-detect path
         name="Test Agent",
@@ -447,14 +447,14 @@ def _args(**kw):
     return ns
 
 
-def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
+def test_cmd_init_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2.0\n")
     assert cli.cmd_init(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     assert "google.adk.runners" in text
     # The first capability ships as a full Action with description/tags TODOs
-    # (TS-wrap parity) — those are what the registry embeds, so they are what
+    # (TS parity) — those are what the registry embeds, so they are what
     # decides whether this agent is ever found.
     assert "TODO (2 of 2)" in text
     assert "description=" in text
@@ -464,7 +464,7 @@ def test_cmd_wrap_auto_detects_google_adk(tmp_path, monkeypatch, capsys):
     assert "override with:" in out
 
 
-def test_cmd_wrap_auto_detects_crewai(tmp_path, monkeypatch, capsys):
+def test_cmd_init_auto_detects_crewai(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.py").write_text("from crewai import Crew\n")
     assert cli.cmd_init(_args()) == 0
@@ -475,8 +475,9 @@ def test_cmd_wrap_auto_detects_crewai(tmp_path, monkeypatch, capsys):
 def test_scaffold_asks_for_the_framework_when_nothing_is_detected(
     tmp_path, monkeypatch, capsys
 ):
-    """Behaviour change: `wrap` printed "no framework auto-detected, using
-    'custom'" and wrote the blank-slate template. The merged command asks,
+    """Behaviour change: the second scaffolder printed "no framework
+    auto-detected, using 'custom'" and wrote the blank-slate template. The
+    merged command asks,
     so an operator with no framework still picks their brain instead of
     silently getting a stub. `--framework` skips the prompt entirely, which
     is what CI and the parity tests use.
@@ -502,7 +503,7 @@ def test_scaffold_asks_for_the_framework_when_nothing_is_detected(
     assert "TODO: replace with your agent invocation" in text
 
 
-def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
+def test_cmd_init_refuses_to_guess_on_ambiguous_detection(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.chdir(tmp_path)
@@ -515,12 +516,13 @@ def test_cmd_wrap_refuses_to_guess_on_ambiguous_detection(
     assert "google-adk" in out and "langgraph" in out
 
 
-def test_cmd_wrap_does_not_report_multiple_frameworks_for_an_openai_dependency(
+def test_cmd_init_does_not_report_multiple_frameworks_for_an_openai_dependency(
     tmp_path, monkeypatch, capsys
 ):
     """Regression for the ``openai`` / ``anthropic`` table entries: a project
     whose only real framework is LangGraph and which also lists ``openai`` in
-    its requirements must wrap as langgraph, not stop on an ambiguity error."""
+    its requirements must scaffold as langgraph, not stop on an ambiguity
+    error."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("langgraph>=0.2\nopenai>=1.50\n")
     assert cli.cmd_init(_args()) == 0
@@ -530,7 +532,7 @@ def test_cmd_wrap_does_not_report_multiple_frameworks_for_an_openai_dependency(
     assert "langgraph" in (tmp_path / "gjallar_deploy.py").read_text().lower()
 
 
-def test_cmd_wrap_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsys):
+def test_cmd_init_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsys):
     """voyager's case — google.adk is installed, but the user wants 'custom'
     for cold-start control. --framework custom must win over detection."""
     monkeypatch.chdir(tmp_path)
@@ -549,7 +551,7 @@ def test_cmd_wrap_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsy
     assert framework_lines == [], framework_lines
 
 
-def test_cmd_wrap_explicit_flag_still_rejects_unknown_framework(
+def test_cmd_init_explicit_flag_still_rejects_unknown_framework(
     tmp_path, monkeypatch, capsys
 ):
     monkeypatch.chdir(tmp_path)
@@ -687,7 +689,7 @@ def test_detect_workspace_subprojects_on_real_monorepo_shape(tmp_path):
     the call site in ``_resolve_framework`` without a replacement
     "you're in a workspace" disambiguation path.
     """
-    from gjallar.wrap_detection import detect_workspace_subprojects
+    from gjallar.project_detection import detect_workspace_subprojects
 
     # Build a fake workspace: two agent subdirs each with a different
     # framework's manifest at its top.
@@ -712,7 +714,7 @@ def test_detect_workspace_subprojects_returns_empty_for_single_project(tmp_path)
     workspace error must NOT fire in this case — the operator IS in the
     right place.
     """
-    from gjallar.wrap_detection import detect_workspace_subprojects
+    from gjallar.project_detection import detect_workspace_subprojects
 
     # Single project: pyproject + main.py at the top level.
     (tmp_path / "pyproject.toml").write_text(
@@ -732,7 +734,7 @@ def test_detect_workspace_subprojects_skips_hidden_and_vendored_dirs(tmp_path):
     agent subprojects. A workspace with two real agent dirs PLUS a
     ``.venv`` must still report exactly 2 subprojects.
     """
-    from gjallar.wrap_detection import detect_workspace_subprojects
+    from gjallar.project_detection import detect_workspace_subprojects
 
     (tmp_path / "voyager").mkdir()
     (tmp_path / "voyager" / "pyproject.toml").write_text(
@@ -756,7 +758,7 @@ def test_detect_workspace_subprojects_skips_non_agent_subdirs(tmp_path):
     """Subdirs without any agent marker file (``scripts/``, ``docs/``,
     ``tests/`` without code) must NOT be counted as subprojects.
     """
-    from gjallar.wrap_detection import detect_workspace_subprojects
+    from gjallar.project_detection import detect_workspace_subprojects
 
     (tmp_path / "voyager").mkdir()
     (tmp_path / "voyager" / "pyproject.toml").write_text(
@@ -782,7 +784,7 @@ def test_adk_shape_unknown_when_non_adk_class_ends_in_agent(tmp_path):
 
     Anti-regression: do NOT widen the regex back to ``[A-Za-z_]\\w*Agent``
     without a replacement disambiguation mechanism. Mis-detecting an
-    unrelated class causes a wrong-template wrap that crashes at
+    unrelated class causes a wrong-template scaffold that crashes at
     import time.
     """
     (tmp_path / "agent.py").write_text(
@@ -805,7 +807,7 @@ def test_adk_shape_unknown_when_non_adk_class_ends_in_agent(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_cmd_wrap_auto_detects_google_adk_handler_for_voyager_shape(
+def test_cmd_init_auto_detects_google_adk_handler_for_voyager_shape(
     tmp_path, monkeypatch, capsys
 ):
     """End-to-end Voyager regression: auto-detection picks
@@ -837,7 +839,7 @@ def test_cmd_wrap_auto_detects_google_adk_handler_for_voyager_shape(
     assert "detected: google-adk-handler" in out
 
 
-def test_cmd_wrap_auto_detects_google_adk_for_standard_shape(
+def test_cmd_init_auto_detects_google_adk_for_standard_shape(
     tmp_path, monkeypatch, capsys
 ):
     """When the project HAS a module-level Agent, auto-detection picks
@@ -865,7 +867,7 @@ def test_cmd_wrap_auto_detects_google_adk_for_standard_shape(
     assert "google-adk-handler" not in detection_line
 
 
-def test_cmd_wrap_explicit_google_adk_handler_flag_works(
+def test_cmd_init_explicit_google_adk_handler_flag_works(
     tmp_path, monkeypatch
 ):
     """Explicit --framework google-adk-handler works even with no source code."""

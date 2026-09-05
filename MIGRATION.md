@@ -8,6 +8,22 @@ For everything else, `CHANGELOG.md` carries the full per-version detail.
 
 ---
 
+## 0.23.0 — `gjallar wrap` was removed
+
+**Symptom:** `gjallar wrap` prints one line naming `gjallar init` and exits 2.
+
+**What to do:** replace `wrap` with `init` in the command. Every flag carries
+over unchanged, including `--framework`, `--out`, `--force` and `--dry-run`.
+
+The two commands had already been one implementation since 0.22.0, so the
+generated `gjallar_deploy.py` is the same file. What changes for the
+existing-agent case: `init` also adds whichever of `Dockerfile`,
+`requirements.txt`, `.env.example` and `.gitignore` are absent — it never
+overwrites one that exists, so nothing you already have is touched — and it
+needs no login, where `wrap` did.
+
+---
+
 ## 0.20.0 — `Probe`, `Assertion` and `CapabilityState` removed
 
 **Symptom:** `ImportError` on `Probe` / `Assertion` / `CapabilityState`, or
@@ -46,9 +62,9 @@ lands on production and fails visibly. `GJALLAR_API_BASE` still overrides both.
 
 ---
 
-## 0.9.0 — the `http` wrap target was removed
+## 0.9.0 — the `http` adapter target was removed
 
-**Symptom:** `gjallar wrap --framework http` is rejected.
+**Symptom:** `--framework http` is rejected.
 
 **What to do:** use `--framework custom` and call your endpoint from inside the
 generated handler. Files generated before 0.9.0 keep working — only the CLI
@@ -88,6 +104,6 @@ GET  /.well-known/gjallar.json     your card, and the canonical liveness signal
 POST /a2a                          JSON-RPC 2.0, method: message/send
 ```
 
-Rather than porting an agent that old by hand, run `gjallar wrap` against it —
-it writes a fresh adapter around your existing callable and leaves your code
-alone. See [`docs/guides/07-wrap-existing-agents.md`](docs/guides/07-wrap-existing-agents.md).
+Rather than porting an agent that old by hand, run `gjallar init` against it —
+it writes a fresh adapter around your existing callable and leaves everything
+you already have in place. See [`docs/guides/07-existing-agents.md`](docs/guides/07-existing-agents.md).
