@@ -69,7 +69,7 @@ After each call, the orchestrator persists the binding so follow-ups route to th
 }
 ```
 
-Storage: Supabase `task_sessions` table (not in-memory) — see [`supabase-schema.md`](../infrastructure/supabase-schema.md).
+Storage: Supabase `task_sessions` table (not in-memory) — see `docs/infrastructure/supabase-schema.md` in the `gjallar-api` repo (network-side, and not part of this SDK's contract).
 
 ---
 
@@ -148,7 +148,7 @@ tasks/cancel           → row explicitly deleted
 
 - [A2A Protocol](a2a-protocol.md) — Wire format and methods
 - [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How the first turn picks an agent
-- [Supabase Schema](../infrastructure/supabase-schema.md) — `task_sessions` table
+- `gjallar-api` → `docs/infrastructure/supabase-schema.md` — the `task_sessions` table (network-side)
 
 ---
 

@@ -380,5 +380,4 @@ class GjallarAgent:
         logger.info(f"Agent ID: {self.agent_id}")
         logger.info(f"Agent card: http://{host}:{port}/.well-known/gjallar.json")
         logger.info(f"Invoke:     http://{host}:{port}/a2a (method: message/send)")
-        logger.info(f"Docs:       http://{host}:{port}/docs")
         uvicorn.run(app, host=host, port=port)

@@ -23,7 +23,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.23.0"
+__version__ = "0.24.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
@@ -37,7 +37,7 @@ from gjallar.models import (
     InvokeResponse,
 )
 from gjallar.simple import Handler, build_agent, define_agent, serve
-from gjallar.test_client import test_agent
+from gjallar.test_client import check_agent, test_agent
 from gjallar.tool_formats import Model, model
 
 __all__ = [
@@ -68,6 +68,9 @@ __all__ = [
     "AgentContext",
     # Conversation-history pull (Phase 3) — gjallar.history.fetch()
     "history",
-    # Test utilities
+    # Local probe helper. ``check_agent`` is the name to use; ``test_agent``
+    # is the original one and stays exported for everyone already importing
+    # it. Same function object either way — see test_client.py.
+    "check_agent",
     "test_agent",
 ]

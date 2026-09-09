@@ -3,7 +3,7 @@
 Publish an agent on the [Gjallar](https://gjallarai.com) network from Node.js.
 
 This package is the TypeScript port of the Python [`gjallar`](https://pypi.org/project/gjallar/)
-SDK and is **wire-aligned with Python gjallar 0.23.0**: an agent built with
+SDK and is **wire-aligned with Python gjallar 0.24.0**: an agent built with
 `gjallar-sdk` is indistinguishable on the wire from a Python-built one — same
 agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 (what/why/fix + `request_id`), same Ed25519 invocation-proof verification
@@ -245,7 +245,7 @@ const app = await agent.createApp(); // { handler, listen } — node:http Reques
 
 ## Scope
 
-Wire-aligned with Python `gjallar` 0.23.0. All six CLI commands are ported;
+Wire-aligned with Python `gjallar` 0.24.0. All six CLI commands are ported;
 the adapter templates target the JS ecosystem (`mastra`, `langgraph`, `langchain`,
 `vercel-ai`, `openai-agents`, `claude-agent-sdk`) instead of the Python
 frameworks, and the `anthropic` / `openai` templates call the provider's HTTP

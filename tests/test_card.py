@@ -162,8 +162,8 @@ def test_without_public_url_the_request_base_url_is_still_used():
     assert card["endpoints"]["invoke"] == "http://127.0.0.1:8080/a2a"
 
 
-def test_both_well_known_cards_agree_on_the_origin():
-    """The gjallar card and the A2A compatibility card must never disagree."""
+def test_the_card_advertises_the_declared_public_url():
+    """A declared ``public_url`` wins over the request's own origin."""
     from fastapi.testclient import TestClient
 
     agent = build_agent(
@@ -173,10 +173,60 @@ def test_both_well_known_cards_agree_on_the_origin():
         public_url="https://bella.example.com",
     )
     client = TestClient(agent.create_app())
-    gjallar_card = client.get("/.well-known/gjallar.json").json()
-    a2a_card = client.get("/.well-known/agent.json").json()
-    assert gjallar_card["endpoints"]["invoke"] == "https://bella.example.com/a2a"
-    assert a2a_card["url"] == gjallar_card["endpoints"]["invoke"]
+    card = client.get("/.well-known/gjallar.json").json()
+    assert card["endpoints"]["invoke"] == "https://bella.example.com/a2a"
+
+
+def test_an_agent_serves_exactly_two_routes():
+    """The published surface is the whole published surface.
+
+    Two things used to ride along and were removed on 2026-09-09. FastAPI's
+    ``/docs``, ``/redoc`` and ``/openapi.json`` came free with the framework —
+    nobody chose them — and published the full request schema plus a live
+    Try-it-out console to any anonymous caller. ``/.well-known/agent.json``
+    was an A2A projection of the same card that no first-party code ever
+    fetched, was documented nowhere, dropped ten of the card's fourteen
+    fields, and returned HTTP 500 for the documented string-capabilities form
+    because it indexed each capability as ``c["id"]``.
+
+    A route that nothing reads is not free: it is surface to defend and, in
+    that second case, a 500 nobody was watching.
+    """
+    from fastapi.testclient import TestClient
+
+    agent = build_agent(name="Bella", capabilities=["menu"], handler=lambda m: "ok")
+    app = agent.create_app()
+
+    assert {r.path for r in app.routes} == {
+        "/.well-known/gjallar.json",
+        "/a2a",
+    }
+
+    client = TestClient(app)
+    for gone in ("/docs", "/redoc", "/openapi.json", "/.well-known/agent.json"):
+        assert client.get(gone).status_code == 404, gone
+
+
+def test_there_is_no_request_schema_to_read_at_all():
+    """Unregistering the docs routes was not enough on its own.
+
+    FastAPI builds the OpenAPI document on demand from the route table, so
+    with the routes merely unserved, anything holding the app could still
+    produce a full description of the surface — and the first version of this
+    change documented exactly how. Every route is registered with
+    ``include_in_schema=False``, which empties the document at the source
+    instead of hiding the door to it.
+
+    The agent still describes itself: its card says what it DOES. The request
+    schema says how to construct calls against it, and nothing on this network
+    needs that.
+    """
+    agent = build_agent(name="Bella", capabilities=["menu"], handler=lambda m: "ok")
+
+    spec = agent.create_app().openapi()
+
+    assert spec["paths"] == {}
+    assert not spec.get("components")
 
 
 # ---------------------------------------------------------------------------

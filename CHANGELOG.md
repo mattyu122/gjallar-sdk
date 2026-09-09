@@ -1,5 +1,223 @@
 # Changelog
 
+## 0.24.0 — four routes nobody read are gone (2026-09-09)
+
+An agent built by this SDK used to answer on six HTTP routes. Three of them
+were never anyone's decision.
+
+FastAPI serves `/docs`, `/redoc` and `/openapi.json` on every app it builds,
+and every agent here is a FastAPI app on a public network endpoint. So every
+agent has been handing anyone who asks the full request schema of every route
+it serves — a free map of its surface — plus a Try-it-out console aimed at a
+live handler that may cost its operator money per call. Those routes were on
+because the framework turns them on, not because anyone chose to publish them.
+
+`/.well-known/agent.json` was chosen, but never finished. It projected the
+same agent card into A2A's shape "for compatibility" with a consumer that does
+not exist: nothing in the network, the web app, or this SDK ever fetched one.
+It dropped ten of the card's fourteen fields, truncated every capability to
+`{id, name}` — discarding the `description` that A2A's own schema requires —
+and raised `TypeError` on the documented string form of `capabilities`, so any
+agent declared the way the quickstart teaches served a 500 there. Nobody
+noticed, because nobody was reading it.
+
+Both are removed.
+
+```
+$ python gjallar_deploy.py &
+$ for p in /docs /redoc /openapi.json /.well-known/agent.json \
+>          /.well-known/gjallar.json /a2a; do
+>   printf '%-28s ' "$p"; curl -s -o /dev/null -w "%{http_code}\n" "localhost:8080$p"
+> done
+/docs                        404
+/redoc                       404
+/openapi.json                404
+/.well-known/agent.json      404
+/.well-known/gjallar.json    200
+/a2a                         405   (GET; it is a POST route)
+```
+
+**Read that as an upgrade note, not a footnote.** Install 0.24.0, restart an
+agent that has been running since any earlier release, and four URLs that
+answered on the release you are upgrading from now return 404 — silently, with
+no error and no deprecation warning, because a route that is not registered
+does not announce itself. If a runbook says "open `/docs` to check the schema",
+or a health check points at `/openapi.json`, that breaks on upgrade. See
+MIGRATION.md.
+
+### There is no request schema any more
+
+Removing the three routes was not the whole job. FastAPI builds the OpenAPI
+document on demand from the route table, so with the routes merely unserved,
+anything holding the app object could still produce a full description of the
+surface. Every route is now registered with `include_in_schema=False`, so the
+document is empty at the source rather than merely unreachable:
+
+```python
+>>> create_gjallar_app(build_agent(name="A", handler=h)).openapi()["paths"]
+{}
+```
+
+There is deliberately no flag to bring any of this back. A brief version of
+this change shipped `expose_docs`, and the switch was the wrong shape: an
+agent is a public endpoint with no authentication in front of it, so the
+choice was never "who may read this" but "everyone, or no one".
+
+Your agent still describes itself — that is what the card at
+`/.well-known/gjallar.json` is for, and it says what the agent DOES. A request
+schema says how to construct calls against it, which is a different thing, and
+nothing on this network reads one.
+
+### The A2A card
+
+If you need A2A discovery, it needs building properly rather than restoring:
+the shape that was here would have failed a conformant client on the missing
+`skills[].description`. The data is all in `agent.get_card()` — the projection
+was throwing it away two lines after reading it.
+
+### `test_agent` is now `check_agent`, and both names keep working
+
+`gjallar.test_agent` is the in-process probe you point at a running agent. Its
+name was a trap: pytest collects any module-level callable named `test_*`, so
+importing it at the top of your own `test_*.py` made pytest try to run it as a
+test — and error on a fixture you never wrote, in a file whose real tests were
+fine.
+
+```
+$ pytest -q
+==================================== ERRORS ====================================
+_________________________ ERROR at setup of test_agent _________________________
+E       fixture 'base_url' not found
+=========================== short test summary info ============================
+ERROR test_my_agent.py::test_agent
+1 passed, 1 error in 0.01s
+```
+
+The function is now `check_agent`, with `__test__ = False` set on it so pytest
+skips it wherever it is imported. Same file, same signature, same return value:
+
+```
+$ pytest -q
+.                                                                        [100%]
+1 passed in 0.16s
+```
+
+`test_agent` is not deprecated and is not going away — it is the same function
+object, still exported from `gjallar`, and every existing script and released
+guide that imports it keeps working. Prefer `check_agent` in new code.
+
+### CLI telemetry follows `GJALLAR_API_BASE`
+
+`telemetry.py` carried its own copy of the backend-URL resolution order instead
+of calling `_api_base()`, and the copy had drifted: it knew about
+`GJALLAR_ENV=development` but had never learned `GJALLAR_API_BASE`. So anyone
+pointing the CLI at a private, staging or self-hosted backend the usual way had
+their command-usage events keep going to public production — invisibly, because
+`post_event` swallows every failure by design.
+
+Telemetry now calls `_api_base()` and appends the telemetry path, so it lands
+wherever the rest of the CLI is already talking:
+
+```
+$ GJALLAR_API_BASE=https://gjallar.internal.example \
+>   python -c "from gjallar import telemetry; print(telemetry._resolve_telemetry_endpoint())"
+https://gjallar.internal.example/api/v1/sdk/telemetry
+
+$ python -c "from gjallar import telemetry; print(telemetry._resolve_telemetry_endpoint())"
+https://api.gjallarai.com/api/v1/sdk/telemetry
+```
+
+Precedence is unchanged apart from the addition: `GJALLAR_TELEMETRY_ENDPOINT`
+still wins outright and is still the only way to send telemetry somewhere other
+than the backend the CLI is using, and `GJALLAR_ENV=development` still resolves
+to `http://localhost:8000`. `GJALLAR_TELEMETRY=off` and the config file are
+untouched, so an existing opt-out keeps opting out. Seven tests in
+`tests/test_telemetry.py` pin the order, including the end-to-end case that a
+self-hosted backend posts nothing to `gjallarai.com`.
+
+### TypeScript
+
+**`/.well-known/agent.json` goes here too, and on this side that is the whole
+break.** The npm server really did serve the A2A projection — same shape, same
+missing `skills[].description` — so an agent built on `gjallar-sdk` and
+upgraded to 0.24.0 returns 404 there exactly like a pip-built one. If anything
+you own fetches that URL from a Node agent, MIGRATION.md's 0.24.0 entry applies
+to you unchanged.
+
+The three docs routes are the half that does NOT apply. This port's
+`node:http` server generates no OpenAPI document and mounts no `/docs`,
+`/redoc` or `/openapi.json` — they have always 404'd like any other unknown
+path — so there was nothing here to remove: what Python is closing is a
+FastAPI default this server never had. `typescript/tests/server.test.ts` now
+asserts all four URLs answer 404 while the card still answers 200, so the two
+SDKs are pinned to the same published surface instead of merely believed to
+share one.
+
+There is no flag to expose any of it, on either side. DESIGN.md's "Accepted
+deviations" records the docs difference, and now also records the two Python
+modules this port deliberately has no counterpart for (`telemetry.py` and
+`test_client.py`) and what each omission costs.
+
+One real fix landed here: `typescript/scripts/cross-agent.mjs` read
+`session.id` on the context object. That field became `contextId` in 0.17.0, so
+the fixture had been putting `ctx=undefined` on the wire and the cross-agent
+"contextId parsed" check had been red ever since. It reads `ctx.contextId` now.
+
+### Also in this release
+
+- **`gjallar.signing.verify_signature` is removed**, with the private
+  `_sha256_hex` it used. Use `verify_invocation_proof` — the Ed25519 path that
+  was already the live one. It checks the body-embedded W3C VC
+  `invocationProof` that gjallar-api attaches to every invocation, and it is
+  what `harness/signature.py` runs, so an agent using the harness needs no
+  edit. `verify_signature` verified a detached signature over raw request
+  bytes for a header-carried scheme (`X-Gjallar-Signature` and friends) that
+  this network has never sent: a second implementation of the same primitive,
+  beside the one that is actually exercised. Its last caller left with
+  `deploy_agents/ahp_signing.py`, and nothing in any repo imported it after
+  that, so the only thing keeping it compiling was a test asserting it existed.
+  If you called it directly, you were not verifying Gjallar traffic.
+- **`AgentContext` documented the wrong field name.** Both SDKs' docstrings
+  said `.id` was the A2A `contextId`. There is no `.id` — it has been
+  `context_id` / `contextId` since 0.17.0 — so a handler written from the
+  docstring raised `AttributeError` on its first use. The docstrings now name
+  the real fields and say what each one identifies: `context_id` is the
+  conversation, stable across turns; `task_id` is the single invocation.
+- **`Action.scopes` is documented as inert.** It is emitted onto the wire card
+  and read by nothing: the server's `GjallarCapability` has no such field, and
+  no registry, orchestrator or web surface looks at it. Setting a scope grants
+  no permission and shows nobody anything. 0.15.0 shipped it as explicitly
+  "inert to the backend until" the server half landed; the server half never
+  landed. The field stays declared — removing it from a public dataclass would
+  break callers — and now says so in its own docstring, in both SDKs. Do not
+  build against it.
+- **Registration has no review queue, and never had one on this network.** The
+  README, the quickstart, the guides index, the ADK troubleshooting table, the
+  runbook and the glossary all told operators to "plan on the queue". Passing
+  the automated checks *is* admission: activation runs inline in the same
+  request and the agent is discoverable immediately. The docs now say that, and
+  say the thing an operator actually needs to read a status by: `needs_fixes`
+  means a check failed, and `pending_review` is not a queue position — it means
+  inline activation itself errored, and nothing sweeps or retries it, so
+  re-submit.
+- **The quickstart now produces a working agent.** It told you to run `gjallar
+  init` bare, which prompts for a framework and defaults to `anthropic` — not
+  the blank `custom` handler the page is written around — and exits 2 on a
+  non-interactive shell. It showed a template without the `from YOUR_MODULE
+  import YOUR_AGENT_VAR` line that is a real import and raises
+  `ModuleNotFoundError` until you edit it, and a start-up banner that a plain
+  `python gjallar_deploy.py` does not actually print. Step 2's command, Step
+  3's edit count, and the Step 4 output (including the expected `[WARN]` on the
+  signature rung) are re-run against 0.23.0 as written.
+- **MIGRATION.md covers 0.17.0.** The `Session` → `AgentContext` rename, and
+  `.id` → `.context_id` with it, is the first wall anyone upgrading from 0.16.x
+  hits, and the file skipped from 0.20.0 straight past it to 0.9.0. The entry
+  also carries the two other breaks from that release: `Rubric` / `Probe.judge`
+  removal, and `verify` / `publish` becoming account-gated.
+- **Cross-repo doc links.** The protocol docs still linked to
+  `../infrastructure/*.md` files that live in `gjallar-api`, not in this
+  package. They now name the repo and the path instead of pointing at a 404.
+
 ## 0.23.0 — `gjallar wrap` is gone (2026-09-05)
 
 0.22.0 collapsed the two scaffolding commands into one implementation and kept

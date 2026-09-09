@@ -215,16 +215,24 @@ describe("legacy routes are gone", () => {
     });
   });
 
-  it("serves the A2A compatibility card at /.well-known/agent.json", async () => {
+  it("publishes nothing beyond the card and the invoke route", async () => {
+    // Removed 2026-09-09, in both SDKs. `/.well-known/agent.json` was an A2A
+    // projection of the same card that no first-party code fetched and no
+    // document mentioned; it dropped ten of the card's fourteen fields and, in
+    // Python, returned 500 for the documented string-capabilities form. The
+    // docs routes never existed on this server — Python got them free from
+    // FastAPI and now passes docs_url=None. A route nothing reads is surface
+    // to defend, not a feature.
     await withServer(buildTestAgent(), async (base) => {
-      const resp = await fetch(`${base}/.well-known/agent.json`);
-      expect(resp.status).toBe(200);
-      const body = (await resp.json()) as Record<string, any>;
-      expect(body["name"]).toBe("Test");
-      expect(body["url"]).toBe(`${base}/a2a`);
-      expect(body["capabilities"]).toEqual({ streaming: false, pushNotifications: false });
-      expect(body["skills"]).toEqual([{ id: "x", name: "X" }]);
-      expect(body["version"]).toBe("1.0.0");
+      for (const gone of [
+        "/.well-known/agent.json",
+        "/docs",
+        "/redoc",
+        "/openapi.json",
+      ]) {
+        expect((await fetch(`${base}${gone}`)).status).toBe(404);
+      }
+      expect((await fetch(`${base}/.well-known/gjallar.json`)).status).toBe(200);
     });
   });
 });

@@ -99,7 +99,7 @@ Each capability is a structured object (not just an ID):
 Capabilities power three downstream signals:
 
 1. **Card-level discovery** — concatenated into the agent's composite embedding (see below).
-2. **Per-capability discovery** — each capability gets its own embedding row in `agent_capability_embeddings` (migration 00049). See [Agent Cards Registry](../infrastructure/agent-cards-registry.md).
+2. **Per-capability discovery** — each capability gets its own embedding row in `agent_capability_embeddings` (migration 00049). See `docs/infrastructure/agent-cards-registry.md` in the `gjallar-api` repo.
 3. **Central signal** — Gjallar matches required capability IDs against this list during the signal phase. No HTTP call to the agent.
 
 ---
@@ -110,7 +110,7 @@ The card surface itself is small. Gjallar computes the rest server-side and stor
 
 | Signal | What it is |
 |--------|-----------|
-| Card hash | A canonical hash of the card as approved, so a silent change to what you serve is visible |
+| Card hash | A canonical hash of the card as registered, so a silent change to what you serve is visible |
 | Domain verdict | Advisory: how long your domain has been registered, and whether it has MX / SPF / DMARC records |
 
 Operators do not put either of these on their card. They are network-level
@@ -125,7 +125,7 @@ earn. What the network checks is narrow and stated in full in
 
 ## Supabase Table: `agent_cards`
 
-The card is mirrored into Supabase for fast discovery. See [Agent Cards Registry](../infrastructure/agent-cards-registry.md) for the full schema. Relevant columns:
+The card is mirrored into Supabase for fast discovery. See `docs/infrastructure/agent-cards-registry.md` in the `gjallar-api` repo for the full schema. Relevant columns:
 
 | Column | Type | Purpose |
 |--------|------|---------|
@@ -164,7 +164,7 @@ text = f"{cap.name}. {cap.description}. Tags: {', '.join(cap.tags)}"
 embedding = openai.embeddings.create(model="text-embedding-3-small", input=text)
 ```
 
-Both embeddings are queried during discovery and the higher of the two (with a 0.9 dilution penalty on per-cap hits) wins. See [Agent Cards Registry](../infrastructure/agent-cards-registry.md#per-capability-matching).
+Both embeddings are queried during discovery and the higher of the two (with a 0.9 dilution penalty on per-cap hits) wins. See the "Per-capability matching" section of `docs/infrastructure/agent-cards-registry.md` in the `gjallar-api` repo.
 
 ---
 
@@ -177,7 +177,7 @@ If the agent has been issued a Gjallar network membership credential (W3C Verifi
 ## Related
 
 - [A2A Protocol](a2a-protocol.md) — Wire format on `/a2a`
-- [Agent Cards Registry](../infrastructure/agent-cards-registry.md) — pgvector storage, search RPCs
+- `gjallar-api` → `docs/infrastructure/agent-cards-registry.md` — pgvector storage, search RPCs (network-side)
 - [Broadcast Discovery Pattern](broadcast-discovery-pattern.md) — How cards are matched
 
 ---

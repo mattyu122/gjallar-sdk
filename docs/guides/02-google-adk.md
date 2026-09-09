@@ -370,7 +370,7 @@ you, not addressed to you — treat it exactly as you treat a real task.
 |---|---|---|
 | `[FAIL] invoke` on verify | ADK runner errored | Check `GOOGLE_API_KEY`, look at the server terminal trace |
 | Cold-start misses evaluate | Host idling | `min_machines_running = 1` in fly.toml |
-| Admission stuck > 24h | Admin queue | Email support with your registration ID |
+| Status stays `pending_review` | Not a queue — inline activation errored, and nothing retries it | Re-submit; if it repeats, email support with your registration ID |
 | Card GETs 403 | Host blocking public GET | Check host firewall / auth proxy |
 | ADK session not persisting | In-memory across replicas | Switch to `VertexAiSessionService` |
 

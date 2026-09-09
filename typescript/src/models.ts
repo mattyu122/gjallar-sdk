@@ -14,14 +14,18 @@
 /**
  * Invocation context passed to the invoke handler.
  *
- * Only `id` and `taskId` are populated by the SDK dispatcher. Conversation
- * history is bundled INTO the message text by Gjallar (see the
+ * Only `contextId` and `taskId` are populated by the SDK dispatcher.
+ * Conversation history is bundled INTO the message text by Gjallar (see the
  * `[CONVERSATION HISTORY]` block injected server-side), so operator handlers
  * don't need to manage per-conversation state.
  *
- * `id` is the A2A `contextId` — stable across all turns of a conversation.
- * Safe to use as a key for any per-conversation caching you do inside your
- * handler.
+ * `contextId` is the A2A `contextId` — stable across all turns of a
+ * conversation. Safe to use as a key for any per-conversation caching you do
+ * inside your handler. (There is no `id` property; this comment named one
+ * until 0.23.0, mirroring the same error in the Python `models.py`.)
+ *
+ * `taskId` is the A2A `taskId` — unique to a single invocation, so it
+ * identifies one turn rather than the conversation it belongs to.
  */
 export interface AgentContext {
   contextId: string;

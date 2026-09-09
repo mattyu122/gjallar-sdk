@@ -127,3 +127,99 @@ def test_post_event_sends_correct_payload(fake_home, monkeypatch):
     assert body["sdk_version"] == "0.5.0"
     assert body["framework"] == "google-adk"
     assert body["payload"] == {"out_path_basename": "gjallar_deploy.py"}
+
+
+# ─────────────────────────────────────────────────────────────────
+# Endpoint resolution — telemetry follows the CLI's backend
+# ─────────────────────────────────────────────────────────────────
+#
+# Telemetry defers to ``_api_base()`` instead of resolving its own URL.
+# It used to hand-copy the resolution order and, in copying it, omit
+# ``GJALLAR_API_BASE`` — so a developer pointing the CLI at a private,
+# staging or self-hosted backend kept posting CLI usage events to the
+# public production endpoint, invisibly (``post_event`` swallows every
+# failure). These tests are the anti-regression for that.
+
+
+@pytest.fixture
+def clean_endpoint_env(monkeypatch):
+    """No inherited endpoint env vars — a developer's shell must not decide."""
+    for var in ("GJALLAR_TELEMETRY_ENDPOINT", "GJALLAR_API_BASE", "GJALLAR_ENV"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_endpoint_defaults_to_production(clean_endpoint_env):
+    assert telemetry._resolve_telemetry_endpoint() == (
+        "https://api.gjallarai.com/api/v1/sdk/telemetry"
+    )
+    assert telemetry.TELEMETRY_ENDPOINT_DEFAULT == telemetry._PRODUCTION_TELEMETRY_ENDPOINT
+
+
+def test_endpoint_follows_gjallar_api_base(clean_endpoint_env, monkeypatch):
+    """The regression: ``GJALLAR_API_BASE`` is the override most people set.
+
+    Telemetry must land on the same backend as every other API call, not on
+    production.
+    """
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://staging.internal.example")
+    assert telemetry._resolve_telemetry_endpoint() == (
+        "https://staging.internal.example/api/v1/sdk/telemetry"
+    )
+
+
+def test_endpoint_strips_trailing_slash_from_api_base(clean_endpoint_env, monkeypatch):
+    """No double slash — ``_api_base()`` normalises, telemetry inherits that."""
+    monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:9000/")
+    assert telemetry._resolve_telemetry_endpoint() == (
+        "http://localhost:9000/api/v1/sdk/telemetry"
+    )
+
+
+def test_endpoint_honours_gjallar_env_development(clean_endpoint_env, monkeypatch):
+    monkeypatch.setenv("GJALLAR_ENV", "development")
+    assert telemetry._resolve_telemetry_endpoint() == (
+        telemetry._DEVELOPMENT_TELEMETRY_ENDPOINT
+    )
+    assert telemetry._DEVELOPMENT_TELEMETRY_ENDPOINT == (
+        "http://localhost:8000/api/v1/sdk/telemetry"
+    )
+
+
+def test_api_base_wins_over_env_mode(clean_endpoint_env, monkeypatch):
+    """Same precedence as ``_api_base()``: the explicit URL beats the shortcut."""
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://my-staging.example")
+    monkeypatch.setenv("GJALLAR_ENV", "development")
+    assert telemetry._resolve_telemetry_endpoint() == (
+        "https://my-staging.example/api/v1/sdk/telemetry"
+    )
+
+
+def test_explicit_telemetry_endpoint_beats_api_base(clean_endpoint_env, monkeypatch):
+    """``GJALLAR_TELEMETRY_ENDPOINT`` stays the highest-priority override.
+
+    It is the only way to send telemetry somewhere other than the backend
+    the CLI is using — used verbatim, no path appended.
+    """
+    monkeypatch.setenv("GJALLAR_TELEMETRY_ENDPOINT", "https://collector.example/ingest")
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://staging.internal.example")
+    monkeypatch.setenv("GJALLAR_ENV", "development")
+    assert telemetry._resolve_telemetry_endpoint() == "https://collector.example/ingest"
+
+
+def test_post_event_posts_to_the_configured_backend(
+    fake_home, clean_endpoint_env, monkeypatch
+):
+    """End to end: a self-hosted backend must not leak events to production."""
+    cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=7))
+    telemetry.save_config(cfg)
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://backend.internal.example")
+    captured = {}
+
+    def fake_post(url, *, json, timeout):
+        captured["url"] = url
+        return type("FakeResp", (), {"status_code": 204})()
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    telemetry.post_event("wrap_started", sdk_version="0.23.0")
+    assert captured["url"] == "https://backend.internal.example/api/v1/sdk/telemetry"
+    assert "gjallarai.com" not in captured["url"]

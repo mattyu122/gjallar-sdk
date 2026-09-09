@@ -14,9 +14,15 @@ recorded silently by Gjallar. Both phases are intentionally omitted from
 this client.
 
 Usage:
-    from gjallar.test_client import test_agent
-    results = test_agent("http://localhost:8080", message="Book a table for 4")
+    from gjallar import check_agent
+    results = check_agent("http://localhost:8080", message="Book a table for 4")
     # Prints pass/fail for each phase
+
+``test_agent`` is the original name and still works — it is the same
+function object. Prefer ``check_agent`` in new code: a ``test_``-prefixed
+public helper is indistinguishable from a pytest test function, and this
+one takes a required argument pytest then tries (and fails) to supply as a
+fixture. See the ``__test__`` note below the definition.
 
 Or from command line:
     python -m gjallar.test_client http://localhost:8080 "Book a table for 4"
@@ -33,7 +39,7 @@ from uuid import uuid4
 import httpx
 
 
-def test_agent(
+def check_agent(
     base_url: str,
     message: str = "Hello, what can you help me with?",
     *,
@@ -121,6 +127,21 @@ def test_agent(
     return results
 
 
+# The original public name, kept working forever: it is exported from
+# ``gjallar/__init__.py`` and appears in released docs and operator scripts.
+test_agent = check_agent
+
+# Opt out of pytest collection. Both names bind the SAME function object, so
+# one attribute covers both, and it has to be set on the FUNCTION rather than
+# on the module: a module-level ``__test__ = False`` suppresses collection of
+# this file (which ``testpaths`` in pyproject.toml already does for our own
+# suite) but NOT the case that actually reaches operators — someone writing
+# ``from gjallar import test_agent`` at the top of their own ``test_*.py``,
+# where pytest sees a module-global named ``test_agent``, collects it, and
+# errors with "fixture 'base_url' not found" on a test they never wrote.
+check_agent.__test__ = False
+
+
 # CLI entry point
 if __name__ == "__main__":
     if len(sys.argv) < 2:
@@ -130,5 +151,5 @@ if __name__ == "__main__":
 
     url = sys.argv[1]
     msg = sys.argv[2] if len(sys.argv) > 2 else "Hello, what can you help me with?"
-    result = test_agent(url, msg)
+    result = check_agent(url, msg)
     sys.exit(0 if result["passed"] else 1)

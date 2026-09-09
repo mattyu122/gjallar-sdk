@@ -28,15 +28,19 @@ from pydantic import BaseModel, Field
 class AgentContext:
     """Invocation context passed to the @agent.invoke handler.
 
-    Only ``id`` and ``task_id`` are populated by the SDK dispatcher.
+    Only ``context_id`` and ``task_id`` are populated by the SDK dispatcher.
     Conversation history is bundled INTO the message text by Gjallar
     (see the ``[CONVERSATION HISTORY]`` block injected in
     ``gjallar-api/app/services/pipeline/orchestrator_direct.py``), so
     operator handlers don't need to manage per-conversation state.
 
-    ``id`` is the A2A ``contextId`` — stable across all turns of a
+    ``context_id`` is the A2A ``contextId`` — stable across all turns of a
     conversation. Safe to use as a key for any per-conversation
-    caching you do inside your handler.
+    caching you do inside your handler. (There is no ``.id`` attribute;
+    this docstring named one until 0.23.0.)
+
+    ``task_id`` is the A2A ``taskId`` — unique to a single invocation, so
+    it identifies one turn rather than the conversation it belongs to.
     """
 
     context_id: str = ""

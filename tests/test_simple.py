@@ -387,17 +387,28 @@ def test_on_invoke_tolerates_plain_string_return():
 
 
 def test_signing_submodule_exposes_expected_surface():
-    """Regression: deploy_agents/ahp_signing.py imports three names from
-    gjallar.signing. Keep them reachable at that path."""
+    """The names the invocation-proof path actually reaches for.
+
+    This used to also pin ``_sha256_hex`` and ``verify_signature``, for a
+    consumer that no longer exists — ``deploy_agents/ahp_signing.py`` is gone,
+    and nothing in any repo imported them. Both were removed on 2026-09-09:
+    they had no caller here either, so the only thing keeping them compiling
+    was this test. ``verify_signature`` in particular was a second, unused
+    Ed25519 path sitting beside the one the harness really runs
+    (``verify_invocation_proof``) — two implementations of the same primitive,
+    one of them never exercised outside its own assertions.
+    """
+    import gjallar.signing as signing
     from gjallar.signing import (  # noqa: F401
         SignatureVerificationResult,
         _b64_decode,
-        _sha256_hex,
         extract_ed25519_key_from_did,
-        verify_signature,
+        resolve_issuer_key,
+        verify_invocation_proof,
     )
-    # Spot-check one helper to make sure it isn't a stub re-export.
-    assert _sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+    assert not hasattr(signing, "verify_signature")
+    assert not hasattr(signing, "_sha256_hex")
 
 
 def test_legacy_health_routes_removed():

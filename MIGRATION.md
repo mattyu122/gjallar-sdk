@@ -8,6 +8,98 @@ For everything else, `CHANGELOG.md` carries the full per-version detail.
 
 ---
 
+## 0.24.0 — four routes stopped answering, and one import raises
+
+**Symptom:** nothing raises — unless you imported `verify_signature`, which is
+the second half of this entry. Your agent starts, registers and serves
+normally, and four URLs that answered before return 404:
+
+| URL | Before | After |
+| --- | --- | --- |
+| `/docs` | Swagger UI | 404 |
+| `/redoc` | ReDoc | 404 |
+| `/openapi.json` | the schema | 404 |
+| `/.well-known/agent.json` | an A2A card | 404 |
+
+This is the hardest kind of break to trace, because a route that is not
+registered does not announce itself — there is no error, no deprecation
+warning, and no log line. It surfaces as a monitor that starts failing, or a
+colleague following a runbook and finding a blank page.
+
+**What to do:**
+
+- **A health check pointing at `/openapi.json` or `/docs`** — repoint it at
+  `GET /.well-known/gjallar.json`. A successful card fetch is the liveness
+  signal, and always was; the other two only looked like one.
+- **A runbook that says "open `/docs`"** — rewrite the step. There is no
+  request schema to read any longer: every route is registered with
+  `include_in_schema=False`, so the OpenAPI document is empty rather than just
+  unserved. What your agent accepts is defined by the protocol, in
+  `docs/protocols/`, and what a particular agent DOES is on its card at
+  `/.well-known/gjallar.json`.
+
+- **Anything reading `/.well-known/agent.json`** — read
+  `/.well-known/gjallar.json` instead. It is a superset: the A2A projection
+  carried three of its fields verbatim, renamed one, and dropped ten.
+
+**Both SDKs, but not identically.** `/.well-known/agent.json` was served by the
+npm `gjallar-sdk` as well, and is removed there too — that row of the table
+applies to a Node agent unchanged. The three docs rows do not: this port's
+`node:http` server never generated an OpenAPI document or mounted `/docs`,
+`/redoc` or `/openapi.json`, so they were already 404 on every earlier npm
+release and nothing changes for them here.
+
+**Why, in one line each.** The three docs routes were never chosen — FastAPI
+adds them to every app, and on a public agent that publishes the full request
+schema plus a live Try-it-out console to anonymous callers, for no protocol
+benefit. `/.well-known/agent.json` had no reader anywhere in the network, the
+web app or this SDK, omitted the `description` A2A's own schema requires on
+each skill, and returned HTTP 500 for the string form of `capabilities` that
+the quickstart teaches.
+
+**There is no flag to restore them, and no schema left to serve.** An agent has
+no authentication in front of these routes, so the choice was never "who may
+read this" — it was everyone or no one. Every route is also registered with
+`include_in_schema=False`, so the OpenAPI document is empty at the source
+rather than merely unreachable: there is nothing a restored route could show.
+
+### `gjallar.signing.verify_signature` was removed
+
+**Symptom:** `ImportError: cannot import name 'verify_signature' from
+'gjallar.signing'`. The private `_sha256_hex` went with it.
+
+**What to do:** call `verify_invocation_proof` instead — or nothing at all, if
+you build on the harness, which already calls it for you in
+`harness/signature.py`.
+
+```python
+# before — a detached signature over the raw request body, taken from a header
+from gjallar.signing import verify_signature
+result = verify_signature(body=raw_body, signature_b64=header, public_key_bytes=key)
+
+# after — the proof the network actually sends, carried inside the body at
+# params.metadata.gjallar.invocationProof
+from gjallar.signing import resolve_issuer_key, verify_invocation_proof
+result = verify_invocation_proof(
+    proof,
+    message=message_text,
+    task_id=task_id,
+    agent_did=my_agent_did,
+    resolved_key=resolve_issuer_key(issuer_did),
+    seen_nonces=seen_nonces,   # your replay guard; the harness keeps one for you
+)
+```
+
+The two are not interchangeable inputs to the same check. `verify_signature`
+verified a header-carried scheme (`X-Gjallar-Signature`, `X-Gjallar-Key-Id`,
+`X-Gjallar-Body-Sha256`) that gjallar-api has never emitted, so code calling it
+against real network traffic was not verifying anything that arrives.
+`verify_invocation_proof` verifies the W3C VC `invocationProof` the network
+attaches to every invocation, which is the check the strict signature gate has
+been running all along.
+
+---
+
 ## 0.23.0 — `gjallar wrap` was removed
 
 **Symptom:** `gjallar wrap` prints one line naming `gjallar init` and exits 2.
@@ -59,6 +151,76 @@ scaffolds) without catching a single dishonest one.
 `https://api.gjallarai.com`. If you run the backend yourself, set
 `GJALLAR_ENV=development` — only that exact word selects localhost, so a typo
 lands on production and fails visibly. `GJALLAR_API_BASE` still overrides both.
+
+---
+
+## 0.17.0 — `Session` became `AgentContext`, and `.id` became `.context_id`
+
+**Symptom:** `ImportError: cannot import name 'Session' from 'gjallar'`, or an
+`AttributeError` on `.id` of the object your handler's second argument holds.
+This is the break anyone coming from 0.16.x hits first.
+
+**What to do:** import `AgentContext` instead of `Session`, and read
+`.context_id` instead of `.id`.
+
+```python
+# before
+from gjallar import Session
+
+async def handler(message: str, session: Session) -> str:
+    return my_store[session.id]
+
+# after
+from gjallar import AgentContext
+
+async def handler(message: str, ctx: AgentContext) -> str:
+    return my_store[ctx.context_id]
+```
+
+Handler dispatch is by arity, not by parameter name, so a two-argument handler
+that never names the type and never reads `.id` keeps working untouched. What
+breaks is importing the type or reading the field. `task_id` is unchanged — it
+is the A2A `taskId` and the protocol owns the name.
+
+**Why:** `Session` was never a session. Its `id` field held the A2A
+`contextId`, so every reader had to be told that `session.id` meant the
+conversation. Renaming the class alone would have left `ctx.id`, which is
+exactly as opaque, so the field moved with it.
+
+TypeScript followed in the same release: `AgentContext`, `contextId`,
+`AgentContextLike`, `usesContext`. Two internals moved so the new name would
+not collide with itself: `GuardContext.session` → `agent_context` (Python) /
+`agentContext` (TypeScript).
+
+`session.memory` never existed, in any version. If you are working from a
+guide that teaches it as the way to hold conversation state, that guide is
+wrong rather than old: `AgentContext` carries `context_id` and `task_id` and
+nothing else. Keep per-conversation state in your own store, keyed by
+`context_id`.
+
+### `Rubric` and `Probe.judge` removed in the same release
+
+**Symptom:** `ImportError` on `Rubric`, or `TypeError` on the `judge=`
+argument of `Probe`.
+
+**What to do:** delete them. They were exported by both SDKs and read by
+nothing — `gjallar publish` reported a capability as passing when its fuzzy
+grading had silently not run. `Probe` and `Assertion` themselves survived this
+release and went in 0.20.0; see that entry above if you are coming from
+further back.
+
+### `verify` and `publish` began requiring an account
+
+**Symptom:** `gjallar verify` or `gjallar publish` starts a browser sign-in, or
+refuses in a pipeline that has no terminal.
+
+**What to do:** run `gjallar login` once locally. In CI there is no browser to
+complete the device-code handshake, so set `GJALLAR_API_TOKEN` from the token
+`login` wrote to `~/.config/gjallar/credentials.json`. The gate refuses with
+one line rather than hanging when stdin is not a TTY.
+
+Scaffolding was gated here too and has since been un-gated: `gjallar init` and
+`gjallar spec` need no account as of 0.22.0.
 
 ---
 

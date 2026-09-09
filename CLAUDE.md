@@ -20,7 +20,12 @@ SDKs for building Gjallar Protocol agents, in **two languages that must stay wir
 > 1. ported into `typescript/` (+ `typescript/DESIGN.md` if the contract moved)
 > 2. tests mirrored — whatever the Python suite locks, vitest locks
 > 3. **both** versions bumped to the same number (`pyproject.toml` +
->    `src/gjallar/__init__.py` · `typescript/package.json` + its `VERSION`)
+>    `src/gjallar/__init__.py` · `typescript/package.json` +
+>    `typescript/src/index.ts`'s `VERSION`), then `npm install
+>    --package-lock-only` in `typescript/` so `package-lock.json`'s two
+>    `version` fields follow. Nothing else updates them: no test or gate reads
+>    that field, so a stale lockfile disagrees with `package.json` silently and
+>    stays wrong for releases at a time
 > 4. both changelogs updated
 > 5. `typescript/scripts/cross_check.py` passes (plus `pytest tests/ -q` and
 >    `cd typescript && npx tsc --noEmit && npx vitest run`)
@@ -50,11 +55,7 @@ docs/README.md          the docs hub — start here, it indexes the rest
 docs/glossary.md        one definition per term; the tie-breaker when two docs disagree
 docs/guides/            how to build + publish an agent
 docs/protocols/         A2A / Gjallar / MCP protocol details
-legacy/typescript/      ARCHIVED pre-0.8 TS SDK — do not use (NOT the npm package above)
 ```
-
-> `typescript/` is the live npm package. `legacy/typescript/` is a dead pre-0.8
-> artifact. Never edit or copy from the latter.
 
 ## Local dev
 

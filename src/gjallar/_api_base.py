@@ -7,9 +7,12 @@ survive it: ``auth.py`` resolves ``/api/v1/sdk/auth/*`` through here,
 ``_publish_cmd.py`` resolves ``/api/v1/registry/apply``, and ``cli.py``
 prints the resolved value in its network-error diagnostics.
 
-Note for maintainers: ``telemetry.py`` carries its own copy of this
-resolution order rather than importing it, so a change here needs a
-matching change there.
+Note for maintainers: ``telemetry.py`` calls ``_api_base()`` too, so a
+change here moves CLI telemetry with it. It used to carry its own copy of
+this order and had drifted — the copy never learned about
+``GJALLAR_API_BASE``, so a private or self-hosted backend still got its
+usage events posted to the public production endpoint. Keep the order in
+this one function.
 """
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 # gjallar-sdk (npm) — Porting Contract
 
-TypeScript/Node.js port of the Python `gjallar` package (v0.23.0, the published
+TypeScript/Node.js port of the Python `gjallar` package (v0.24.0, the published
 PyPI release). **The Python source in `../src/gjallar/` is the ground truth** —
 when this document and the Python source disagree, the Python source wins, and
 this document has a bug (fix it).
@@ -32,12 +32,12 @@ this document has a bug (fix it).
 | `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Action` (adds `scopes`), `normalizeCapabilities()` → card array. `Probe`/`Assertion`/`CapabilityState` removed in 0.20.0; `Price` never shipped |
 | `agent.ts` | `agent.py` | `GjallarAgent` (getCard, handleInvoke, handleEvalInvoke, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
 | `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeyFromDid`, `resolveIssuerKey` (TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `verifyInvocationProof` |
-| `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate` |
+| `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate`. |
 | `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
 | `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (client-IP sliding window, LRU-bounded 10_000 keys), `InputGuard`, `OutputGuard` |
 | `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
 | `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort) |
-| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
@@ -45,7 +45,7 @@ this document has a bug (fix it).
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()` |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
-| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.23.0"` |
+| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.24.0"` |
 
 **CLI parity: all 6 Python commands are implemented** (login, logout, init,
 verify, spec, publish).
@@ -57,7 +57,9 @@ ecosystem: **mastra, langgraph, langchain, vercel-ai, openai-agents,
 claude-agent-sdk, custom**, detected from the project's `package.json`.
 
 Still out of scope (no Node equivalent needed): the LLM helper (`llm.py`) and
-the analyzer.
+the analyzer. Two further Python modules have no port and are NOT oversights —
+`telemetry.py` and `test_client.py`; both are recorded under "Accepted
+deviations" with what that costs.
 
 ## Alignment-critical details (pinned)
 
@@ -120,9 +122,36 @@ publicUrl must be absolute http(s) with a hostname.
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-08-07)
+### Accepted deviations (reviewed 2026-09-09)
 
 These are intentional and do not affect conformant Gjallar traffic:
+
+- **No docs routes, in either SDK.** This port's `node:http` server generates
+  no OpenAPI document and mounts no `/docs`, `/redoc` or `/openapi.json` — they
+  404 like any other unknown path. Python is built on FastAPI, which serves all
+  three by default, so `createGjallarApp`'s Python twin passes `docsUrl=None`
+  to remove them. Neither SDK publishes a request schema: an agent is a public
+  endpoint with nothing authenticating those routes, and the protocol never
+  reads them. Briefly there was an `exposeDocs` flag for config parity; it was
+  removed in 0.24.0 along with the routes, because the choice a public endpoint
+  actually offers is everyone or no one, not a switch. The startup banner names
+  no docs URL in either SDK.
+- **No telemetry.** Python's `telemetry.py` posts anonymous CLI usage events;
+  this port has no telemetry module and sends no such events, so the npm CLI
+  is silent where the pip CLI is opt-out. Consequence for parity: Python's
+  `GJALLAR_TELEMETRY` / `GJALLAR_TELEMETRY_ENDPOINT` knobs have no meaning
+  here. If telemetry is ever added, it MUST resolve its endpoint by calling
+  `apiBase()` in `auth.ts` — Python's own copy of that resolution order had
+  dropped `GJALLAR_API_BASE`, quietly shipping events from private and
+  self-hosted backends to public production.
+- **No `test_client` port.** Python ships `check_agent` (aliased `test_agent`,
+  with `__test__ = False` so pytest does not collect a helper that takes a
+  required argument) as an in-process probe against a running agent. There is
+  no npm counterpart to rename, and the collection hazard is pytest-specific:
+  vitest collects only what a file registers via `it`/`test`, never a module
+  export that happens to be named `test*`, so there is no vitest equivalent
+  bug to fix. `gjallar verify` is the probe this port offers. If a programmatic
+  probe is added, name it `checkAgent`, never `testAgent`.
 
 - **Malformed-envelope tolerance.** For structurally invalid `/a2a` bodies
   (non-object `params`/`message`, non-array `parts`, non-string `part.text`),

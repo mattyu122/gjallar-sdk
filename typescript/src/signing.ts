@@ -17,9 +17,9 @@
  * Port note: Python gates this module on the optional `cryptography` package
  * (`_HAS_CRYPTO`). Node's built-in `node:crypto` always provides Ed25519, so
  * the "cryptography package not installed" branches are not applicable here.
- * The Python module's legacy header-detached path (`verify_signature`,
- * `HEADER_*`) is intentionally not ported — per DESIGN.md it exists only for a
- * Python-side regression test and is NOT what gjallar-api emits per invocation.
+ * Neither SDK has a header-detached signature path any more — Python's
+ * `verify_signature` was removed in 0.24.0 — so `verifyInvocationProof` /
+ * `verify_invocation_proof` is the whole verification surface on both sides.
  */
 
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";

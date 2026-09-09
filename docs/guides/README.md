@@ -13,7 +13,7 @@
 | 1 | [`01-quickstart.md`](01-quickstart.md) | 5-minute path with any framework |
 | 2 | [`02-google-adk.md`](02-google-adk.md) | Pre-filled adapter for Google ADK agents |
 | 3 | [`03-examples.md`](03-examples.md) | Per-industry handler examples |
-| 4 | [`04-registration.md`](04-registration.md) | Submit your agent for review + trust signals |
+| 4 | [`04-registration.md`](04-registration.md) | What registration checks, and the trust signals |
 | 5 | [`05-declaring-capabilities-and-security.md`](05-declaring-capabilities-and-security.md) | Declaring capabilities, and the harness |
 | 6 | [`06-agent-as-app-packaging.md`](06-agent-as-app-packaging.md) | Packaging an agent as an app |
 | 7 | [`07-existing-agents.md`](07-existing-agents.md) | **Runbook: adapt an agent you already have** |
@@ -246,8 +246,14 @@ registers a card nobody can read.
 
 Gjallar runs five automated checks (card fetch, `/a2a` answer, capabilities
 present, description present, endpoint origin — plus an advisory
-endpoint-trust signal), then a person reads the application. **Plan on the
-queue.** None of those checks tests whether your agent can do what it claims;
+endpoint-trust signal), and passing them **is** admission: activation runs
+inline in the same request, so a clean application is embedded and
+discoverable immediately. There is no queue, no approval step, and no setting
+that adds one. If the status comes back `pending_review` rather than `active`,
+that is not a queue position — inline activation errored, nothing retries it,
+so re-submit.
+
+None of those checks tests whether your agent can do what it claims;
 see [`05-declaring-capabilities-and-security.md`](05-declaring-capabilities-and-security.md)
 for the full statement of what is and is not checked, and
 [`04-registration.md`](04-registration.md) for the check-by-check detail.
@@ -277,7 +283,7 @@ run `python gjallar_deploy.py`. Your existing code, Dockerfile, and CI stay
 untouched — `init` never overwrites a file that is already there.
 
 **Full step-by-step:** [`07-existing-agents.md`](07-existing-agents.md) —
-the runbook from `init` through `verify`, `publish`, approval, and
+the runbook from `init` through `verify`, `publish`, activation, and
 confirming your agent is actually routable. ADK-specific adapter:
 [`02-google-adk.md`](02-google-adk.md).
 

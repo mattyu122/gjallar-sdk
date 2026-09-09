@@ -20,7 +20,7 @@ What you can act on is your card and your handler.
 
 **MCP** — Model Context Protocol. Anthropic's standard for an agent's *internal* tool calls. Agents use MCP inside their own process to access their own data; the Gjallar network never sees MCP traffic. See [`protocols/mcp-vs-a2a-comparison.md`](protocols/mcp-vs-a2a-comparison.md).
 
-**Agent card** — Public-facing metadata document at `/.well-known/gjallar.json` on every agent. Declares name, description, industry, capabilities, endpoints, version. On approval the network embeds it for semantic search. See [`protocols/agent-card-schema.md`](protocols/agent-card-schema.md).
+**Agent card** — Public-facing metadata document at `/.well-known/gjallar.json` on every agent. Declares name, description, industry, capabilities, endpoints, version. The network embeds it for semantic search the moment registration's automated checks pass — activation is inline, not queued. See [`protocols/agent-card-schema.md`](protocols/agent-card-schema.md).
 
 ---
 

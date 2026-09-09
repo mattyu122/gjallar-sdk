@@ -141,12 +141,33 @@ def _extract_callback(gjallar_meta: dict) -> Callback | None:
 
 
 def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
-    """Create a FastAPI app serving the Gjallar protocol endpoints."""
+    """Create a FastAPI app serving the Gjallar protocol endpoints.
+
+    The app publishes no request schema. FastAPI serves ``/docs``, ``/redoc``
+    and ``/openapi.json`` by default, and an agent is a public network
+    endpoint — so that default would hand anyone who asks a map of the attack
+    surface plus a Try-it-out console aimed at a live handler. Nothing in the
+    protocol reads them: Gjallar discovers an agent from
+    ``/.well-known/gjallar.json``. Passing ``None`` is what actually removes
+    those routes; there is no "hide" flag to forget.
+
+    Unmounting them is not enough on its own. FastAPI builds the document on
+    demand from the route table, so anything holding the app could still
+    produce one describing the whole surface; every route below is therefore
+    registered with ``include_in_schema=False``, which empties that document
+    at the source rather than hiding the door to it. The agent still describes
+    itself through its card, which says what it DOES — the request schema says
+    how to construct calls against it, and no caller on this network needs
+    that.
+    """
 
     app = FastAPI(
         title=f"{agent.name} — Gjallar Agent",
         description=f"Gjallar Protocol endpoints for {agent.name}",
         version=agent.version,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     # -----------------------------------------------------------------
@@ -163,41 +184,16 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         """
         return str(request.scope.get("root_path") or "")
 
-    @app.get("/.well-known/gjallar.json")
+    @app.get("/.well-known/gjallar.json", include_in_schema=False)
     async def get_agent_card(request: Request) -> dict:
         base_url = str(request.base_url).rstrip("/")
         return agent.get_card(base_url, _root_path(request))
-
-    # Also serve A2A agent card for compatibility
-    @app.get("/.well-known/agent.json")
-    async def get_a2a_card(request: Request) -> dict:
-        base_url = str(request.base_url).rstrip("/")
-        card = agent.get_card(base_url, _root_path(request))
-        # Read the origin back off the card rather than from base_url: get_card
-        # prefers the declared public_url, and the two cards must never
-        # disagree about where this agent is reached.
-        invoke = card["endpoints"]["invoke"]
-        # A2A format
-        return {
-            "name": card["name"],
-            "description": card["description"],
-            "url": invoke,
-            "capabilities": {
-                "streaming": False,
-                "pushNotifications": False,
-            },
-            "skills": [
-                {"id": c["id"], "name": c.get("name", c["id"])}
-                for c in card.get("capabilities", [])
-            ],
-            "version": card["version"],
-        }
 
     # -----------------------------------------------------------------
     # A2A Invoke (JSON-RPC 2.0)
     # -----------------------------------------------------------------
 
-    @app.post("/a2a")
+    @app.post("/a2a", include_in_schema=False)
     async def handle_a2a(request: Request) -> JSONResponse:
         # Hard body cap BEFORE parsing — a huge or chunked body must not be
         # buffered/parsed into memory before any guard runs (transport DoS). We

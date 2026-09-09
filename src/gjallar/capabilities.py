@@ -48,13 +48,32 @@ class CapabilitySpec:
 
 @dataclass(frozen=True)
 class Action:
-    """A capability grown into an app 'intent': :class:`CapabilitySpec` plus
-    the permissions it needs (``scopes``).
+    """A capability declaration that also carries a ``scopes`` list.
 
-    ``description``, ``tags`` and ``scopes`` are all emitted onto the card. The
-    registry embeds each capability as "name. description. tags", so those two
-    are the entire semantic signal this capability carries on the network;
-    scopes surface the permissions an action needs.
+    ``description`` and ``tags`` are the whole product here. The registry
+    embeds each capability as "name. description. tags", so those two are the
+    entire semantic signal this capability carries on the network.
+
+    ``scopes`` DOES NOTHING TODAY. It is written onto the wire card and read by
+    nobody: the server's ``GjallarCapability`` declares no such field, the
+    registration path projects each capability down to its ``id``, and no
+    registry, orchestrator or web surface reads the key. Setting a scope grants
+    no permission, checks no permission, and displays nothing to anyone
+    deciding whether to use the agent. Do not build against it.
+
+    It was meant to be consumed. 0.15.0 shipped it behind an explicit Seam B
+    gate — ``GjallarCapability`` was to add the field first, and the CHANGELOG
+    entry says in as many words that the SDK change is "inert to the backend
+    until then". The server half never landed, and the SDK half shipped anyway,
+    so "until then" is still now. The Seam B contract check diffs the pydantic
+    ``Capability`` wire model, which has no ``scopes``; this dataclass is not a
+    pydantic model, so it never entered that diff and the divergence went
+    unseen — the same blind spot that hid the ``tags`` bug described in
+    :func:`normalize_capabilities`.
+
+    The field stays declared only because removing it from a public dataclass
+    would break callers; whether it is eventually deleted, given a server-side
+    consumer, or kept as a documented reservation is an open decision.
 
     Pricing is intentionally NOT modeled yet — a settlement/pricing layer
     (AP2/x402) is a later, separate increment.
@@ -74,8 +93,10 @@ def normalize_capabilities(items) -> list[dict]:
     """Normalize declared capabilities into the wire card's shape.
 
     Accepts ``str | dict | CapabilitySpec | Action | Capability`` (pydantic) and
-    returns ``{id, name, description?, tags?, scopes?}`` dicts — a subset of the
-    server's ``GjallarCapability`` (Seam B).
+    returns ``{id, name, description?, tags?, scopes?}`` dicts. Everything but
+    ``scopes`` is a subset of the server's ``GjallarCapability`` (Seam B);
+    ``scopes`` is not on that model and is read by nothing on the server — see
+    :class:`Action` for why it is emitted regardless.
 
     Returned a ``(card, spec_registry)`` pair until 0.20.0. The second element
     existed only to hold probes back from the wire; with probes gone it was

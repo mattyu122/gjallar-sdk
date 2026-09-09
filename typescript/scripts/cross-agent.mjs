@@ -29,7 +29,12 @@ const agent = buildAgent({
   name: "Cross Probe",
   capabilities: ["reservations", { id: "menu", name: "Menu" }],
   industry: "restaurant",
-  handler: (message, session) => `ctx=${session.id}|task=${session.taskId}|msg=${message}`,
+  // `ctx.contextId`, not `ctx.id`: `Session.id` became `AgentContext.context_id`
+  // in 0.17.0 and this fixture kept reading the old name, so `ctx=undefined`
+  // went onto the wire and the "contextId parsed" check has been red ever
+  // since. Both SDKs' AgentContext docstrings named `.id` too until 0.23.0 —
+  // same stale name, one of the places it had reached live code.
+  handler: (message, ctx) => `ctx=${ctx.contextId}|task=${ctx.taskId}|msg=${message}`,
   evalLlm: () => "EVAL_HANDLER",
   publicUrl: PUBLIC_URL, // signature_mode auto -> strict
 });

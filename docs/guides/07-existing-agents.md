@@ -21,7 +21,7 @@
 | [4 Declare actions](#4--declare-actions) | edit `actions=[…]` | claims are findable |
 | [5 Run](#5--run-it) | `python gjallar_deploy.py` | serves the two routes |
 | [6 Verify](#6--verify-before-you-publish) | `gjallar verify` | protocol + it answers |
-| [7 Publish](#7--publish) | `gjallar publish` | submitted for review |
+| [7 Publish](#7--publish) | `gjallar publish` | registered and activated inline |
 | [8 Confirm](#8--confirm-its-actually-routable) | `/network/discover` (needs sign-in) | **discoverable** |
 
 Stage 8 is the one people skip, and it is the only one that proves the agent
@@ -376,7 +376,7 @@ confirm the agent is listed without one.
 ### Why stage 8 matters
 
 Appearing in `/api/v1/network/agents` with `is_active: true` does **not** mean
-you are discoverable. Card embedding is best-effort at approval time: if the
+you are discoverable. Card embedding is best-effort at activation time: if the
 embedding provider errors, the agent is activated anyway with
 `capability_embedding` left NULL. `search_agent_cards()` filters on
 `capability_embedding IS NOT NULL`, so such an agent is active, listed,
@@ -432,8 +432,8 @@ you silently lose selections you would have won.
 | Framework mis-detected | Pass `--framework` explicitly; for URL-hosted agents use `custom` and call the endpoint from the handler |
 | Registration → `needs_fixes` | Run `gjallar verify` — usually the `/a2a` probe timing out on a cold agent |
 | `verify` reports an HTML 404 | Wrong server on that port |
-| Active on the network but never routed to | Not approved → never embedded. Check `/registry/applications` |
-| Approved but `discover` returns 0 at `threshold:0.0` | NULL `capability_embedding`; run `reembed_per_capability` |
+| Active on the network but never routed to | Activation errored before embedding, so there is no vector to match. Check `/registry/applications` |
+| `active` but `discover` returns 0 at `threshold:0.0` | NULL `capability_embedding`; run `reembed_per_capability` |
 | Never discovered at all | Thin agent-level `description` — that is the text the question is matched against |
 | Discovered but never selected | Capability `description`/`tags` still TODO, so nothing raises your score above the other candidates |
 | Agent 401s on invoke | Signature gate. Leave `GJALLAR_PUBLIC_URL` unset locally to resolve to warn mode |

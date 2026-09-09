@@ -319,33 +319,6 @@ async function handleRequest(
     return;
   }
 
-  // Also serve A2A agent card for compatibility.
-  if (path === "/.well-known/agent.json") {
-    if (method !== "GET") {
-      sendJson(res, 405, { detail: "Method Not Allowed" });
-      return;
-    }
-    const card = agent.getCard(baseUrl, agent.harnessConfig?.rootPath ?? "");
-    // A2A format. The origin is read back off the card rather than rebuilt
-    // from baseUrl: getCard prefers the declared publicUrl, and the two cards
-    // must never disagree about where this agent is reached.
-    sendJson(res, 200, {
-      name: card.name,
-      description: card.description,
-      url: card.endpoints.invoke,
-      capabilities: {
-        streaming: false,
-        pushNotifications: false,
-      },
-      skills: card.capabilities.map((c) => ({
-        id: c["id"],
-        name: c["name"] ?? c["id"],
-      })),
-      version: card.version,
-    });
-    return;
-  }
-
   // -----------------------------------------------------------------
   // A2A Invoke (JSON-RPC 2.0)
   // -----------------------------------------------------------------
@@ -360,6 +333,14 @@ async function handleRequest(
 
   // All legacy REST routes (health/signal/evaluate/report) are gone —
   // liveness is a successful card fetch; everything else is server-side.
+  //
+  // That 404 also covers `/docs`, `/redoc` and `/openapi.json`. This server
+  // generates no OpenAPI document and mounts no docs routes; Python's FastAPI
+  // would serve all three unless told not to, so `create_gjallar_app` there
+  // passes `docs_url=None`. Neither SDK publishes a schema: an agent is a
+  // public endpoint, and a route nothing in the protocol reads is only ever
+  // surface to defend. If a schema route is ever added here, it must not be
+  // mounted unconditionally.
   sendJson(res, 404, { detail: "Not Found" });
 }
 

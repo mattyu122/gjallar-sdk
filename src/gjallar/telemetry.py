@@ -30,19 +30,29 @@ from uuid import UUID, uuid4
 
 import httpx
 
-# Telemetry endpoint resolution mirrors ``_api_base._api_base()`` so
-# both subsystems point at the same environment per-invocation:
-#   1. ``GJALLAR_TELEMETRY_ENDPOINT`` — explicit URL override
-#   2. ``GJALLAR_ENV=development`` — localhost shortcut
-#   3. Default — production
+from gjallar._api_base import (
+    DEVELOPMENT_API_BASE,
+    PRODUCTION_API_BASE,
+    _api_base,
+)
+
+# Telemetry does not resolve its own base URL. It CALLS ``_api_base()`` — the
+# same function ``auth.py``, ``_publish_cmd.py`` and ``cli.py`` use — and
+# appends the telemetry path, so telemetry always lands on whatever backend
+# the rest of the CLI is talking to:
+#   1. ``GJALLAR_TELEMETRY_ENDPOINT`` — explicit URL override, wins all
+#   2. everything ``_api_base()`` honours: ``GJALLAR_API_BASE``, then
+#      ``GJALLAR_ENV=development``, then the production default
 #
-# Operators who set ``GJALLAR_ENV=development`` in their shell get
-# BOTH the API client AND telemetry pointing at their local backend with
-# one env-var flip. Without it, both go to production — matching
-# ``_api_base``, which flipped to production-first in 0.20.0 because a
-# localhost default made the published CLI unusable on a fresh install.
-_DEVELOPMENT_TELEMETRY_ENDPOINT = "http://localhost:8000/api/v1/sdk/telemetry"
-_PRODUCTION_TELEMETRY_ENDPOINT = "https://api.gjallarai.com/api/v1/sdk/telemetry"
+# This module used to hand-copy steps 2-3 and, in copying them, drop
+# ``GJALLAR_API_BASE`` — the override most people reach for. Anyone pointing
+# the CLI at a private, staging or self-hosted backend that way kept posting
+# their command usage to the public production endpoint, silently, because
+# ``post_event`` swallows every failure. Do not reintroduce a local copy of
+# this order; add to ``_api_base()`` and both subsystems move together.
+_TELEMETRY_PATH = "/api/v1/sdk/telemetry"
+_DEVELOPMENT_TELEMETRY_ENDPOINT = DEVELOPMENT_API_BASE + _TELEMETRY_PATH
+_PRODUCTION_TELEMETRY_ENDPOINT = PRODUCTION_API_BASE + _TELEMETRY_PATH
 
 # Backward-compat alias for callers that imported the old name. Names *the
 # default*, so it tracks the default: production as of 0.20.0.
@@ -51,15 +61,18 @@ HTTP_TIMEOUT_S = 2.0
 
 
 def _resolve_telemetry_endpoint() -> str:
-    """Resolve the telemetry endpoint using the same rules as
-    ``gjallar._api_base._api_base()`` for symmetry. See module docstring."""
+    """Resolve the telemetry endpoint.
+
+    ``GJALLAR_TELEMETRY_ENDPOINT`` wins if set — it is the only way to send
+    telemetry somewhere other than the backend the CLI is using. Otherwise
+    the endpoint is ``_api_base()`` plus the telemetry path, so telemetry
+    follows ``GJALLAR_API_BASE`` and ``GJALLAR_ENV`` exactly like every
+    other API call. See the note above the constants.
+    """
     explicit = os.environ.get("GJALLAR_TELEMETRY_ENDPOINT")
     if explicit:
         return explicit
-    env_mode = os.environ.get("GJALLAR_ENV", "").lower()
-    if env_mode == "development":
-        return _DEVELOPMENT_TELEMETRY_ENDPOINT
-    return _PRODUCTION_TELEMETRY_ENDPOINT
+    return _api_base() + _TELEMETRY_PATH
 
 
 @dataclass(frozen=True)
@@ -152,8 +165,9 @@ def post_event(
     surface to the user. Telemetry must NEVER block or slow the CLI.
 
     Endpoint resolution (when not passed explicitly):
-    ``GJALLAR_TELEMETRY_ENDPOINT`` > ``GJALLAR_ENV=development`` >
-    production default. See ``_resolve_telemetry_endpoint`` for details.
+    ``GJALLAR_TELEMETRY_ENDPOINT`` > whatever ``_api_base()`` resolves
+    (``GJALLAR_API_BASE`` > ``GJALLAR_ENV=development`` > production).
+    See ``_resolve_telemetry_endpoint`` for details.
     """
     if not is_enabled():
         return

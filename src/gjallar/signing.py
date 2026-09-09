@@ -78,10 +78,6 @@ def _b64_decode(text: str) -> bytes:
         return base64.b64decode(text + padding)
 
 
-def _sha256_hex(body: bytes) -> str:
-    return hashlib.sha256(body).hexdigest()
-
-
 # Multicodec header for an Ed25519 public key (code 0xed, unsigned-varint
 # encoded as the two bytes 0xed 0x01). Standard DID docs that use the
 # Ed25519VerificationKey2020 type prepend this before base58btc-encoding.
@@ -113,62 +109,6 @@ def _decode_base58btc_ed25519(body: str) -> bytes:
             f"base58btc Ed25519 key decoded to {len(decoded)} bytes, expected 32"
         )
     return decoded
-
-
-def verify_signature(
-    *,
-    body: bytes,
-    signature_b64: str,
-    public_key_pem: str | None = None,
-    public_key_bytes: bytes | None = None,
-) -> SignatureVerificationResult:
-    """Verify a detached Ed25519 signature over ``body``.
-
-    Exactly one of ``public_key_pem`` or ``public_key_bytes`` must be provided.
-    ``public_key_bytes`` expects the raw 32-byte public key (Gjallar's DID
-    resolution format).
-
-    Returns :class:`SignatureVerificationResult` with ``ok=True`` iff the
-    signature is valid.  Never raises on bad signatures — callers can decide
-    whether to 401 or fall back to a warning.
-    """
-    if not _HAS_CRYPTO or Ed25519PublicKey is None:
-        return SignatureVerificationResult(
-            False, "cryptography package not installed on this agent",
-        )
-    try:
-        signature = _b64_decode(signature_b64)
-    except Exception as exc:  # noqa: BLE001
-        return SignatureVerificationResult(False, f"malformed signature: {exc}")
-
-    try:
-        if public_key_bytes is not None:
-            pubkey = Ed25519PublicKey.from_public_bytes(public_key_bytes)
-        elif public_key_pem is not None:
-            # PEM isn't native for Ed25519 raw keys; fall back to Ed25519 derived from X25519-style PEM
-            # via serialization helpers.  Most operators will just hand us the raw bytes.
-            from cryptography.hazmat.primitives.serialization import load_pem_public_key
-            loaded = load_pem_public_key(public_key_pem.encode())
-            if not isinstance(loaded, Ed25519PublicKey):
-                return SignatureVerificationResult(
-                    False, "public key PEM is not Ed25519",
-                )
-            pubkey = loaded
-        else:
-            return SignatureVerificationResult(
-                False, "no public key provided to verify_signature",
-            )
-    except Exception as exc:  # noqa: BLE001
-        return SignatureVerificationResult(False, f"bad public key: {exc}")
-
-    try:
-        pubkey.verify(signature, body)
-    except InvalidSignature:
-        return SignatureVerificationResult(False, "signature does not match body")
-    except Exception as exc:  # noqa: BLE001
-        return SignatureVerificationResult(False, f"verify raised: {exc}")
-
-    return SignatureVerificationResult(True)
 
 
 def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:

@@ -107,6 +107,13 @@ const defaultSleep = (ms: number): Promise<void> =>
  *
  * Only the word `development` selects localhost; a typo lands on production,
  * which fails visibly (a real server answers) rather than invisibly.
+ *
+ * This is the ONLY place that resolves a backend URL in this package — there
+ * is no telemetry module here to carry a second copy. Python once had one, and
+ * the copy had silently dropped `GJALLAR_API_BASE`, so operators pointed at a
+ * private backend kept posting CLI usage to public production. If a telemetry
+ * (or any other) subsystem is ever added here, call this function; do not
+ * restate the order.
  */
 export function apiBase(): string {
   const explicit = process.env["GJALLAR_API_BASE"];

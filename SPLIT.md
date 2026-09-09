@@ -10,7 +10,7 @@ the rewritten history).
 
 | Repo | Surface | Visibility |
 |------|---------|------------|
-| `gjallar-sdk` (this) | Python SDK (`gjallar` on PyPI) + examples + protocol docs (`docs/guides`, `docs/protocols`) + archived TS SDK (`legacy/`) | private repo, **public** PyPI package |
+| `gjallar-sdk` (this) | Python SDK (`gjallar` on PyPI) + TypeScript SDK (`typescript/`) + examples + protocol docs (`docs/guides`, `docs/protocols`) | private repo, **public** PyPI and npm packages |
 | `gjallar-api` | FastAPI backend: orchestrator, broadcast, registry, trust, A2A routing, migrations | private |
 | `gjallar-web` | Vite/React SPA | private |
 
@@ -25,7 +25,7 @@ the **published `gjallar` package** (pinned), so there is no live cross-repo pat
 ## Migration status
 
 Content migration is **complete and byte-verified**: all 57 SDK files from the
-monorepo (`packages/gjall/` → repo root, `sdk/typescript/` → `legacy/typescript/`)
+monorepo (`packages/gjall/` → repo root)
 are present with identical git blob hashes at the split base. No monorepo commit
 after `81efd1f` touched the SDK, so nothing is stranded upstream.
 
@@ -36,8 +36,6 @@ One thing the split dropped and has since been restored:
   on `v*` tags. Restored as `.github/workflows/ci.yml`.
 
 ## Known follow-ups
-- `legacy/typescript/` is the archived pre-0.8 TS SDK (see `legacy/typescript/ARCHIVED.md`) — not
-  published. Its monorepo CI job (`sdk-typescript`: vitest + tsc) was deliberately not restored.
 - **Lint is not yet a CI gate.** Unpinned `ruff>=0.8.0` has drifted, leaving ~75 pre-existing
   errors. Pin ruff, run `ruff check --fix`, then add the step. `gjallar-api` carries the same debt.
 - Two tests (`test_auth`, `test_telemetry` 0600-mode assertions) fail on Windows — `os.chmod`

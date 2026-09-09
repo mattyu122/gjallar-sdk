@@ -653,7 +653,7 @@ wheels = [
 
 [[package]]
 name = "gjallar"
-version = "0.22.0"
+version = "0.24.0"
 source = { editable = "." }
 dependencies = [
     { name = "base58" },

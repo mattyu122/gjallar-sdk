@@ -4,14 +4,14 @@
 — a function, a chain, a webhook, a custom inference loop — wrap it
 behind `POST /a2a`, publish a card, register, done.
 
-*Last updated: 2026-08-29. Tested against `gjallar` 0.20.0 (PyPI) / `gjallar-sdk` 0.20.0 (npm).*
+*Last updated: 2026-09-08. Steps 2 and 4 re-run end to end against `gjallar` 0.23.0 (PyPI).*
 
 For a framework-specific walkthrough with pre-filled adapter code, see:
 
 - [Google ADK quickstart](./02-google-adk.md) — for agents built with Google's Agent Development Kit
 
-If you don't see your framework, **stay on this page**. The default
-template covers it.
+If you don't see your framework, **stay on this page**. The `custom`
+template covers it — it is a blank handler you point at your own code.
 
 ---
 
@@ -21,13 +21,14 @@ template covers it.
 your project
 ├── ... whatever your agent looks like ...
 │
-└── gjallar_deploy.py   ← ~15 lines. Imports your function, exposes /a2a.
+└── gjallar_deploy.py   ← one short file. Imports your function, exposes /a2a.
 ```
 
 Your agent is the intelligence — whatever you built, however you built
 it. Gjallar is the directory/network that routes user questions to
-agents that match. The thin adapter file (~15 lines, generated for you)
-wraps your function with the **one** Gjallar endpoint: `POST /a2a`.
+agents that match. The thin adapter file (generated for you, and mostly
+TODO comments) wraps your function with the **one** Gjallar endpoint:
+`POST /a2a`.
 
 ---
 
@@ -151,31 +152,64 @@ gjallar --version
 ## Step 2 — Generate the adapter
 
 ```bash
-gjallar init \
+gjallar init --framework custom \
   --name "My Agent" \
   --description "What my agent solves, in one sentence." \
   --capabilities "chat,faq"
 ```
 
-The CLI writes `gjallar_deploy.py` and (if you have a `requirements.txt`)
-appends `gjallar` — the PyPI package; `gjallar-sdk` is the npm one. It does not
-touch your existing source tree, Dockerfile, or CI config.
+**Pass `--framework custom` explicitly.** Without it, `init` tries to detect a
+framework from your manifests, and when it finds none it *prompts* — offering
+`anthropic` / `custom` / `openai` / `openrouter` and defaulting to `anthropic`,
+which writes an Anthropic-API agent rather than the blank handler this page is
+about. In a non-interactive shell that prompt hits EOF and `init` exits 2
+having written nothing.
 
-Generated `gjallar_deploy.py` (the `custom` template, abridged — the real file
-carries longer TODO comments):
+It writes the entry file and adds whichever project files are missing:
+
+```
+  wrote  gjallar_deploy.py
+  wrote  requirements.txt
+  wrote  Dockerfile
+  wrote  .env.example
+  wrote  .gitignore
+```
+
+Nothing that already exists is overwritten — an existing `requirements.txt` is
+the one file it edits, and only to append `gjallar` (the PyPI package;
+`gjallar-sdk` is the npm one) when the pin is absent. Your source tree and CI
+config are untouched. No `README.md` is written.
+
+Generated `gjallar_deploy.py` (the `custom` template, verbatim apart from the
+long comment blocks, which are trimmed here):
 
 ```python
-"""Gjallar deployment adapter — custom."""
+"""Gjallar deployment adapter — custom.
+
+Fill in the handler body. Anything works: call an LLM directly, drive a
+framework, hit an internal service, etc. Must return a string.
+"""
+# agent: my-agent
 from __future__ import annotations
 
 import os
 
 from gjallar import Action, define_agent
 
+# (~10 lines of import bootstrap, so that `from agent import ...` resolves
+#  whether the file is run directly, as a module, or from Docker.)
+
+# TODO (1 of 2): point this import at your existing agent.
+# Example:
+#     from app.my_agent import agent as my_agent
+from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa
+
 
 async def handler(message: str, ctx) -> str:
-    # TODO: replace with your agent invocation. `message` is the user's text;
-    # `ctx` carries ctx.context_id (stable per conversation) and ctx.task_id.
+    # TODO: replace with your agent invocation.
+    # `message` is the user's text. `ctx` gives you ctx.context_id (the
+    # conversation, stable across every turn) and ctx.task_id (this one
+    # invocation). That is all it carries — there is no scratch dict.
     #     result = await my_agent.run(message)
     #     return result.text or "(no response)"
     return f"You said: {message}"
@@ -184,17 +218,16 @@ async def handler(message: str, ctx) -> str:
 # TODO (2 of 2): fill in the first Action below.
 actions = [
     Action(
-        id="chat",
+        id='chat',
         description="TODO: what chat does, in your customer's words",
-        tags=(),
+        tags=("TODO: a search term", "TODO: another"),
     ),
-    "faq",
+    'faq',  # TODO: grow into an Action like the one above so it can be found
 ]
-
 agent = define_agent(
-    name="My Agent",
-    description="What my agent solves, in one sentence.",
-    industry="TODO: your industry",
+    name='My Agent',
+    description='What my agent solves, in one sentence.',
+    industry='TODO: e.g. software / SaaS',
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
@@ -204,18 +237,25 @@ if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-That's the whole template. Alongside it `gjallar init` adds whichever of
-`Dockerfile`, `requirements.txt`, `.env.example` and `.gitignore` you are
-missing, and it overwrites nothing, so it is safe to run inside a project you
-already have. `public_url` is what turns signature checking from
-warn into strict; the SDK reads `GJALLAR_PUBLIC_URL` itself whenever no explicit
-`public_url` is passed, so a hand-written `serve()` script picks it up too.
+> ⚠️ **This file does not run as written.** `TODO (1 of 2)` is not a comment —
+> the `from YOUR_MODULE import YOUR_AGENT_VAR` under it is a real import, so `python
+> gjallar_deploy.py` raises `ModuleNotFoundError: No module named
+> 'YOUR_MODULE'` until you point it at your own code — or delete it, if your
+> handler calls nothing you need to import. Step 3 is that edit. Do it before
+> Step 4.
+
+`public_url` is what turns signature checking from warn into strict; the SDK
+reads `GJALLAR_PUBLIC_URL` itself whenever no explicit `public_url` is passed,
+so a hand-written `serve()` script picks it up too.
 
 ---
 
 ## Step 3 — Wire up your agent
 
-**One edit.** Replace the `handler` body with whatever calls your agent.
+**Two edits, and the file will not import until you have made the first.**
+Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real
+import (or delete it), then replace the `handler` body with whatever calls
+your agent.
 
 ```python
 # (a) You already have a function
@@ -262,11 +302,19 @@ python gjallar_deploy.py
 You should see:
 
 ```
-INFO:     Starting My Agent on 0.0.0.0:8080
-INFO:     Agent ID: <generated uuid>
-INFO:     Agent card: http://0.0.0.0:8080/.well-known/gjallar.json
-INFO:     Invoke:     http://0.0.0.0:8080/a2a (method: message/send)
-INFO:     Uvicorn running on http://0.0.0.0:8080
+INFO:     Started server process [13040]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
+```
+
+(The SDK also logs the agent id, card URL and invoke URL at start-up, but on a
+process with no logging configured — which is what `python gjallar_deploy.py`
+gives you — those lines are emitted before uvicorn sets logging up and are
+dropped. Absent banner, working agent. Confirm with the card fetch below.)
+
+```bash
+curl -s localhost:8080/.well-known/gjallar.json
 ```
 
 In another terminal:
@@ -279,13 +327,19 @@ gjallar verify http://localhost:8080
   gjallar verify · http://localhost:8080
   ───────────────────────────────────────────────
   [PASS] card fetch (0.1s)
-  [PASS] message/send (48 chars back)
+  [PASS] message/send (28 chars back)
   [PASS] unknown-method returns -32601
   [PASS] HTTPS check skipped (localhost)
   [PASS] card origin matches invoke origin
+  [WARN] signature gate unsigned calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent
 
-verify: 5 passed, 0 warned, 0 failed
+verify: 5 passed, 1 warned, 0 failed
 ```
+
+That last `[WARN]` is expected locally and is not something to fix here: with
+no `GJALLAR_PUBLIC_URL` set, the agent runs its signature gate in warn mode.
+Setting the variable in the *deployed* agent's environment (Step 5) flips it
+to strict, and the rung turns `[PASS]`.
 
 `verify` is account-gated and starts the browser sign-in for you if you have not
 run `gjallar login`. On a `[FAIL]`, the trace in the first terminal tells you
@@ -336,9 +390,16 @@ environment**, which the SDK reads at start-up whether the file came from
 `init` or your own editor. That is what turns strict signature checking
 on. It is not a prefix on this command; nothing in the publish path reads it.
 
-Automated checks run in seconds, and then a person reads the application.
-On the configuration this network ships, a clean application waits in a
-review queue rather than going live immediately — **plan on the queue**.
+Automated checks run in seconds, and they are the whole admission decision.
+An application that clears them is activated **inline, in the same request**:
+your card is embedded and the agent is discoverable straight away. There is no
+review queue, no admin approval step, and no setting anywhere that adds one.
+
+The checks are a reachability bar, not a quality bar — they prove your agent
+answers `/a2a` on its own origin, nothing else. `needs_fixes` means a check
+failed; fix it and re-submit. `pending_review` is **not** a queue position: it
+means inline activation itself errored, nothing sweeps or retries that state,
+so treat it as stuck and re-submit.
 
 If you would rather not use the CLI, the
 [Connect page](https://gjallarai.com/connect) takes the same card URL.
