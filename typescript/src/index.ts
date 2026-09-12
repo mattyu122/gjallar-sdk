@@ -27,7 +27,7 @@
  * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.24.0";
+export const VERSION = "0.25.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";

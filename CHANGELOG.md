@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.25.0 — one listing per agent, and verify stops blaming the agent (2026-09-12)
+
+`gjallar publish` used to submit unconditionally. Nothing on either side of the
+wire checked whether this agent was already registered, so publishing twice
+produced two live listings for one deployed service — and the second was named
+after its own URL, because the listing name defaulted to the url instead of the
+name on your card.
+
+It now asks first and refuses, printing the listing you already have.
+`--republish` creates a second one deliberately. The match is on the card URL
+AND the agent's name: redeploying moves the URL, so a URL-only rule would list
+one agent twice at two addresses. A DIFFERENT agent under the same account is
+untouched — running several is the normal case.
+
+`gjallar verify` reported `[FAIL] message/send status 401` against a correctly
+configured agent. The agent was right and the checker was wrong: verify holds no
+signing key, so an agent that requires signed calls refuses it by design. Both
+checks now read `error.data.reason`. Only a refusal that names the missing
+signature counts as a working gate; a 401 carrying no Gjallar error envelope is
+something in front of your agent refusing everyone, which previously rendered as
+healthy. The reply check reports "not tested" rather than "failed", and says
+plainly that nothing in the run proves your handler answers.
+
+Check names are plain English, and a clean run ends by handing back your card
+URL in the shape the publish form wants.
+
+BREAKING for scripts: `publish` exits 1 on an already-registered agent, and a
+bare 401 now fails `verify` where it used to pass.
+
 ## 0.24.0 — four routes nobody read are gone (2026-09-09)
 
 An agent built by this SDK used to answer on six HTTP routes. Three of them
