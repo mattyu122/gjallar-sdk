@@ -130,7 +130,11 @@ npm:publish:
     # (no checkout available here by design). npm:test already compared the
     # tag against package.json; this catches an artifact/tag mismatch too.
     - |
-      expected="typescript/gjallar-sdk-${CI_COMMIT_TAG#ts-v}.tgz"
+      # "./" is load-bearing: npm reads a bare `foo/bar` argument as a
+      # GitHub owner/repo shorthand, so `npm publish typescript/x.tgz`
+      # went looking for github.com/typescript/x.tgz.git and failed with
+      # exit 128 on ts-v0.25.0. A path npm cannot mistake for a repo.
+      expected="./typescript/gjallar-sdk-${CI_COMMIT_TAG#ts-v}.tgz"
       if [ ! -f "$expected" ]; then
         echo "expected artifact ${expected} not found for tag ${CI_COMMIT_TAG}" >&2
         ls -la typescript/ >&2 || true
