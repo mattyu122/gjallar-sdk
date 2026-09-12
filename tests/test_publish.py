@@ -533,3 +533,22 @@ def test_an_unreadable_card_does_not_match_by_name(monkeypatch):
     assert _publish_cmd.existing_registration(
         "https://new.example.com", "me@co.com", agent_name="", http_get=get
     ) is None
+
+
+def test_the_declared_version_matches_the_packaged_one():
+    """A lying __version__ defeats every client-side update check.
+
+    0.25.0 shipped reporting "0.24.0" because the bump touched pyproject.toml
+    and package.json but not this constant.
+    """
+    import pathlib
+    import re
+
+    import gjallar
+
+    root = pathlib.Path(gjallar.__file__).resolve().parents[2]
+    pyproject = (root / "pyproject.toml").read_text()
+    packaged = re.search(r'^version = "([^"]+)"', pyproject, re.M).group(1)
+    assert gjallar.__version__ == packaged, (
+        f"__init__.py says {gjallar.__version__}, pyproject.toml says {packaged}"
+    )
