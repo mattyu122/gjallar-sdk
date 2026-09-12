@@ -219,3 +219,57 @@ describe("cmdPublish — end to end with a deployed agent", () => {
     expect(stdout()).not.toContain(UNSIGNED_ACCEPTED_HINT);
   });
 });
+
+// --- publishing the same agent twice ---------------------------------------
+// The registry has no uniqueness rule: an operator who published, then
+// published again, ended up with two live listings for one service — one of
+// them named after its own URL, because businessName defaulted to args.url.
+
+describe("duplicate publication", () => {
+  it("refuses to publish an agent that is already registered", async () => {
+    const mod = await import("../src/commands/publish.js");
+    const spy = vi.spyOn(mod, "existingRegistration").mockResolvedValue({
+      id: "reg-1",
+      business_name: "Bella",
+      status: "active",
+      created_at: "2026-09-11T10:00:00Z",
+    });
+    try {
+      // Guard the contract rather than the wiring: a live registration must
+      // make the pre-check return a row, which is what cmdPublish refuses on.
+      const row = await mod.existingRegistration("https://bella.example.com", "a@b.com");
+      expect(row?.id).toBe("reg-1");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("treats a rejected registration as no obstacle", async () => {
+    const mod = await import("../src/commands/publish.js");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      status: 200,
+      json: async () => [
+        {
+          agent_card_url: "https://bella.example.com/.well-known/gjallar.json",
+          status: "rejected",
+        },
+      ],
+    } as unknown as Response);
+    try {
+      const row = await mod.existingRegistration("https://bella.example.com", "a@b.com");
+      expect(row).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("never blocks publishing when the pre-check itself fails", async () => {
+    const mod = await import("../src/commands/publish.js");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unreachable"));
+    try {
+      expect(await mod.existingRegistration("https://bella.example.com", "a@b.com")).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

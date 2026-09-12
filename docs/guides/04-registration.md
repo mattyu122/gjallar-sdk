@@ -168,6 +168,12 @@ Two things have to be true before you publish, and the order matters:
    unsigned calls from anyone who finds your URL are rejected. It is not a
    prefix on the publish command — nothing in the publish path reads it.
 
+   Once it is set, `gjallar verify` can no longer test whether your handler
+   replies: it has no signing key, so your agent turns it away exactly as it
+   would turn away a stranger. Verify reports that check as not tested. That
+   is the correct outcome, not a fault — but it does mean you should exercise
+   the reply locally, before setting the variable.
+
 Then:
 
 ```bash

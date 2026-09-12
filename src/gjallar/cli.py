@@ -630,7 +630,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     publish_p.add_argument("url", help="base URL of the running agent")
     publish_p.add_argument("--email", required=True, help="contact email for the registration")
-    publish_p.add_argument("--business", help="business name (default: the url)")
+    publish_p.add_argument(
+        "--business", help="listing name (default: the name on the agent's card)"
+    )
+    publish_p.add_argument(
+        "--republish",
+        action="store_true",
+        help="create a SECOND listing for an agent that is already registered",
+    )
     from gjallar._publish_cmd import cmd_publish
     publish_p.set_defaults(func=cmd_publish)
 

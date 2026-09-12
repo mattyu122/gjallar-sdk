@@ -42,6 +42,7 @@ import argparse
 import shlex
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 # Threshold table:
@@ -69,12 +70,36 @@ _SEND_TIMEOUT_S = 30
 # agent we understand".
 _UNSIGNED_REJECTED = (401, 403)
 
+# Column the detail text starts at — the longest check name plus the tag.
+_DETAIL_COL = 48
+
+# The one refusal that means the agent's own gate did its job. Every other
+# reason string reaches this probe only if something ahead of the gate is
+# broken, and an absent reason means the refusal never came from a Gjallar
+# agent at all. See ``harness/signature.py`` — an unsigned call short-circuits
+# at the ``if not proof`` branch, so no other reason is reachable from here.
+GATE_HEALTHY_REASON = "missing_proof"
+
+# Display names. Each says what the developer gets, not what was measured:
+# error codes and protocol nouns belong in the detail line, where someone
+# debugging will look, and nowhere near the name someone is skimming.
+N_CARD = "agent card loads"
+N_REPLY = "replies to a real message"
+N_PROTO = "speaks the Gjallar protocol"
+N_HTTPS = "served over HTTPS"
+N_ORIGIN = "card points back to this same address"
+N_GATE = "who can call your agent"
+
 UNSIGNED_ACCEPTED_HINT = (
-    "unsigned calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent"
+    "anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls"
 )
 UNSIGNED_TIMED_OUT_HINT = (
-    "unsigned probe timed out — could not tell whether the gate is enforced"
+    "no answer in time — could not tell who is allowed to call it"
 )
+GATE_NO_ENVELOPE_HINT = (
+    "nobody — something in front of the agent refused us, not the agent itself"
+)
+REPLY_UNTESTED_HINT = "NOT TESTED — this agent only accepts signed calls"
 
 
 def unsigned_send_payload() -> dict:
@@ -99,15 +124,54 @@ def unsigned_send_payload() -> dict:
     }
 
 
-def probe_unsigned_send(
-    base: str, *, http_post: Callable[..., object] | None = None,
-) -> int | None:
-    """POST one unsigned ``message/send`` to ``base/a2a``; return its HTTP status.
+@dataclass(frozen=True)
+class GateProbe:
+    """What one unsigned call learned: the status, and who answered it.
 
-    Returns ``None`` when the agent could not be reached at all — that is the
-    card-fetch rung's finding, not this one's. ``http_post(url, json=...,
-    timeout=...)`` is injectable so publish and verify share one probe and
-    both stay unit-testable without a network.
+    ``reason`` is ``error.data.reason`` from the agent's own rejection body,
+    and ``None`` when the response carried no Gjallar error envelope. That
+    distinction is the whole point of the type: a bare 401 cannot tell an
+    agent's own signature check apart from a load balancer refusing every
+    caller before the agent is reached, and those two need opposite advice.
+    """
+
+    status: int | None
+    reason: str | None = None
+
+
+def gate_reason(response) -> str | None:
+    """Dig ``error.data.reason`` out of a response, or ``None``.
+
+    Every access is defensive: this runs on whatever a stranger's
+    infrastructure returned, which may be HTML, empty, or JSON of an entirely
+    different shape. Any surprise means "no Gjallar envelope here", which is
+    itself the finding — never an exception.
+    """
+    try:
+        body = response.json()
+    except Exception:  # noqa: BLE001 — a non-JSON body is a finding, not a crash
+        return None
+    if not isinstance(body, dict):
+        return None
+    err = body.get("error")
+    if not isinstance(err, dict):
+        return None
+    data = err.get("data")
+    if not isinstance(data, dict):
+        return None
+    reason = data.get("reason")
+    return reason if isinstance(reason, str) and reason else None
+
+
+def probe_gate(
+    base: str, *, http_post: Callable[..., object] | None = None,
+) -> GateProbe:
+    """POST one unsigned ``message/send`` to ``base/a2a`` and read the refusal.
+
+    A ``status`` of ``None`` means the agent could not be reached at all —
+    that is the card-fetch rung's finding, not this one's. ``http_post(url,
+    json=..., timeout=...)`` is injectable so publish and verify share one
+    probe and both stay unit-testable without a network.
     """
     import httpx
 
@@ -119,16 +183,32 @@ def probe_unsigned_send(
             timeout=_SEND_TIMEOUT_S,
         )
     except httpx.HTTPError:
-        return None
-    return getattr(resp, "status_code", None)
+        return GateProbe(None)
+    return GateProbe(getattr(resp, "status_code", None), gate_reason(resp))
 
 
-def signature_gate_verdict(
-    status: int | None, *, card_fetched: bool,
-) -> tuple[str, str]:
-    """Map an unsigned-probe status to a verify ``(status, detail)`` pair.
+def probe_unsigned_send(
+    base: str, *, http_post: Callable[..., object] | None = None,
+) -> int | None:
+    """The status alone, for callers that do not need to know why.
 
-    A strict gate rejects before dispatch, so 401/403 is the only PASS. A 200
+    ``gjallar publish`` asks this probe one question — did the agent answer a
+    caller who proved nothing? — so it keeps the narrow view.
+    """
+    return probe_gate(base, http_post=http_post).status
+
+
+def signature_gate_verdict(probe, *, card_fetched: bool) -> tuple[str, str]:
+    """Map an unsigned probe to a verify ``(status, detail)`` pair.
+
+    ``probe`` is a :class:`GateProbe`; a bare status is still accepted so an
+    older caller keeps working, but it can never earn a PASS — without the
+    body there is no way to know the agent refused us rather than a proxy.
+
+    A strict gate rejects before dispatch, so 401/403 that NAMES the missing
+    signature is the only PASS. The same status with any other reason means
+    the gate is answering wrongly, and with no reason at all means something
+    ahead of the agent is answering instead. A 200
     is the agent answering a caller who proved nothing — a WARN rather than a
     FAIL because a local ``gjallar dev`` run legitimately runs in warn mode.
 
@@ -139,14 +219,26 @@ def signature_gate_verdict(
     verify to exit 1 on timing alone. Only when the card fetch also failed is
     the agent really unreachable.
     """
+    status, reason = (probe.status, probe.reason) if isinstance(
+        probe, GateProbe
+    ) else (probe, None)
     if status in _UNSIGNED_REJECTED:
-        return "PASS", "strict — unsigned calls rejected"
+        if reason == GATE_HEALTHY_REASON:
+            return "PASS", "only the Gjallar network — it turned us away"
+        if reason:
+            # A Gjallar envelope, but refusing for a cause an unsigned caller
+            # cannot have triggered. The gate is answering, and answering
+            # wrongly — a signed call from the network would fare no better.
+            return "FAIL", f"the gate is misconfigured: {reason}"
+        return "FAIL", GATE_NO_ENVELOPE_HINT
     if status == 200:
         return "WARN", UNSIGNED_ACCEPTED_HINT
     if status is None:
         if card_fetched:
             return "WARN", UNSIGNED_TIMED_OUT_HINT
         return "FAIL", "agent unreachable"
+    if reason:
+        return "FAIL", f"the gate is misconfigured: {reason} (status {status})"
     return "FAIL", f"status {status}"
 
 
@@ -210,7 +302,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     base = args.url.rstrip("/")
     print(f"\n  gjallar verify · {base}")
-    print("  ───────────────────────────────────────────────")
+    print("  " + "─" * 62)
 
     results: list[tuple[str, str, str]] = []
 
@@ -226,7 +318,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
         results.append((status, name, detail))
         line = f"  [{status}] {name}"
         if detail:
-            line = f"{line} {detail}"
+            # Pad to a fixed column so the names form one scannable column
+            # and the details another. Unpadded, "replies to a real message
+            # NOT TESTED" reads as a single run-on phrase.
+            line = f"{line.ljust(_DETAIL_COL)} {detail}"
         print(line)
 
     def _note_html_404(response) -> None:
@@ -245,32 +340,32 @@ def cmd_verify(args: argparse.Namespace) -> int:
         elapsed = time.monotonic() - t0
         _note_html_404(r)
         if r.status_code != 200:
-            emit("FAIL", "card fetch", f"({elapsed:.1f}s) status {r.status_code}")
+            emit("FAIL", N_CARD, f"({elapsed:.1f}s) status {r.status_code}")
         else:
             try:
                 parsed = r.json()
             except ValueError as exc:
-                emit("FAIL", "card fetch", f"({elapsed:.1f}s) invalid JSON: {exc}")
+                emit("FAIL", N_CARD, f"({elapsed:.1f}s) invalid JSON: {exc}")
                 parsed = None
             if parsed is not None:
                 if "endpoints" not in parsed or "invoke" not in parsed.get("endpoints", {}):
-                    emit("FAIL", "card fetch", "(missing endpoints.invoke)")
+                    emit("FAIL", N_CARD, "(missing endpoints.invoke)")
                 else:
                     # Store the parsed card for downstream origin check on
                     # any non-FAIL outcome (PASS or WARN). Only a hard FAIL
                     # leaves card_body unset so origin-match is skipped.
                     if elapsed > _CARD_FAIL_S:
-                        emit("FAIL", "card fetch", f"({elapsed:.1f}s - exceeds {_CARD_FAIL_S}s budget)")
+                        emit("FAIL", N_CARD, f"({elapsed:.1f}s - exceeds {_CARD_FAIL_S}s budget)")
                     else:
                         card_body = parsed
                         if elapsed > _CARD_WARN_S:
-                            emit("WARN", "card fetch", f"({elapsed:.1f}s - slow)")
+                            emit("WARN", N_CARD, f"({elapsed:.1f}s - slow)")
                         elif elapsed > _CARD_OK_S:
-                            emit("WARN", "card fetch", f"({elapsed:.1f}s)")
+                            emit("WARN", N_CARD, f"({elapsed:.1f}s)")
                         else:
-                            emit("PASS", "card fetch", f"({elapsed:.1f}s)")
+                            emit("PASS", N_CARD, f"({elapsed:.1f}s)")
     except httpx.HTTPError as exc:
-        emit("FAIL", "card fetch", f"{type(exc).__name__}: {exc}")
+        emit("FAIL", N_CARD, f"{type(exc).__name__}: {exc}")
 
     # --- 2. message/send ---------------------------------------------------
     try:
@@ -292,8 +387,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
             timeout=_SEND_TIMEOUT_S,
         )
         _note_html_404(r)
-        if r.status_code != 200:
-            emit("FAIL", "message/send", f"status {r.status_code}")
+        if (
+            r.status_code in _UNSIGNED_REJECTED
+            and gate_reason(r) == GATE_HEALTHY_REASON
+        ):
+            # The agent named the missing signature, so this is its own gate
+            # doing its job. verify carries no signing key and never can, so
+            # the handler is unreachable from here — untested, not broken.
+            emit("SKIP", N_REPLY, REPLY_UNTESTED_HINT)
+        elif r.status_code != 200:
+            emit("FAIL", N_REPLY, f"status {r.status_code}")
         else:
             # Defensive JSON parse: a 200 OK can still carry an HTML
             # body if the operator pointed verify at the wrong port
@@ -301,16 +404,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
             try:
                 body = r.json()
             except ValueError as exc:
-                emit("FAIL", "message/send", f"non-JSON response: {exc}")
+                emit("FAIL", N_REPLY, f"non-JSON response: {exc}")
                 body = None
             if body is not None:
                 if body.get("jsonrpc") != "2.0":
-                    emit("FAIL", "message/send", "response not JSON-RPC 2.0")
+                    emit("FAIL", N_REPLY, "response not JSON-RPC 2.0")
                 elif "error" in body:
                     err = body["error"]
-                    emit("FAIL", "message/send", f"JSON-RPC error {err.get('code')}: {err.get('message')}")
+                    emit("FAIL", N_REPLY, f"JSON-RPC error {err.get('code')}: {err.get('message')}")
                 elif "result" not in body:
-                    emit("FAIL", "message/send", "response has neither result nor error")
+                    emit("FAIL", N_REPLY, "response has neither result nor error")
                 else:
                     # The shape being right is not the same as the agent
                     # having answered. This is the one thing verify can
@@ -321,16 +424,16 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     # reports facts rather than inventing a new refusal.
                     reply = _extract_reply(body)
                     if reply.strip():
-                        emit("PASS", "message/send", f"({len(reply)} chars back)")
+                        emit("PASS", N_REPLY, f"({len(reply)} chars back)")
                     else:
                         emit(
                             "WARN",
-                            "message/send",
+                            N_REPLY,
                             "answered with an empty reply — the endpoint is "
                             "up but returned no text",
                         )
     except httpx.HTTPError as exc:
-        emit("FAIL", "message/send", f"{type(exc).__name__}: {exc}")
+        emit("FAIL", N_REPLY, f"{type(exc).__name__}: {exc}")
 
     # --- 3. unknown method must return -32601 -----------------------------
     #        (The 0.7.x ``agenthub/self_evaluate`` probe slot is gone in
@@ -353,41 +456,41 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if r.status_code != 200:
             emit(
                 "FAIL",
-                "unknown-method returns -32601",
+                N_PROTO,
                 f"status {r.status_code} (expected 200 with JSON-RPC error body)",
             )
         else:
             try:
                 body = r.json()
             except ValueError as exc:
-                emit("FAIL", "unknown-method returns -32601", f"non-JSON response: {exc}")
+                emit("FAIL", N_PROTO, f"non-JSON response: {exc}")
                 body = None
             if body is not None:
                 if body.get("error", {}).get("code") == -32601:
-                    emit("PASS", "unknown-method returns -32601", "")
+                    emit("PASS", N_PROTO, "")
                 else:
-                    emit("FAIL", "unknown-method returns -32601", f"got {body!r}")
+                    emit("FAIL", N_PROTO, f"got {body!r}")
     except httpx.HTTPError as exc:
-        emit("FAIL", "unknown-method returns -32601", f"{type(exc).__name__}: {exc}")
+        emit("FAIL", N_PROTO, f"{type(exc).__name__}: {exc}")
 
     # --- 4. HTTPS + origin -------------------------------------------------
     if _is_localhost(base):
-        emit("PASS", "HTTPS check skipped (localhost)", "")
+        emit("PASS", N_HTTPS, "skipped — localhost")
     elif not base.startswith("https://"):
-        emit("FAIL", "HTTPS required for remote agents", "")
+        emit("FAIL", N_HTTPS, "a remote agent must use https")
     else:
-        emit("PASS", "HTTPS check", "")
+        emit("PASS", N_HTTPS, "")
 
     if card_body is not None:
         invoke_url = card_body["endpoints"]["invoke"]
         if _origin(invoke_url) != _origin(base):
             emit(
                 "FAIL",
-                "card origin matches invoke origin",
+                N_ORIGIN,
                 f"card_url={_origin(base)} invoke={_origin(invoke_url)}",
             )
         else:
-            emit("PASS", "card origin matches invoke origin", "")
+            emit("PASS", N_ORIGIN, "")
 
     # --- 5. signature gate -------------------------------------------------
     # Does the agent reject a call that carries no invocation proof? This is
@@ -396,26 +499,55 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # fetched card tells the verdict the agent is reachable, so a silent probe
     # is graded as a timeout rather than as an unreachable agent.
     gate_status, gate_detail = signature_gate_verdict(
-        probe_unsigned_send(base), card_fetched=card_body is not None,
+        probe_gate(base), card_fetched=card_body is not None,
     )
-    emit(gate_status, "signature gate", gate_detail)
+    emit(gate_status, N_GATE, gate_detail)
 
     n_pass = sum(1 for s, _, _ in results if s == "PASS")
     n_warn = sum(1 for s, _, _ in results if s == "WARN")
     n_fail = sum(1 for s, _, _ in results if s == "FAIL")
+    n_skip = sum(1 for s, _, _ in results if s == "SKIP")
+    untested = any(s == "SKIP" and name == N_REPLY for s, name, _ in results)
     print()
-    print(f"verify: {n_pass} passed, {n_warn} warned, {n_fail} failed")
+    # The verdict word comes first: the last line of a long run is the one a
+    # tired reader actually sees, and a bare tally makes them do arithmetic
+    # to find out whether they are in trouble.
+    verdict = (
+        "PROBLEMS FOUND" if n_fail
+        else "worth a look" if n_warn
+        else "no problems found"
+    )
+    counts = f"{n_pass} ok"
+    if n_skip:
+        counts += f", {n_skip} not tested"
+    if n_warn:
+        counts += f", {n_warn} worth a look"
+    counts += f", {n_fail} failed"
+    print(f"verify: {verdict} · {counts}")
+
+    if untested:
+        print()
+        print("  Not tested: your agent accepts only calls signed by the Gjallar")
+        print("  network, and this command has no signing key — so our message")
+        print("  never reached your handler. That is the correct setting for a")
+        print("  deployed agent. But nothing above tells you whether your handler")
+        print("  actually answers; do not read the ok's as if it did.")
+        print()
+        print("  To prove that yourself, run the same build with no public URL,")
+        print("  which leaves the signature requirement off:")
+        print("    PORT=8088 python gjallar_deploy.py")
+        print("    gjallar verify http://localhost:8088")
 
     # When card fetch + message/send both fail with the most common
     # symptom (non-200 / non-JSON response), the operator's agent
     # almost certainly isn't running at the URL they passed. Print a
     # one-line hint instead of leaving them to puzzle out the trace.
     card_failed = any(
-        s == "FAIL" and "card fetch" in name
+        s == "FAIL" and N_CARD in name
         for s, name, _ in results
     )
     invoke_failed = any(
-        s == "FAIL" and name == "message/send"
+        s == "FAIL" and name == N_REPLY
         for s, name, _ in results
     )
     if card_failed and invoke_failed:
@@ -464,5 +596,19 @@ def cmd_verify(args: argparse.Namespace) -> int:
             print( "        single-terminal alternative (background the process):")
             print( "          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
             print(f"          sleep 2 && gjallar verify {base_q}")
+
+    if n_fail == 0 and card_body is not None:
+        base_q = shlex.quote(base)
+        print()
+        print("  ready to publish")
+        print()
+        print("    paste this card URL at https://gjallarai.com/connect")
+        print(f"      {base}/.well-known/gjallar.json")
+        print()
+        print("    or from this terminal — note this puts you live:")
+        print(f"      gjallar publish {base_q} --email you@example.com")
+        print()
+        print("    (the form wants the card URL above; the command wants the")
+        print("     base URL — they are deliberately different)")
 
     return 0 if n_fail == 0 else 1

@@ -61,7 +61,7 @@ commands:
       check a running agent for Gjallar compliance
   spec
       print the Gjallar protocol spec (implement Gjallar in any language)
-  publish <url> --email EMAIL [--business NAME]
+  publish <url> --email EMAIL [--business NAME] [--republish]
       register the agent with the capabilities it declares
 `;
 
@@ -179,7 +179,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     }
     if (cmd === "publish") {
       const { positionals, opts } = parseOptions(rest, {
-        booleans: [],
+        booleans: ["--republish"],
         values: ["--email", "--business"],
         maxPositionals: 1,
       });
@@ -191,6 +191,7 @@ export async function main(argv: readonly string[]): Promise<number> {
         url,
         email,
         business: typeof opts["--business"] === "string" ? opts["--business"] : null,
+        republish: opts["--republish"] === true,
       });
     }
   } catch (exc) {

@@ -19,6 +19,7 @@ import pytest
 from gjallar import _verify_cmd
 from gjallar._verify_cmd import (
     UNSIGNED_TIMED_OUT_HINT,
+    GateProbe,
     probe_unsigned_send,
     signature_gate_verdict,
     unsigned_send_payload,
@@ -63,9 +64,27 @@ def _agent(base: str, *, unsigned_status: int = 200, unsigned_hangs: bool = Fals
             if body.get("id") == "verify-unsigned":
                 if unsigned_hangs:
                     raise httpx.ReadTimeout("brain still thinking")
-                return httpx.Response(
-                    unsigned_status, json={"error": "unsigned"} if unsigned_status != 200 else ok_reply,
+                if unsigned_status == 200:
+                    return httpx.Response(200, json=ok_reply)
+                # Model the real refusal, not a placeholder: a Gjallar agent
+                # names the missing signature in error.data.reason, and that
+                # naming is the only thing separating its gate from a proxy
+                # that refuses everyone. A mock that omits it cannot tell the
+                # two apart, which is exactly the bug this rung now catches.
+                body = (
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "verify-unsigned",
+                        "error": {
+                            "code": -32001,
+                            "message": "request carried no invocationProof",
+                            "data": {"reason": "missing_proof"},
+                        },
+                    }
+                    if unsigned_status in (401, 403)
+                    else {"error": "unsigned"}
                 )
+                return httpx.Response(unsigned_status, json=body)
             if body.get("method") == "message/send":
                 return httpx.Response(200, json=ok_reply)
             return httpx.Response(
@@ -98,16 +117,46 @@ def _run_verify(base: str, handler, capsys):
 
 
 @pytest.mark.parametrize("status", [401, 403])
-def test_rejection_is_the_pass(status):
-    assert signature_gate_verdict(status, card_fetched=True) == (
-        "PASS", "strict — unsigned calls rejected",
+def test_rejection_naming_the_missing_signature_is_the_pass(status):
+    """Only a refusal the AGENT explains counts as a working gate."""
+    verdict, detail = signature_gate_verdict(
+        GateProbe(status, "missing_proof"), card_fetched=True,
     )
+    assert verdict == "PASS"
+    assert "Gjallar network" in detail
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_bare_rejection_is_not_proof_of_a_gate(status):
+    """A proxy that refuses everyone looks identical on the status line.
+
+    Cloudflare Access, an ALB listener rule or basic auth left on the route
+    all answer 401 without a Gjallar error envelope. Grading that as a
+    working signature gate reports a healthy agent the network cannot reach
+    at all — the agent never even sees the request.
+    """
+    verdict, detail = signature_gate_verdict(GateProbe(status, None), card_fetched=True)
+    assert verdict == "FAIL"
+    assert "in front of the agent" in detail
+
+
+def test_gate_refusing_for_any_other_reason_fails():
+    """An unsigned call can only ever trip ``missing_proof``.
+
+    Anything else means the gate is answering before it gets that far, so a
+    properly signed call from the network would be refused too.
+    """
+    verdict, detail = signature_gate_verdict(
+        GateProbe(401, "issuer_unresolved"), card_fetched=True,
+    )
+    assert verdict == "FAIL"
+    assert "issuer_unresolved" in detail
 
 
 def test_acceptance_is_a_warn_naming_the_env_var():
     verdict, detail = signature_gate_verdict(200, card_fetched=True)
     assert verdict == "WARN"
-    assert "unsigned calls accepted" in detail
+    assert "anyone on the internet" in detail
     assert "GJALLAR_PUBLIC_URL" in detail
 
 
@@ -165,23 +214,23 @@ def test_probe_returns_the_status_and_none_on_transport_error():
 def test_strict_agent_passes_the_signature_gate(capsys):
     base = "https://verify.example.com"
     rc, out = _run_verify(base, _agent(base, unsigned_status=401), capsys)
-    assert "[PASS] signature gate strict — unsigned calls rejected" in out
+    assert "[PASS] who can call your agent" in out
     assert rc == 0
 
 
 def test_open_agent_warns_on_the_signature_gate_but_still_passes_verify(capsys):
     base = "https://verify.example.com"
     rc, out = _run_verify(base, _agent(base, unsigned_status=200), capsys)
-    assert "[WARN] signature gate" in out
+    assert "[WARN] who can call your agent" in out
     assert "GJALLAR_PUBLIC_URL" in out
     assert rc == 0, "an unenforced gate is a warning, not a verify failure"
-    assert "1 warned" in out
+    assert "1 worth a look" in out
 
 
 def test_unexpected_gate_status_fails_verify(capsys):
     base = "https://verify.example.com"
     rc, out = _run_verify(base, _agent(base, unsigned_status=500), capsys)
-    assert "[FAIL] signature gate status 500" in out
+    assert "[FAIL] who can call your agent" in out
     assert rc == 1
 
 
@@ -190,8 +239,8 @@ def test_slow_warn_mode_brain_times_out_the_probe_but_verify_still_passes(capsys
     timing out inside the brain must not turn a passing verify into exit 1."""
     base = "https://verify.example.com"
     rc, out = _run_verify(base, _agent(base, unsigned_hangs=True), capsys)
-    assert "[PASS] message/send" in out
-    assert f"[WARN] signature gate {UNSIGNED_TIMED_OUT_HINT}" in out
+    assert "[PASS] replies to a real message" in out
+    assert "[WARN] who can call your agent" in out
     assert "agent unreachable" not in out
     assert rc == 0, "a timed-out unsigned probe is a warning, not a verify failure"
 
@@ -201,6 +250,6 @@ def test_signature_gate_runs_after_the_existing_rungs(capsys):
     base = "https://verify.example.com"
     _, out = _run_verify(base, _agent(base, unsigned_status=401), capsys)
     names = [ln.strip().split("] ", 1)[1] for ln in out.splitlines() if ln.strip().startswith("[")]
-    assert names[-1].startswith("signature gate")
-    assert names[0].startswith("card fetch")
-    assert any(n.startswith("message/send") for n in names[:-1])
+    assert names[-1].startswith("who can call your agent")
+    assert names[0].startswith("agent card loads")
+    assert any(n.startswith("replies to a real message") for n in names[:-1])

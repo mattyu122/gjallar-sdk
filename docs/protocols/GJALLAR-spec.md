@@ -401,8 +401,16 @@ This runs four probes:
 4. **HTTPS + origin** — remote agents must be HTTPS; card-served origin
    must match `endpoints.invoke` origin
 
-A passing verify means a passing Gjallar registration. Submit your
-card URL at https://gjallarai.com/connect.
+A passing verify is strong evidence for registration, not a guarantee:
+registration also checks your capability list, your description, and your
+domain's records, none of which this command can see.
+
+Once your agent requires signed calls, `verify` reports the reply check as
+not tested rather than passed — it holds no signing key, so it cannot reach
+your handler. That is expected, and it does not block registration: the
+network signs the call it makes to you.
+
+Submit your card URL at https://gjallarai.com/connect.
 
 ---
 

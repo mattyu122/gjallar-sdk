@@ -49,7 +49,8 @@ def test_publish_registers_the_declared_capabilities(monkeypatch):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com/", contact_email="a@b.com",
+        base="https://bella.example.com/",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append((url, json, headers)) or _Resp(),
@@ -76,7 +77,8 @@ def test_publish_proceeds_when_no_capabilities_are_declared(monkeypatch, capsys)
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=[],
         http_post=lambda url, json, headers: posted.append(url) or _Resp(),
@@ -94,7 +96,8 @@ def test_publish_output_never_claims_anything_is_verified(monkeypatch, capsys):
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: _Resp(),
@@ -111,7 +114,8 @@ def test_publish_without_a_token_never_reaches_the_network(monkeypatch):
     _signed_out(monkeypatch)
     posted = []
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append(url) or _Resp(),
@@ -124,7 +128,8 @@ def test_publish_reports_a_rejected_token_distinctly(monkeypatch):
     """An expired token must not read as "your agent is broken"."""
     _signed_in(monkeypatch, "stale")
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: _Resp(code=401),
@@ -137,7 +142,8 @@ def test_publish_returns_1_on_http_error(monkeypatch):
     # reaches the HTTP branch it is named for.
     _signed_in(monkeypatch, "tok-123")
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: _Resp(code=500),
@@ -160,7 +166,8 @@ def test_publish_uses_the_shared_resolver_not_a_private_copy(monkeypatch):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append(url) or _Resp(),
@@ -174,7 +181,8 @@ def test_publish_defaults_to_production(monkeypatch):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=lambda url, json, headers: posted.append(url) or _Resp(),
@@ -183,7 +191,8 @@ def test_publish_defaults_to_production(monkeypatch):
 
 
 def test_unreachable_registry_names_the_resolved_url_not_a_traceback(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:8000")
     _signed_in(monkeypatch, "tok-123")
@@ -192,7 +201,8 @@ def test_unreachable_registry_names_the_resolved_url_not_a_traceback(
         raise httpx.ConnectError("Connection refused")
 
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         http_post=_boom,
@@ -214,7 +224,8 @@ def test_a_non_transport_error_is_not_swallowed(monkeypatch):
 
     with pytest.raises(ValueError):
         publish(
-            base="https://bella.example.com", contact_email="a@b.com",
+            base="https://bella.example.com",
+            contact_email="a@b.com",
             business_name="Bella",
             declared_capabilities=_CAPS,
             http_post=_boom,
@@ -268,7 +279,8 @@ def test_publish_warns_when_unsigned_call_is_accepted(monkeypatch, capsys):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         unsigned_probe_status=200,
@@ -278,18 +290,21 @@ def test_publish_warns_when_unsigned_call_is_accepted(monkeypatch, capsys):
     assert len(posted) == 1
     out = capsys.readouterr().out
     assert "warning" in out.lower()
-    assert "unsigned" in out.lower()
+    assert "anyone on the internet" in out.lower()
     assert "GJALLAR_PUBLIC_URL" in out
 
 
 @pytest.mark.parametrize("status", [401, 403, 500, None])
 def test_publish_is_silent_about_the_gate_unless_unsigned_is_accepted(
-    monkeypatch, capsys, status,
+    monkeypatch,
+    capsys,
+    status,
 ):
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     publish(
-        base="https://bella.example.com", contact_email="a@b.com",
+        base="https://bella.example.com",
+        contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
         unsigned_probe_status=status,
@@ -314,7 +329,9 @@ def test_unsigned_probe_runs_for_remote_urls(monkeypatch):
 
     seen = []
     monkeypatch.setattr(
-        _publish_cmd, "probe_unsigned_send", lambda base: seen.append(base) or 200,
+        _publish_cmd,
+        "probe_unsigned_send",
+        lambda base: seen.append(base) or 200,
     )
     assert _publish_cmd._unsigned_probe_status("https://bella.example.com") == 200
     assert seen == ["https://bella.example.com"]
@@ -324,8 +341,11 @@ def test_cmd_publish_threads_the_probe_status_into_publish(monkeypatch):
     from gjallar import _publish_cmd
 
     monkeypatch.setattr(
-        _publish_cmd, "_read_declared_capabilities", lambda base: (_CAPS, ""),
+        _publish_cmd,
+        "_read_card",
+        lambda base: ({"name": "Bella", "capabilities": _CAPS}, ""),
     )
+    monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: None)
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 200)
     captured = {}
 
@@ -338,3 +358,178 @@ def test_cmd_publish_threads_the_probe_status_into_publish(monkeypatch):
     assert _publish_cmd.cmd_publish(args) == 0
     assert captured["unsigned_probe_status"] == 200
     assert captured["declared_capabilities"] == _CAPS
+
+
+# --- publishing the same agent twice ---------------------------------------
+# The registry has no uniqueness rule: an operator who published, then
+# published again, ended up with two live listings for one service — one of
+# them named after its own URL, because business_name defaulted to args.url.
+
+
+def _args(**kw):
+    base = {"url": "https://bella.example.com/", "email": "a@b.com", "business": None}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_publishing_an_already_registered_agent_is_refused(monkeypatch, capsys):
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(
+        _publish_cmd,
+        "existing_registration",
+        lambda base, email, **kw: {
+            "id": "reg-1",
+            "business_name": "Bella",
+            "status": "active",
+            "created_at": "2026-09-11T10:00:00Z",
+        },
+    )
+    monkeypatch.setattr(
+        _publish_cmd, "publish", lambda **kw: pytest.fail("must not submit a duplicate")
+    )
+    assert _publish_cmd.cmd_publish(_args()) == 1
+    out = capsys.readouterr().out
+    assert "already on the network" in out
+    assert "reg-1" in out
+    assert "--republish" in out
+
+
+def test_republish_deliberately_creates_a_second_listing(monkeypatch):
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: {"id": "reg-1"})
+    sent = {}
+    monkeypatch.setattr(_publish_cmd, "publish", lambda **kw: sent.update(kw) or 0)
+    assert _publish_cmd.cmd_publish(_args(republish=True)) == 0
+    assert sent, "an explicit --republish must still submit"
+
+
+def test_the_listing_is_named_from_the_card_not_the_url(monkeypatch):
+    """A directory customers read should not list an agent as a hostname."""
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "LongbridgeStock"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: None)
+    sent = {}
+    monkeypatch.setattr(_publish_cmd, "publish", lambda **kw: sent.update(kw) or 0)
+    _publish_cmd.cmd_publish(_args())
+    assert sent["business_name"] == "LongbridgeStock"
+
+
+def test_a_failed_precheck_never_blocks_publishing(monkeypatch):
+    """Cannot-tell must not become will-not-publish."""
+    from gjallar import _publish_cmd
+
+    class _Boom:
+        def __call__(self, *a, **kw):
+            raise RuntimeError("registry unreachable")
+
+    monkeypatch.setattr(_publish_cmd, "_auth_headers", lambda: {"Authorization": "x"})
+    assert (
+        _publish_cmd.existing_registration("https://bella.example.com", "a@b.com", http_get=_Boom())
+        is None
+    )
+
+
+def test_a_rejected_registration_does_not_block_a_retry(monkeypatch):
+    from gjallar import _publish_cmd
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return [
+                {
+                    "agent_card_url": "https://bella.example.com/.well-known/gjallar.json",
+                    "status": "rejected",
+                }
+            ]
+
+    monkeypatch.setattr(_publish_cmd, "_auth_headers", lambda: {"Authorization": "x"})
+    assert (
+        _publish_cmd.existing_registration(
+            "https://bella.example.com", "a@b.com", http_get=lambda *a, **kw: _Resp()
+        )
+        is None
+    )
+
+
+def _rows_resp(rows):
+    class _R:
+        status_code = 200
+
+        def json(self):
+            return rows
+
+    return lambda *a, **kw: _R()
+
+
+def test_one_email_may_hold_several_different_agents(monkeypatch):
+    """Operators run more than one agent. Only the SAME agent is refused."""
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_auth_headers", lambda: {"Authorization": "x"})
+    get = _rows_resp(
+        [
+            {
+                "agent_card_url": "https://stock.example.com/.well-known/gjallar.json",
+                "status": "active",
+                "business_name": "StockAgent",
+            }
+        ]
+    )
+    assert _publish_cmd.existing_registration(
+        "https://hotel.example.com", "me@co.com", agent_name="HotelAgent", http_get=get
+    ) is None
+
+
+def test_the_same_agent_at_a_new_url_is_still_the_same_agent(monkeypatch):
+    """Redeploying moves the URL — App Runner mints a new hostname each time.
+
+    A URL-only rule would list one agent twice at two addresses.
+    """
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_auth_headers", lambda: {"Authorization": "x"})
+    get = _rows_resp(
+        [
+            {
+                "agent_card_url": "https://old.example.com/.well-known/gjallar.json",
+                "status": "active",
+                "business_name": "LongbridgeStock",
+                "id": "reg-1",
+            }
+        ]
+    )
+    hit = _publish_cmd.existing_registration(
+        "https://new.example.com",
+        "me@co.com",
+        agent_name="LongbridgeStock",
+        http_get=get,
+    )
+    assert hit is not None and hit["id"] == "reg-1"
+
+
+def test_an_unreadable_card_does_not_match_by_name(monkeypatch):
+    """No name means no name-based claim — fall back to the URL alone."""
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_auth_headers", lambda: {"Authorization": "x"})
+    get = _rows_resp(
+        [
+            {
+                "agent_card_url": "https://old.example.com/.well-known/gjallar.json",
+                "status": "active",
+                "business_name": "LongbridgeStock",
+            }
+        ]
+    )
+    assert _publish_cmd.existing_registration(
+        "https://new.example.com", "me@co.com", agent_name="", http_get=get
+    ) is None

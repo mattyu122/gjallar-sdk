@@ -7,7 +7,7 @@ import ast
 import json
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID
 
@@ -18,18 +18,17 @@ from gjallar import cli
 from gjallar import telemetry as telemetry_mod
 from gjallar.cli import (
     _AGENT_IMPORT_FALLBACK_BLOCKS,
-    _ok,
-    _warn,
+    _ensure_login,
     _err,
     _hint,
+    _ok,
     _render_agent_import_block,
     _strip_ansi,
-    _ensure_login,
+    _warn,
     cmd_init,
     cmd_login,
     cmd_logout,
 )
-
 
 # ---------------------------------------------------------------------------
 # python -m gjallar entry point
@@ -81,7 +80,6 @@ def test_framework_http_removed_helpful_error(capsys):
     or its early-exit call site in ``_validate_framework_flag``. The helpful
     error is the migration story for the foreseeable future.
     """
-    from argparse import Namespace
 
     from gjallar.cli import _validate_framework_flag
 
@@ -688,11 +686,11 @@ def test_verify_passes_on_conformant_agent(capsys):
     rc, out = _run_verify("https://verify.example.com", _make_handler(), capsys)
     assert rc == 0
     assert "[PASS] card" in out
-    assert "[PASS] message/send" in out
+    assert "[PASS] replies to a real message" in out
     # As of 0.8.0, agenthub/self_evaluate is no longer a separate method
     # — verify no longer probes it.
     assert "agenthub/self_evaluate" not in out
-    assert "[PASS] unknown-method returns -32601" in out
+    assert "[PASS] speaks the Gjallar protocol" in out
 
 
 def test_verify_does_not_probe_removed_self_evaluate_method(capsys):
@@ -714,7 +712,7 @@ def test_verify_fails_when_card_missing_endpoints_invoke(capsys):
         capsys,
     )
     assert rc == 1
-    assert "[FAIL] card" in out
+    assert "[FAIL] agent card loads" in out
     assert "endpoints.invoke" in out
 
 
@@ -724,7 +722,7 @@ def test_verify_fails_when_unknown_method_does_not_return_minus_32601(capsys):
     )
     rc, out = _run_verify("https://verify.example.com", handler, capsys)
     assert rc == 1
-    assert "[FAIL] unknown-method" in out
+    assert "[FAIL] speaks the Gjallar protocol" in out
 
 
 def test_verify_skips_https_check_on_localhost(capsys):
@@ -732,7 +730,7 @@ def test_verify_skips_https_check_on_localhost(capsys):
     localhost_card["endpoints"]["invoke"] = "http://localhost:8080/a2a"
     rc, out = _run_verify("http://localhost:8080", _make_handler(card_body=localhost_card), capsys)
     assert rc == 0
-    assert "skipped (localhost)" in out
+    assert "skipped — localhost" in out
 
 
 def test_verify_fails_on_http_against_remote(capsys):
@@ -756,7 +754,7 @@ def test_verify_fails_when_card_origin_does_not_match_invoke_origin(capsys):
         capsys,
     )
     assert rc == 1
-    assert "origin" in out.lower()
+    assert "points back to this same address" in out.lower()
 
 
 def test_verify_does_not_crash_on_html_404_responses(capsys):
@@ -787,9 +785,9 @@ def test_verify_does_not_crash_on_html_404_responses(capsys):
     rc, out = _run_verify("http://localhost:8080", html_404_handler, capsys)
     assert rc == 1
     # All probes must emit FAIL — none crashed mid-flight.
-    assert "[FAIL] card fetch" in out
-    assert "[FAIL] message/send" in out
-    assert "[FAIL] unknown-method returns -32601" in out
+    assert "[FAIL] agent card loads" in out
+    assert "[FAIL] replies to a real message" in out
+    assert "[FAIL] speaks the Gjallar protocol" in out
     # The summary line must print (proves no exception escaped).
     assert "verify:" in out and "failed" in out
     # Updated in 0.8.0a4: an HTML 404 means a process IS on the port
@@ -818,8 +816,8 @@ def test_verify_hint_distinguishes_no_server_from_wrong_server(capsys):
     rc, out = _run_verify("http://localhost:8080", connect_refused_handler, capsys)
     assert rc == 1
     # Both probes fail.
-    assert "[FAIL] card fetch" in out
-    assert "[FAIL] message/send" in out
+    assert "[FAIL] agent card loads" in out
+    assert "[FAIL] replies to a real message" in out
     # The "no server" hint should fire, NOT the squatter hint.
     assert "long-lived foreground process" in out
     assert "SECOND terminal" in out
@@ -847,7 +845,7 @@ def test_verify_does_not_crash_on_message_send_html_200(capsys):
     rc, out = _run_verify("https://verify.example.com", html_200_handler, capsys)
     assert rc == 1
     # message/send must FAIL gracefully (non-JSON response).
-    assert "[FAIL] message/send" in out
+    assert "[FAIL] replies to a real message" in out
     assert "non-JSON" in out
     # Summary still prints — proves the CLI didn't crash.
     assert "verify:" in out
@@ -1229,13 +1227,13 @@ def _make_init_namespace(**overrides) -> argparse.Namespace:
     return argparse.Namespace(**defaults)
 
 
-def _fake_token() -> "object":
+def _fake_token() -> object:
     """Build a fake AuthToken that's far from expiry."""
     from gjallar import auth
     return auth.AuthToken(
         access_token="ah_access_fake",
         refresh_token="ahr_refresh_fake",
-        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        expires_at=datetime.now(UTC) + timedelta(days=30),
         account_id="00000000-0000-0000-0000-000000000001",
         email="user@example.com",
     )
@@ -1329,7 +1327,7 @@ def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
-        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        expires_at=datetime.now(UTC) + timedelta(days=30),
         account_id="uuid",
         email="user@example.com",
     )
@@ -1369,7 +1367,7 @@ def test_cmd_logout_clears_local(tmp_path, monkeypatch):
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
-        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        expires_at=datetime.now(UTC) + timedelta(days=30),
         account_id="uuid",
         email=None,
     )
@@ -1555,8 +1553,9 @@ def test_scaffold_banner_points_at_verify_and_publish(capsys, tmp_path):
     GJALLAR_PUBLIC_URL set, and those are exactly the steps operators
     skipped when the banner ended at `python <entry>`.
     """
-    from gjallar._init_cmd import _print_next_steps
     from pathlib import Path
+
+    from gjallar._init_cmd import _print_next_steps
 
     _print_next_steps(Path("."), "custom", "gjallar_deploy.py")
     out = capsys.readouterr().out

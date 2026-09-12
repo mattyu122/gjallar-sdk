@@ -209,6 +209,71 @@ export async function publish(opts: {
  * module: the card is the artifact the registry will actually fetch, and
  * reading it works identically for an agent written in any language.
  */
+/** A registration in one of these states does not stand in the way of a new one. */
+const SUPERSEDED_STATUSES = new Set(["rejected", "revoked", "withdrawn", "demoted"]);
+
+interface RegistrationRow {
+  id?: string;
+  business_name?: string;
+  status?: string;
+  created_at?: string;
+  agent_card_url?: string;
+}
+
+/** The agent's own declared name, or null when the card cannot be read. */
+export async function readCardName(base: string): Promise<string | null> {
+  try {
+    const resp = await fetch(`${base}/.well-known/gjallar.json`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (resp.status !== 200) return null;
+    const card = (await resp.json()) as { name?: unknown };
+    return typeof card?.name === "string" && card.name ? card.name : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This caller's own live registration for this card URL, or null.
+ *
+ * Never throws and never blocks on its own failure: an unreachable registry
+ * means "cannot tell", and refusing to publish because a PRE-CHECK failed
+ * would be worse than the duplicate it guards against.
+ */
+export async function existingRegistration(
+  base: string,
+  contactEmail: string,
+  agentName = "",
+): Promise<RegistrationRow | null> {
+  const headers = await authHeaders();
+  if (headers === null) return null;
+  const cardUrl = `${base.replace(/\/+$/, "")}/.well-known/gjallar.json`;
+  try {
+    const url = `${apiBase()}/api/v1/registry/by-email?email=${encodeURIComponent(contactEmail)}`;
+    const resp = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+    if (resp.status !== 200) return null;
+    const rows = (await resp.json()) as unknown;
+    if (!Array.isArray(rows)) return null;
+    // The URL is not the agent: redeploying moves it (App Runner mints a fresh
+    // random hostname each time), so a URL-only rule would list one agent twice
+    // at two addresses. The name IS the identity the protocol uses — agent_id
+    // is a uuid5 over it. A DIFFERENT agent under the same email is untouched.
+    const wanted = agentName.trim().toLowerCase();
+    for (const row of rows as RegistrationRow[]) {
+      if (!row || typeof row !== "object") continue;
+      if (SUPERSEDED_STATUSES.has((row.status || "").trim().toLowerCase())) continue;
+      const sameUrl = (row.agent_card_url || "").replace(/\/+$/, "") === cardUrl;
+      const sameAgent =
+        wanted !== "" && (row.business_name || "").trim().toLowerCase() === wanted;
+      if (sameUrl || sameAgent) return row;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function readDeclaredCapabilities(
   base: string,
 ): Promise<[unknown[] | null, string]> {
@@ -259,18 +324,36 @@ export interface PublishArgs {
   url: string;
   email: string;
   business?: string | null;
+  /** Create a SECOND listing for an agent that is already registered. */
+  republish?: boolean;
 }
 
 /** CLI entry: read what the agent declares, then register it. */
 export async function cmdPublish(args: PublishArgs): Promise<number> {
   const base = stripTrailingSlashes(args.url);
   const [capabilities, reason] = await readDeclaredCapabilities(base);
+  const cardName = await readCardName(base);
   if (capabilities === null) {
     print(
       `\n  warning: could not read your card to check what it declares (${reason}).\n\n` +
         "  Publishing continues — the registry fetches the card itself and will\n" +
         "  tell you if it cannot reach it.\n",
     );
+  }
+
+  const already = await existingRegistration(base, args.email, cardName ?? "");
+  if (already && !args.republish) {
+    print(
+      "\n  This agent is already on the network.\n\n" +
+        `    listing   ${already.business_name || "(unnamed)"}\n` +
+        `    status    ${already.status || "unknown"}\n` +
+        `    submitted ${(already.created_at || "unknown").slice(0, 10)}\n` +
+        `    id        ${already.id || "unknown"}\n\n` +
+        "  Publishing again creates a SECOND listing for the same agent — the\n" +
+        "  registry has no uniqueness rule, so both stay live.\n\n" +
+        "  To create another listing anyway, pass --republish.\n",
+    );
+    return 1;
   }
 
   const httpPost: PublishHttpPost = async (url, { json, headers }) => {
@@ -281,7 +364,10 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
   return publish({
     base,
     contactEmail: args.email,
-    businessName: args.business || args.url,
+    // The card already names the agent. Defaulting to the URL is how a listing
+    // ends up called "https://mzk4ziss6a.us-east-1.awsapprunner.com" in a
+    // directory customers read.
+    businessName: args.business || cardName || args.url,
     declaredCapabilities: capabilities,
     unsignedProbeStatus: await unsignedProbeStatus(base),
     httpPost,
