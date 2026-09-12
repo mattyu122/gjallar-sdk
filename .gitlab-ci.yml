@@ -140,4 +140,10 @@ npm:publish:
         ls -la typescript/ >&2 || true
         exit 1
       fi
-      npm publish "$expected" --provenance --access public
+      # No --provenance: npm refuses to verify a sigstore bundle whose
+      # source repo is private ("Unsupported GitLab CI source repository
+      # visibility", E422 on ts-v0.25.0). Provenance is an attestation
+      # about a PUBLIC build, and this project is private; the publish
+      # itself is still authenticated by Trusted Publishing (OIDC).
+      # Restore the flag if this repo is ever made public.
+      npm publish "$expected" --access public
