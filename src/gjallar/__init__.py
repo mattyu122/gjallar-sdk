@@ -23,7 +23,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.25.0"
+__version__ = "0.26.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent

@@ -1714,3 +1714,60 @@ def test_ensure_login_network_error_suppresses_the_dev_hint_when_overridden(
     out = capsys.readouterr().out
     assert "tried: https://staging.example.com" in out
     assert "uvicorn app.main:app --reload" not in out
+
+
+# --- telling the operator a newer version exists ---------------------------
+# An SDK cannot reach its users; they find out by going to look, which nobody
+# does on a schedule. This says so once, after their command, and never gets
+# in the way of it.
+
+
+def test_a_newer_version_is_announced():
+    from gjallar._update_check import update_notice
+
+    out = update_notice(current="0.24.0", latest="0.25.0")
+    assert "0.24.0 → 0.25.0" in out
+    assert "pip install -U gjallar" in out
+
+
+def test_nothing_is_said_when_current():
+    from gjallar._update_check import update_notice
+
+    assert update_notice(current="0.25.0", latest="0.25.0") == ""
+    assert update_notice(current="0.26.0", latest="0.25.0") == ""
+
+
+def test_an_unreachable_registry_says_nothing(monkeypatch, tmp_path):
+    """Offline, slow, rate-limited — all of it must be silence."""
+    from gjallar import _update_check
+
+    monkeypatch.setattr(_update_check, "_CACHE", tmp_path / "c.json")
+
+    def _boom():
+        raise OSError("no network")
+
+    assert _update_check.latest_version(fetch=_boom) == ""
+
+
+def test_the_check_is_opt_out(monkeypatch):
+    from gjallar._update_check import update_notice
+
+    monkeypatch.setenv("GJALLAR_NO_UPDATE_CHECK", "1")
+    assert update_notice(current="0.1.0", latest="9.9.9") == ""
+
+
+def test_a_fresh_cache_is_not_refetched(monkeypatch, tmp_path):
+    """At most one request a day, so a CI loop cannot hammer PyPI."""
+    import json as _json
+    import time as _time
+
+    from gjallar import _update_check
+
+    cache = tmp_path / "c.json"
+    cache.write_text(_json.dumps({"checked_at": _time.time(), "latest": "1.2.3"}))
+    monkeypatch.setattr(_update_check, "_CACHE", cache)
+
+    def _never():
+        raise AssertionError("must not refetch within the interval")
+
+    assert _update_check.latest_version(fetch=_never) == "1.2.3"

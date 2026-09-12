@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.26.0 — gjallar tells you when it is out of date (2026-09-12)
+
+An SDK cannot reach the people using it. They learn about a release by going to
+look, which nobody does on a schedule, so a fix ships and the people it was
+written for keep running the version that had the bug.
+
+Every command now ends with one line when a newer version exists:
+
+    gjallar 0.25.0 → 0.26.0 is available.
+      pip install -U gjallar
+
+It runs AFTER your command, checks at most once a day, caches to
+~/.gjallar/update-check.json, gives up after two seconds, and is silent on
+every failure — offline, slow, rate-limited, read-only home. A version check
+that breaks `gjallar verify` would be worse than no version check at all.
+Set GJALLAR_NO_UPDATE_CHECK=1 to switch it off; CI is opted out already.
+
+Also fixes 0.25.0, which reported `__version__ == "0.24.0"`: the bump reached
+pyproject.toml and package.json but not `__init__.py` or
+`typescript/src/index.ts`. A package that misreports its own version defeats
+the very check above, so that had to be true before this could be useful.
+
 ## 0.25.0 — one listing per agent, and verify stops blaming the agent (2026-09-12)
 
 `gjallar publish` used to submit unconditionally. Nothing on either side of the

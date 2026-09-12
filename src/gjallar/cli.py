@@ -642,7 +642,19 @@ def main(argv: list[str] | None = None) -> int:
     publish_p.set_defaults(func=cmd_publish)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    code = args.func(args)
+    # AFTER the command, never before: the thing the operator asked for is the
+    # thing they should read first, and a version check must never delay it.
+    # Silent on every failure — see _update_check.
+    try:
+        from gjallar._update_check import update_notice
+
+        notice = update_notice()
+        if notice:
+            print(notice, file=sys.stderr)
+    except Exception:  # noqa: BLE001 — a broken notice must not fail a command
+        pass
+    return code
 
 
 if __name__ == "__main__":  # pragma: no cover
