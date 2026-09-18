@@ -200,7 +200,7 @@ def test_strict_mode_rejects_unsigned_call():
     )
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "hi"}]}}}
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 401
     assert resp.json()["error"]["data"]["reason"] == "missing_proof"
@@ -214,7 +214,7 @@ def test_open_mode_allows_unsigned():
     agent = build_agent(name="B", handler=lambda m: "ok", signature_mode="open")
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "hi"}]}}}
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
     assert "result" in client.post("/a2a", json=body).json()
 
 
@@ -234,7 +234,7 @@ def test_strict_mode_accepts_valid_signed_call(monkeypatch):
         "jsonrpc": "2.0", "id": "1", "method": "message/send",
         "params": {
             "message": {
-                "parts": [{"kind": "text", "text": VEC["message"]}],
+                "parts": [{"text": VEC["message"], "mediaType": "text/plain"}],
                 "taskId": VEC["task_id"],
             },
             "metadata": {"gjallar": {"invocationProof": VEC["invocationProof"]}},
@@ -261,7 +261,7 @@ def test_strict_mode_rejects_tampered_message(monkeypatch):
         "jsonrpc": "2.0", "id": "1", "method": "message/send",
         "params": {
             "message": {
-                "parts": [{"kind": "text", "text": "TAMPERED — not the signed message"}],
+                "parts": [{"text": "TAMPERED — not the signed message", "mediaType": "text/plain"}],
                 "taskId": VEC["task_id"],
             },
             "metadata": {"gjallar": {"invocationProof": VEC["invocationProof"]}},
@@ -289,7 +289,7 @@ def test_auto_with_public_url_rejects_unsigned_regardless_of_caller_ip():
     )
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "hi"}]}}}
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 401
     assert resp.json()["error"]["data"]["reason"] == "missing_proof"
@@ -304,7 +304,7 @@ def test_auto_without_public_url_warns_and_allows():
     agent = build_agent(name="B", handler=lambda m: "ok")  # auto default, no public_url
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "hi"}]}}}
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
     assert "result" in client.post("/a2a", json=body).json()
 
 
@@ -318,7 +318,7 @@ def test_strict_without_public_url_is_a_loud_config_error():
                         harness=HarnessConfig(signature_mode="strict"))  # no public_url
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "hi"}]}}}
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 500
     assert resp.json()["error"]["data"]["reason"] == "public_url_required"

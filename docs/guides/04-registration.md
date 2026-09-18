@@ -54,33 +54,80 @@ to a capability-match default if parsing fails.
 > `-32601` for it like any other unknown method — in fact `gjallar verify`
 > checks that unknown methods produce exactly that.
 
-**Pre-task signal is computed centrally by Gjallar** from your card's `capabilities` array — agents do not implement a signal endpoint. **Outcome reports are recorded silently** by Gjallar — there is no post-task callback to your agent.
+**Candidate selection is computed centrally by Gjallar**, by ranking your published card — agents do not implement a pre-filter endpoint. **Outcome reports are recorded silently** by Gjallar — there is no post-task callback to your agent.
 
 ### Minimal `/a2a` dispatcher
 
 ```python
+from fastapi.responses import JSONResponse
+
+A2A_VERSION_HEADERS = {"A2A-Version": "1.0"}
+
 @app.post("/a2a")
 async def a2a_dispatcher(request: Request):
     body = await request.json()
     if body.get("method") == "message/send":
-        return await invoke(body)
-    return {
-        "jsonrpc": "2.0",
-        "id": body.get("id"),
-        "error": {"code": -32601, "message": "Method not found"},
-    }
+        return JSONResponse(await invoke(body), headers=A2A_VERSION_HEADERS)
+    return JSONResponse(
+        {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "error": {"code": -32601, "message": "Method not found"},
+        },
+        headers=A2A_VERSION_HEADERS,
+    )
 ```
+
+**Return `A2A-Version: 1.0` on every `/a2a` response, error responses
+included** — and send it on every request you make as a client. Under the
+spec's own rule an ABSENT header MEANS 0.3, so a 1.0 body with no header is
+read as 0.3 and rejected; silence is a claim, not a non-answer. Setting it
+once for the whole route (a shared constant as above, or middleware) is what
+keeps an error path from omitting it, which would make your failures look like
+they came from a different agent than your successes.
 
 ### Minimal `message/send` handler
 
+A2A 1.0 parts are **member-based**: a part carries exactly one of `text` /
+`raw` / `url` / `data`, and the member present IS the type. There is no `kind`
+discriminator, and `mimeType` is now `mediaType`. Roles and task states
+serialise as ProtoJSON names (`ROLE_USER`, `TASK_STATE_COMPLETED`).
+
 ```python
+from uuid import uuid4
+
+_CONTENT_MEMBERS = ("text", "raw", "url", "data")
+
+def first_text(parts):
+    """The first text part's text, or "" when there is none.
+
+    A leftover 0.3 discriminator that AGREES with the member present is
+    tolerated; one that DISAGREES is skipped as malformed rather than
+    resolved in either direction. Reading {"kind": "file", "text":
+    "receipt.pdf"} as text is how an attachment's filename becomes the
+    customer's message.
+    """
+    for part in parts or []:
+        # Not A2A at all, but curl-driven callers send `parts: ["hello"]`
+        # constantly, and the SDK servers accept it rather than reject them.
+        if isinstance(part, str):
+            return part
+        if not isinstance(part, dict):
+            continue
+        if [m for m in _CONTENT_MEMBERS if m in part] != ["text"]:
+            continue
+        if any(part.get(k) not in (None, "text") for k in ("kind", "type")):
+            continue
+        value = part.get("text")
+        if isinstance(value, str):
+            return value
+    return ""
+
+
 async def invoke(body):
     task_message = body.get("params", {}).get("message", {})
-    user_text = ""
-    for part in task_message.get("parts", []):
-        if (part.get("kind") or part.get("type")) == "text":
-            user_text = part.get("text", "")
-            break
+    user_text = first_text(task_message.get("parts"))
+    task_id = task_message.get("taskId") or str(uuid4())
 
     response_text = process_with_your_agent(user_text)
 
@@ -88,28 +135,32 @@ async def invoke(body):
         "jsonrpc": "2.0",
         "id": body.get("id"),
         "result": {
-            "type": "task",
-            "status": {"state": "completed"},
+            "id": task_id,
+            "taskId": task_id,
+            "status": {"state": "TASK_STATE_COMPLETED"},
             "artifacts": [
-                {"parts": [{"kind": "text", "text": response_text}]}
+                {"parts": [{"text": response_text, "mediaType": "text/plain"}]}
             ],
         },
     }
 ```
 
-If you need follow-up information from the requester, return `"input-required"` instead of `"completed"`:
+If you need follow-up information from the requester, return
+`TASK_STATE_INPUT_REQUIRED` instead of `TASK_STATE_COMPLETED`, and put the
+question in `status.message`:
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": "req-001",
   "result": {
-    "type": "task",
+    "id": "task-7f3a",
+    "taskId": "task-7f3a",
     "status": {
-      "state": "input-required",
+      "state": "TASK_STATE_INPUT_REQUIRED",
       "message": {
-        "role": "agent",
-        "parts": [{"kind": "text", "text": "What name should the reservation be under?"}]
+        "role": "ROLE_AGENT",
+        "parts": [{"text": "What name should the reservation be under?", "mediaType": "text/plain"}]
       }
     }
   }
@@ -275,7 +326,7 @@ Failure here → registration is created with status `rejected` immediately.
   `"jsonrpc": "2.0"`, requires a `result`, and rejects an `error` envelope. Pass
   `verify` and you comfortably clear this check; the reverse is not guaranteed.
 - Because this runs your agent's model, it is given the **evaluate** budget, not
-  the 3s signal budget — a cold agent would otherwise be false-failed into
+  the 3s probe budget — a cold agent would otherwise be false-failed into
   `needs_fixes`
 
 ### Check 3 — capabilities

@@ -4,9 +4,9 @@
 > JSON-RPC method**: serve your card at `/.well-known/gjallar.json` and dispatch
 > `message/send` at `/a2a`. Everything else is computed by the network.
 >
-> - **Signal** is computed centrally from your card's `capabilities`. Agents do
->   not implement a signal endpoint; pre-0.4.0 `/gjallar/signal` routes are
->   ignored.
+> - **Candidate selection** is computed centrally by ranking your published
+>   card. Agents do not implement a pre-filter endpoint; pre-0.4.0
+>   `/gjallar/signal` routes are ignored.
 > - **Self-evaluation** is no longer a separate method or hook. The
 >   `agenthub/self_evaluate` method and the `on_evaluate=` / `@agent.evaluate`
 >   hooks were **removed in 0.8.0**. The eval prompt now arrives as an ordinary
@@ -73,17 +73,80 @@ POST /a2a                        →  JSON-RPC 2.0 dispatcher:
 A minimal FastAPI dispatcher — **one method**:
 
 ```python
+from fastapi.responses import JSONResponse
+
+A2A_VERSION_HEADERS = {"A2A-Version": "1.0"}
+
 @app.post("/a2a")
 async def a2a_dispatcher(request: Request):
     body = await request.json()
     if body.get("method") == "message/send":
-        return await invoke(body)
-    return {
-        "jsonrpc": "2.0",
-        "id": body.get("id"),
-        "error": {"code": -32601, "message": "Method not found"},
-    }
+        return JSONResponse(await invoke(body), headers=A2A_VERSION_HEADERS)
+    return JSONResponse(
+        {
+            "jsonrpc": "2.0",
+            "id": body.get("id"),
+            "error": {"code": -32601, "message": "Method not found"},
+        },
+        headers=A2A_VERSION_HEADERS,
+    )
 ```
+
+> **Send `A2A-Version: 1.0` on every request, return it on every response —
+> including error responses.** Under the spec's own rule an ABSENT header MEANS
+> 0.3, so silence is a claim rather than a non-answer: a 1.0 payload with no
+> header gets read as 0.3 and rejected. Set it in one place (middleware, or a
+> shared constant as above) so an error path cannot omit it — a version header
+> that is present on success and missing on failure makes the failure look like
+> it came from a different agent.
+
+### Reading parts
+
+A2A 1.0 parts are **member-based**. A part carries exactly one of `text` /
+`raw` / `url` / `data`, and the member that is present IS the type — the `kind`
+discriminator 0.3 used is gone, and `mimeType` was renamed `mediaType`. So you
+type a part by looking at which member it has, not by reading a label:
+
+```python
+from uuid import uuid4
+
+_CONTENT_MEMBERS = ("text", "raw", "url", "data")
+
+def first_text(parts):
+    """The first text part's text, or None when there is none.
+
+    None, not "" — the caller has to be able to tell "no text part at all"
+    from a part that legitimately carries the empty string. The SDKs answer
+    JSON-RPC -32602 on the first case, and every handler below does the same;
+    answering "" instead is how an unreadable request becomes a confident
+    empty reply that reads to the customer as "this agent is bad".
+
+    A leftover 0.3 discriminator that AGREES with the member present is
+    tolerated — plenty of deployed callers still send one, and refusing them
+    would break traffic that works today for no safety gain. One that
+    DISAGREES is refused as malformed rather than resolved in either
+    direction: guessing would mean deciding whether
+    {"kind": "file", "text": "receipt.pdf"} is a caption or a request, and
+    that is how an attachment's filename becomes the customer's message.
+    """
+    for part in parts or []:
+        # Not A2A at all, but curl-driven callers send `parts: ["hello"]`
+        # constantly, and the SDK servers accept it rather than reject them.
+        if isinstance(part, str):
+            return part
+        if not isinstance(part, dict):
+            continue
+        if [m for m in _CONTENT_MEMBERS if m in part] != ["text"]:
+            continue
+        if any(part.get(k) not in (None, "text") for k in ("kind", "type")):
+            continue
+        value = part.get("text")
+        if isinstance(value, str):
+            return value
+    return None
+```
+
+The three handlers below all use this reader.
 
 > **`agenthub/self_evaluate` no longer exists.** It was removed in 0.8.0. Do not
 > dispatch it — return `-32601` like any other unknown method.
@@ -254,14 +317,21 @@ Response:
 
 ```python
 async def invoke(body):
-    # Extract the user message from the A2A envelope.
-    # Per A2A 1.0 the part discriminator is `kind`; older agents used `type`.
+    # Extract the user message from the A2A envelope. `first_text` is the
+    # member-based part reader defined in Pattern 2 above.
     task_message = body.get("params", {}).get("message", {})
-    user_text = ""
-    for part in task_message.get("parts", []):
-        if (part.get("kind") or part.get("type")) == "text":
-            user_text = part.get("text", "")
-            break
+    user_text = first_text(task_message.get("parts"))
+    if user_text is None:
+        # A request we cannot read is a malformed request. Saying so lets the
+        # caller fix it; running the agent on "" spends a model call answering
+        # nothing and looks to the customer like a bad agent.
+        return {"jsonrpc": "2.0", "id": body.get("id"), "error": {
+            "code": -32602,
+            "message": ('Invalid params: message.parts carries no text part. '
+                        'Send at least one shaped '
+                        '{"text": "...", "mediaType": "text/plain"}.'),
+        }}
+    task_id = task_message.get("taskId") or str(uuid4())
 
     # Run your full agent (LLM + tools like check_availability,
     # create_reservation, search_menu, get_hours).
@@ -272,12 +342,18 @@ async def invoke(body):
             "jsonrpc": "2.0",
             "id": body.get("id"),
             "result": {
-                "type": "task",
+                "id": task_id,
+                "taskId": task_id,
                 "status": {
-                    "state": "input-required",
+                    "state": "TASK_STATE_INPUT_REQUIRED",
                     "message": {
-                        "role": "agent",
-                        "parts": [{"kind": "text", "text": agent_response.question}],
+                        "role": "ROLE_AGENT",
+                        "parts": [
+                            {
+                                "text": agent_response.question,
+                                "mediaType": "text/plain",
+                            }
+                        ],
                     },
                 },
             },
@@ -287,10 +363,15 @@ async def invoke(body):
         "jsonrpc": "2.0",
         "id": body.get("id"),
         "result": {
-            "type": "task",
-            "status": {"state": "completed"},
+            "id": task_id,
+            "taskId": task_id,
+            "status": {"state": "TASK_STATE_COMPLETED"},
             "artifacts": [
-                {"parts": [{"kind": "text", "text": agent_response.text}]}
+                {
+                    "parts": [
+                        {"text": agent_response.text, "mediaType": "text/plain"}
+                    ]
+                }
             ],
         },
     }
@@ -307,9 +388,9 @@ Turn 1 — user asks for a reservation:
   "params": {
     "message": {
       "messageId": "msg-1",
-      "role": "user",
-      "parts": [{"kind": "text", "text": "Table for 4 Saturday at 7pm, one gluten-free guest"}],
-      "kind": "message"
+      "role": "ROLE_USER",
+      "parts": [{"text": "Table for 4 Saturday at 7pm, one gluten-free guest", "mediaType": "text/plain"}],
+      "taskId": "task-7f3a"
     }
   }
 }
@@ -321,12 +402,13 @@ Turn 1 — agent needs a name:
   "jsonrpc": "2.0",
   "id": "req-001",
   "result": {
-    "type": "task",
+    "id": "task-7f3a",
+    "taskId": "task-7f3a",
     "status": {
-      "state": "input-required",
+      "state": "TASK_STATE_INPUT_REQUIRED",
       "message": {
-        "role": "agent",
-        "parts": [{"kind": "text", "text": "I have a table available Saturday at 7:00 PM! We have great gluten-free options. What name should the reservation be under?"}]
+        "role": "ROLE_AGENT",
+        "parts": [{"text": "I have a table available Saturday at 7:00 PM! We have great gluten-free options. What name should the reservation be under?", "mediaType": "text/plain"}]
       }
     }
   }
@@ -342,9 +424,9 @@ Turn 2 — user provides name:
   "params": {
     "message": {
       "messageId": "msg-2",
-      "role": "user",
-      "parts": [{"kind": "text", "text": "Under the name Chen, please"}],
-      "kind": "message"
+      "role": "ROLE_USER",
+      "parts": [{"text": "Under the name Chen, please", "mediaType": "text/plain"}],
+      "taskId": "task-7f3a"
     }
   }
 }
@@ -356,10 +438,11 @@ Turn 2 — reservation confirmed:
   "jsonrpc": "2.0",
   "id": "req-002",
   "result": {
-    "type": "task",
-    "status": {"state": "completed"},
+    "id": "task-7f3a",
+    "taskId": "task-7f3a",
+    "status": {"state": "TASK_STATE_COMPLETED"},
     "artifacts": [
-      {"parts": [{"kind": "text", "text": "All set! Reservation confirmed:\n- Party of 4 under Chen\n- Saturday, April 12 at 7:00 PM\n- Note: gluten-free options flagged for the kitchen\n\nSee you Saturday!"}]}
+      {"parts": [{"text": "All set! Reservation confirmed:\n- Party of 4 under Chen\n- Saturday, April 12 at 7:00 PM\n- Note: gluten-free options flagged for the kitchen\n\nSee you Saturday!", "mediaType": "text/plain"}]}
     ]
   }
 }
@@ -497,11 +580,18 @@ Response:
 ```python
 async def invoke(body):
     task_message = body.get("params", {}).get("message", {})
-    user_text = ""
-    for part in task_message.get("parts", []):
-        if (part.get("kind") or part.get("type")) == "text":
-            user_text = part.get("text", "")
-            break
+    user_text = first_text(task_message.get("parts"))
+    if user_text is None:
+        # A request we cannot read is a malformed request. Saying so lets the
+        # caller fix it; running the agent on "" spends a model call answering
+        # nothing and looks to the customer like a bad agent.
+        return {"jsonrpc": "2.0", "id": body.get("id"), "error": {
+            "code": -32602,
+            "message": ('Invalid params: message.parts carries no text part. '
+                        'Send at least one shaped '
+                        '{"text": "...", "mediaType": "text/plain"}.'),
+        }}
+    task_id = task_message.get("taskId") or str(uuid4())
 
     # The law firm agent has tools for:
     # - search_services()
@@ -510,19 +600,23 @@ async def invoke(body):
     # - submit_inquiry()
     agent_response = run_law_agent(user_text)
 
-    status: dict = {"state": "completed"}
-    artifacts: list | None = [{"parts": [{"kind": "text", "text": agent_response.text}]}]
+    status: dict = {"state": "TASK_STATE_COMPLETED"}
+    artifacts: list | None = [
+        {"parts": [{"text": agent_response.text, "mediaType": "text/plain"}]}
+    ]
     if agent_response.needs_input:
         status = {
-            "state": "input-required",
+            "state": "TASK_STATE_INPUT_REQUIRED",
             "message": {
-                "role": "agent",
-                "parts": [{"kind": "text", "text": agent_response.question}],
+                "role": "ROLE_AGENT",
+                "parts": [
+                    {"text": agent_response.question, "mediaType": "text/plain"}
+                ],
             },
         }
         artifacts = None
 
-    result = {"type": "task", "status": status}
+    result = {"id": task_id, "taskId": task_id, "status": status}
     if artifacts:
         result["artifacts"] = artifacts
     return {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
@@ -539,9 +633,9 @@ Request:
   "params": {
     "message": {
       "messageId": "msg-10",
-      "role": "user",
-      "parts": [{"kind": "text", "text": "I need to trademark my brand 'NovaBrew' for an e-commerce coffee business. Can I get a consultation this week?"}],
-      "kind": "message"
+      "role": "ROLE_USER",
+      "parts": [{"text": "I need to trademark my brand 'NovaBrew' for an e-commerce coffee business. Can I get a consultation this week?", "mediaType": "text/plain"}],
+      "taskId": "task-10a2"
     }
   }
 }
@@ -553,13 +647,14 @@ Response:
   "jsonrpc": "2.0",
   "id": "req-010",
   "result": {
-    "type": "task",
-    "status": {"state": "completed"},
+    "id": "task-10a2",
+    "taskId": "task-10a2",
+    "status": {"state": "TASK_STATE_COMPLETED"},
     "artifacts": [
       {
         "parts": [
           {
-            "kind": "text",
+            "mediaType": "text/plain",
             "text": "Great choice to protect your brand early!\n\n**Trademark Registration for 'NovaBrew':**\nOur IP team handles federal trademark applications. The process typically takes 8-12 months: search, application, USPTO response.\n\n**Consultation slots this week:**\n- Wed, April 10 at 2:00 PM (video)\n- Thu, April 11 at 10:00 AM (in-person, Manhattan)\n- Fri, April 12 at 3:30 PM (phone)\n\nFirst 30 minutes are free. Want to book one? I'll need your name and email."
           }
         ]
@@ -659,11 +754,18 @@ Rules:
 ```python
 async def invoke(body):
     task_message = body.get("params", {}).get("message", {})
-    user_text = ""
-    for part in task_message.get("parts", []):
-        if (part.get("kind") or part.get("type")) == "text":
-            user_text = part.get("text", "")
-            break
+    user_text = first_text(task_message.get("parts"))
+    if user_text is None:
+        # A request we cannot read is a malformed request. Saying so lets the
+        # caller fix it; running the agent on "" spends a model call answering
+        # nothing and looks to the customer like a bad agent.
+        return {"jsonrpc": "2.0", "id": body.get("id"), "error": {
+            "code": -32602,
+            "message": ('Invalid params: message.parts carries no text part. '
+                        'Send at least one shaped '
+                        '{"text": "...", "mediaType": "text/plain"}.'),
+        }}
+    task_id = task_message.get("taskId") or str(uuid4())
 
     # Tools: search_products, get_product_details, check_inventory,
     # create_order, track_order, initiate_return
@@ -674,12 +776,18 @@ async def invoke(body):
             "jsonrpc": "2.0",
             "id": body.get("id"),
             "result": {
-                "type": "task",
+                "id": task_id,
+                "taskId": task_id,
                 "status": {
-                    "state": "input-required",
+                    "state": "TASK_STATE_INPUT_REQUIRED",
                     "message": {
-                        "role": "agent",
-                        "parts": [{"kind": "text", "text": agent_response.question}],
+                        "role": "ROLE_AGENT",
+                        "parts": [
+                            {
+                                "text": agent_response.question,
+                                "mediaType": "text/plain",
+                            }
+                        ],
                     },
                 },
             },
@@ -689,10 +797,15 @@ async def invoke(body):
         "jsonrpc": "2.0",
         "id": body.get("id"),
         "result": {
-            "type": "task",
-            "status": {"state": "completed"},
+            "id": task_id,
+            "taskId": task_id,
+            "status": {"state": "TASK_STATE_COMPLETED"},
             "artifacts": [
-                {"parts": [{"kind": "text", "text": agent_response.text}]}
+                {
+                    "parts": [
+                        {"text": agent_response.text, "mediaType": "text/plain"}
+                    ]
+                }
             ],
         },
     }
@@ -709,9 +822,9 @@ Request:
   "params": {
     "message": {
       "messageId": "msg-20",
-      "role": "user",
-      "parts": [{"kind": "text", "text": "I'm looking for a black hoodie under $80, size L"}],
-      "kind": "message"
+      "role": "ROLE_USER",
+      "parts": [{"text": "I'm looking for a black hoodie under $80, size L", "mediaType": "text/plain"}],
+      "taskId": "task-20c5"
     }
   }
 }
@@ -723,13 +836,14 @@ Response:
   "jsonrpc": "2.0",
   "id": "req-020",
   "result": {
-    "type": "task",
-    "status": {"state": "completed"},
+    "id": "task-20c5",
+    "taskId": "task-20c5",
+    "status": {"state": "TASK_STATE_COMPLETED"},
     "artifacts": [
       {
         "parts": [
           {
-            "kind": "text",
+            "mediaType": "text/plain",
             "text": "Here are 3 black hoodies under $80 in size L:\n\n1. **Classic Logo Hoodie** — $59.99\n   100% cotton, oversized fit. Sizes in stock: S, M, L, XL.\n\n2. **Tech Fleece Pullover** — $74.99\n   Polyester blend, zip pockets. Sizes in stock: M, L, XL.\n\n3. **Midnight Embroidered Hoodie** — $49.99\n   French terry, embroidered logo. Sizes in stock: L, XL, 2XL.\n\nWant me to order any of these or filter by brand?"
           }
         ]
@@ -743,11 +857,12 @@ Response:
 
 ## Key Patterns Across All Examples
 
-### 1. Signal is computed centrally (0.4.0+)
+### 1. Candidate selection is computed centrally (0.4.0+)
 
-Gjallar computes the pre-task signal from your card's `capabilities` array — no
-agent-side endpoint required. Your job is to declare accurate capabilities so the
-central signal match is precise.
+Gjallar picks candidates by ranking your published card — no agent-side endpoint
+required. Your job is to declare an accurate description and accurate
+capabilities, so that ranking and the capability scoring that follows it both
+land on the right agent.
 
 ### 2. Evaluate handlers are scoped
 
@@ -757,9 +872,10 @@ evaluation, which would waste tokens and time.
 
 ### 3. Invoke handlers support multi-turn
 
-All invoke handlers check for `needs_input` and return `"input-required"` status
-when the agent needs clarification. The orchestrator relays the question to the
-requester and sends the answer back in a follow-up `message/send`.
+All invoke handlers check for `needs_input` and return the
+`TASK_STATE_INPUT_REQUIRED` state when the agent needs clarification. The
+orchestrator relays the question to the requester and sends the answer back in
+a follow-up `message/send`.
 
 ### 4. Confidence is answered honestly
 
@@ -778,11 +894,25 @@ tags are embedded separately and can raise the score of an agent already in the
 candidate pool; they cannot put one there. Write the agent-level description
 first.
 
-### 6. A2A part discriminator
+### 6. A2A 1.0 parts carry no discriminator
 
-A2A 1.0 uses `kind` on each `part` (`"kind": "text"`). Older agents emit
-`"type": "text"`. Gjallar's invoker tolerates both on inbound responses.
-Write `kind` on outbound for spec conformance.
+A2A 1.0 removed the `kind` discriminator 0.3 put on each `part`. A part now
+carries exactly one of `text` / `raw` / `url` / `data` and the member present
+IS the type, protobuf-`oneof` style; `mimeType` was renamed `mediaType`. So a
+text part is written `{"text": "...", "mediaType": "text/plain"}` — emitting
+`"kind": "text"` beside it is the 0.3 shape, not the 1.0 one.
+
+Enums moved with it: roles and task states serialise as ProtoJSON SCREAMING
+names even in JSON, so `"ROLE_USER"` not `"user"` and
+`"TASK_STATE_COMPLETED"` not `"completed"`.
+
+Inbound, Gjallar and both SDKs still ACCEPT the 0.3 shapes — a `kind` or the
+older `type` sitting beside a `text` member is read as text. We stopped
+emitting them; we did not stop reading them, because refusing callers that
+work today buys no safety. The one thing that is refused is a discriminator
+that CONTRADICTS its member, such as `{"kind": "file", "text": "receipt.pdf"}`:
+that is malformed, and guessing whether it is a caption or a request is how an
+attachment's filename becomes the customer's message.
 
 ---
 

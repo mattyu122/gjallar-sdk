@@ -45,8 +45,7 @@ def test_reference_agent_answers_every_declared_capability(monkeypatch):
                 "message": {
                     "messageId": "m-1",
                     "role": "user",
-                    "parts": [{"kind": "text", "text": "What's on the menu?"}],
-                    "kind": "message",
+                    "parts": [{"text": "What's on the menu?", "mediaType": "text/plain"}],
                 }
             },
         },

@@ -42,9 +42,8 @@ def test_a2a_dispatches_message_send_to_invoke_handler():
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "hello"}],
-                    "kind": "message",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "hello", "mediaType": "text/plain"}],
                 }
             },
         },
@@ -126,9 +125,8 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": eval_prompt}],
-                    "kind": "message",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": eval_prompt, "mediaType": "text/plain"}],
                 },
                 "metadata": {
                     "gjallar": {
@@ -201,9 +199,8 @@ def _intent_eval_request(text: str) -> dict:
         "params": {
             "message": {
                 "messageId": "m1",
-                "role": "user",
-                "parts": [{"kind": "text", "text": text}],
-                "kind": "message",
+                "role": "ROLE_USER",
+                "parts": [{"text": text, "mediaType": "text/plain"}],
             },
             "metadata": {
                 "gjallar": {
@@ -285,9 +282,8 @@ def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_regist
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "what's on the menu?"}],
-                    "kind": "message",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "what's on the menu?", "mediaType": "text/plain"}],
                 },
             },
         },
@@ -402,9 +398,8 @@ def test_eval_llm_supports_2_arg_signature_with_session():
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "rate yourself"}],
-                    "kind": "message",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "rate yourself", "mediaType": "text/plain"}],
                 },
                 "taskId": "task-abc",
                 "metadata": {
@@ -452,11 +447,10 @@ def test_session_id_reads_message_context_id_when_present():
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "hi"}],
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "hi", "mediaType": "text/plain"}],
                     "contextId": "ctx-stable-123",
                     "taskId": "task-stable-456",
-                    "kind": "message",
                 }
             },
         },
@@ -486,9 +480,8 @@ def test_session_id_falls_back_to_params_session_id_when_no_context_id():
             "params": {
                 "message": {
                     "messageId": "m1",
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": "hi"}],
-                    "kind": "message",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": "hi", "mediaType": "text/plain"}],
                 },
                 "sessionId": "legacy-sess-xyz",
             },
@@ -520,10 +513,9 @@ def test_session_id_stable_across_turns_with_same_context_id():
         "params": {
             "message": {
                 "messageId": "m",
-                "role": "user",
-                "parts": [{"kind": "text", "text": "hi"}],
+                "role": "ROLE_USER",
+                "parts": [{"text": "hi", "mediaType": "text/plain"}],
                 "contextId": "ctx-multi-turn",
-                "kind": "message",
             }
         },
     }
@@ -544,7 +536,7 @@ def test_oversized_message_returns_guard_envelope():
                         handler=lambda m: "ok")
     client = TestClient(agent.create_app())
     body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"kind": "text", "text": "x" * 50}]}}}
+            "params": {"message": {"parts": [{"text": "x" * 50, "mediaType": "text/plain"}]}}}
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 413
     j = resp.json()
@@ -579,3 +571,241 @@ def test_body_too_large_returns_413_before_parse():
     resp = client.post("/a2a", json={"message": "x" * 500})
     assert resp.status_code == 413
     assert resp.json()["reason"] == "body_too_large"
+
+
+# ---------------------------------------------------------------------------
+# Part parsing — the A2A discriminator, and what happens when there is no text
+# ---------------------------------------------------------------------------
+#
+# The extractor used to ask only "does this dict have a 'text' key", which made
+# it blind in both directions: it accepted a non-text part that happened to
+# carry a text field, and when no text part existed at all it handed the
+# handler `json.dumps(params)` — the whole JSON-RPC envelope, invocation proof
+# included — as if the customer had typed it. The agent then answered nonsense
+# with no error anywhere, which reads to the operator as "the model is bad".
+
+
+class TestPartDiscriminatorIsHonoured:
+    """``kind`` (A2A 1.0) and its legacy spelling ``type`` both decide."""
+
+    @pytest.mark.parametrize("part", [
+        {"text": "訂枱", "mediaType": "text/plain"},          # A2A 1.0
+        {"type": "text", "text": "訂枱"},          # pre-1.0 spelling, still in the wild
+        {"text": "訂枱"},                          # no discriminator — assume text
+        "訂枱",                                    # bare string
+    ])
+    def test_text_parts_reach_the_handler(self, part):
+        agent = _build_test_agent()
+        r = _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"messageId": "m", "role": "ROLE_USER",
+                                   "parts": [part]}},
+        })
+        assert r.status_code == 200
+        assert "echo: 訂枱" in r.text
+
+    def test_a_non_text_part_is_not_read_as_text(self):
+        """A file part that happens to carry a ``text`` field is not the message.
+
+        Catches the old shape-blind extractor, which would have handed the
+        caption of an attachment to the handler as the customer's request.
+        """
+        agent = _build_test_agent()
+        r = _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
+                {"kind": "file", "text": "receipt.pdf", "uri": "s3://x"},
+                {"text": "呢張單幫我睇下", "mediaType": "text/plain"},
+            ]}},
+        })
+        assert r.status_code == 200
+        assert "呢張單幫我睇下" in r.text
+        assert "receipt.pdf" not in r.text
+
+    def test_the_first_text_part_wins_when_several_are_present(self):
+        agent = _build_test_agent()
+        r = _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
+                {"text": "first", "mediaType": "text/plain"},
+                {"text": "second", "mediaType": "text/plain"},
+            ]}},
+        })
+        assert "echo: first" in r.text
+
+
+class TestNoTextPartIsAnError:
+    """A request with nothing to answer must say so, not invent a message."""
+
+    def test_no_text_part_returns_an_rpc_error(self):
+        agent = _build_test_agent()
+        r = _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
+                {"kind": "file", "uri": "s3://x"},
+            ]}},
+        })
+        body = r.json()
+        assert "error" in body, "a request with no text part must not look like a success"
+        assert body["error"]["code"] == -32602, "invalid params is the JSON-RPC code for this"
+
+    def test_the_envelope_is_never_handed_to_the_handler(self):
+        """The old fallback leaked the whole params blob into the prompt.
+
+        That included ``metadata.gjallar.invocationProof``. The agent then
+        burned tokens answering a JSON document, and nothing logged an error —
+        the single most expensive shape a bug can take.
+        """
+        seen: list[str] = []
+        agent = GjallarAgent(name="Spy", capabilities=[{"id": "x", "name": "X"}])
+
+        @agent.invoke
+        def _invoke(message: str, ctx) -> str:
+            seen.append(message)
+            return "ok"
+
+        _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {
+                "message": {"messageId": "m", "role": "ROLE_USER", "parts": []},
+                "metadata": {"gjallar": {"invocationProof": {"proofValue": "SECRET"}}},
+            },
+        })
+        assert not any("SECRET" in s for s in seen), (
+            "the invocation proof must never reach the handler as user text"
+        )
+        assert not any("jsonrpc" in s for s in seen), (
+            "the JSON-RPC envelope must never reach the handler as user text"
+        )
+
+    def test_an_empty_parts_list_is_an_error_not_a_greeting(self):
+        agent = _build_test_agent()
+        r = _client(agent).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"messageId": "m", "role": "ROLE_USER",
+                                   "parts": []}},
+        })
+        assert "error" in r.json()
+
+
+# =============================================================================
+# A2A 1.0 conformance — what the agent actually puts on the wire
+# =============================================================================
+
+
+class TestTheReplyIsA2A1_0:
+    """The half of the protocol nothing used to test.
+
+    Every test above reads ``result.artifacts[0].parts[0].text`` and stops
+    there, so the SDK could have emitted any envelope at all around that one
+    string and the suite would have stayed green. It did: the reply carried
+    0.3 parts and a lowercase state for the entire life of the "A2A 1.0"
+    claim, and no test noticed the migration that removed them either.
+    """
+
+    @staticmethod
+    def _reply(client: TestClient) -> dict:
+        r = client.post("/a2a", json={
+            "jsonrpc": "2.0",
+            "id": "t1",
+            "method": "message/send",
+            "params": {"message": {
+                "messageId": "m1",
+                "role": "ROLE_USER",
+                "parts": [{"text": "hello", "mediaType": "text/plain"}],
+            }},
+        })
+        assert r.status_code == 200, r.text
+        return r
+
+    def test_the_artifact_part_is_member_based(self) -> None:
+        result = self._reply(_client(_build_test_agent())).json()["result"]
+        part = result["artifacts"][0]["parts"][0]
+        assert set(part) == {"text", "mediaType"}
+        assert part["text"] == "echo: hello"
+        assert part["mediaType"] == "text/plain"
+
+    def test_the_state_is_a_protojson_enum_name(self) -> None:
+        result = self._reply(_client(_build_test_agent())).json()["result"]
+        assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+
+    def test_no_0_3_spelling_survives_anywhere_in_the_reply(self) -> None:
+        """A sweep, not a field check — drift reappears wherever it is easiest."""
+        import json
+
+        blob = json.dumps(self._reply(_client(_build_test_agent())).json())
+        for legacy in ('"kind"', '"mimeType"', '"completed"'):
+            assert legacy not in blob, f"0.3 spelling {legacy} is back on the wire"
+
+    def test_the_task_carries_both_the_spec_id_and_the_legacy_task_id(self) -> None:
+        result = self._reply(_client(_build_test_agent())).json()["result"]
+        assert result["id"] == result["taskId"], (
+            "1.0 names it id; deployed callers read taskId — emit both"
+        )
+
+    def test_the_reply_declares_its_a2a_version(self) -> None:
+        """An ABSENT header MEANS 0.3, so silence is a claim, not a non-answer."""
+        r = self._reply(_client(_build_test_agent()))
+        assert r.headers["A2A-Version"] == "1.0"
+
+    def test_an_error_reply_declares_it_too(self) -> None:
+        """A version header present on success and missing on failure is worse
+        than none: the failure looks like it came from a different agent."""
+        r = _client(_build_test_agent()).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t1", "method": "nope/nope", "params": {},
+        })
+        assert r.headers["A2A-Version"] == "1.0"
+
+    def test_tasks_get_reports_a_task_state_not_a_bare_string(self) -> None:
+        """0.3 answered ``{"status": "completed"}`` — a string where 1.0 has a
+        TaskStatus object, which a conformant client cannot parse at all."""
+        r = _client(_build_test_agent()).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t1", "method": "tasks/get",
+            "params": {"id": "t-1"},
+        })
+        assert r.json()["result"]["status"] == {"state": "TASK_STATE_COMPLETED"}
+
+
+class TestInboundToleranceIsDeliberate:
+    """We stopped EMITTING 0.3; we did not stop reading it.
+
+    Refusing 0.3 input would break every caller that has not migrated, for no
+    safety gain — where the discriminator and the member agree they say the
+    same thing. The hard cut is about what we SEND.
+    """
+
+    @staticmethod
+    def _send(parts: list) -> dict:
+        return _client(_build_test_agent()).post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t1", "method": "message/send",
+            "params": {"message": {"messageId": "m1", "parts": parts}},
+        }).json()
+
+    def test_a_0_3_part_is_still_accepted(self) -> None:
+        body = self._send([{"kind": "text", "text": "hello"}])
+        assert body["result"]["artifacts"][0]["parts"][0]["text"] == "echo: hello"
+
+    def test_a_pre_0_3_part_is_still_accepted(self) -> None:
+        body = self._send([{"type": "text", "text": "hello"}])
+        assert body["result"]["artifacts"][0]["parts"][0]["text"] == "echo: hello"
+
+    def test_a_bare_string_part_is_still_accepted(self) -> None:
+        """Never valid in any A2A version, but curl-driven callers send it."""
+        body = self._send(["hello"])
+        assert body["result"]["artifacts"][0]["parts"][0]["text"] == "echo: hello"
+
+    def test_a_file_part_carrying_a_caption_is_not_answered(self) -> None:
+        """The filename-as-request bug, pinned at the HTTP boundary.
+
+        A 0.3 file part may also hold ``text``. Reading it would hand the
+        handler an attachment's filename as though the customer had typed it —
+        and the handler would spend a model call answering "receipt.pdf".
+        """
+        body = self._send([{"kind": "file", "text": "receipt.pdf"}])
+        assert body["error"]["code"] == -32602
+        assert "no text part" in body["error"]["message"]
+
+    def test_the_error_names_the_1_0_shape_to_send_instead(self) -> None:
+        body = self._send([{"url": "s3://x"}])
+        assert "mediaType" in body["error"]["message"]
+        assert "there is no 'kind'" in body["error"]["message"]

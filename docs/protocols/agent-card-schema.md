@@ -100,7 +100,7 @@ Capabilities power three downstream signals:
 
 1. **Card-level discovery** — concatenated into the agent's composite embedding (see below).
 2. **Per-capability discovery** — each capability gets its own embedding row in `agent_capability_embeddings` (migration 00049). See `docs/infrastructure/agent-cards-registry.md` in the `gjallar-api` repo.
-3. **Central signal** — Gjallar matches required capability IDs against this list during the signal phase. No HTTP call to the agent.
+3. **Capability scoring** — Gjallar matches required capability IDs against this list when scoring candidates. No HTTP call to the agent.
 
 ---
 
@@ -134,7 +134,7 @@ The card is mirrored into Supabase for fast discovery. See `docs/infrastructure/
 | `name` | text | Display name |
 | `description` | text | Used for embedding |
 | `industry` | text | Coarse filter |
-| `capabilities` | text[] | Capability IDs for keyword + central-signal matching |
+| `capabilities` | text[] | Capability IDs for keyword capability scoring |
 | `tags` | text[] | Search tags |
 | `capability_embedding` | vector(1536) | OpenAI `text-embedding-3-small` |
 | `endpoint_url` | text | Base URL — `/a2a` is appended for invoke |

@@ -329,7 +329,7 @@ token.
 
 Registration then runs five automated checks — including a live `/a2a` probe
 with `intent=self_evaluate` that exercises your agent's model. That probe gets
-the *evaluate* budget, not the 3s signal budget, so a cold agent isn't
+the *evaluate* budget, not the 3s probe budget, so a cold agent isn't
 false-failed into `needs_fixes`.
 
 **Use an `@example.com` address.** Pydantic's `EmailStr` rejects reserved TLDs

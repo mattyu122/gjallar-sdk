@@ -15,6 +15,7 @@ import anyio.to_thread
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from gjallar import a2a_wire
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
@@ -113,6 +114,46 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _first_text_part(parts: Any) -> str | None:
+    """Return the first TEXT part's text, or None when there is none.
+
+    The A2A rule itself lives in :mod:`gjallar.a2a_wire`, shared verbatim with
+    the network side so the two ends cannot disagree about what a Part is. In
+    1.0 a Part carries exactly one of ``text`` / ``raw`` / ``url`` / ``data``
+    and there is no discriminator; ``a2a_wire.part_text`` additionally refuses
+    a leftover 0.3 discriminator that contradicts the member, which is what
+    keeps ``{"kind": "file", "text": "receipt.pdf"}`` from becoming the
+    request. That was a real bug here once: a filename was answered as if the
+    customer had typed it.
+
+    The ONE thing this wrapper adds is not A2A at all: a bare string in
+    ``parts``. Nothing in any version of the spec permits it, but hand-written
+    and ``curl``-driven callers send ``parts: ["hello"]`` constantly, and the
+    direct-message convenience path exists precisely for them. Refusing it
+    would break working agents to enforce a rule those callers were never
+    claiming to follow.
+
+    Returns None rather than "" so the caller can tell "no text part" from a
+    part that legitimately carries the empty string.
+    """
+    for part in parts or []:
+        if isinstance(part, str):
+            return part
+        text = a2a_wire.part_text(part)
+        if text is not None:
+            return text
+    return None
+
+
+def _rpc_response(rpc_id: Any, result: Any) -> JSONResponse:
+    """One JSON-RPC 2.0 success envelope.
+
+    The ``A2A-Version`` header is NOT added here — it is applied once, in
+    middleware, so an error path or a future ninth return point cannot omit it.
+    """
+    return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": result})
+
+
 def _extract_callback(gjallar_meta: dict) -> Callback | None:
     """Build a Callback from ``metadata.gjallar.callback``, or None.
 
@@ -169,6 +210,23 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+
+    @app.middleware("http")
+    async def _declare_a2a_version(request: Request, call_next):  # type: ignore[no-untyped-def]
+        """State which A2A version produced every ``/a2a`` answer.
+
+        An ABSENT ``A2A-Version`` header MEANS 0.3 under the spec's own rule,
+        so without this a caller negotiating with us concludes we are a 0.3
+        agent no matter what we actually put in the body. Applied as
+        middleware rather than at each return point because this route has
+        eight of them, several on error paths, and a version header that is
+        present on success and missing on failure is worse than none — it
+        makes the failure look like it came from a different agent.
+        """
+        response = await call_next(request)
+        if request.url.path.rstrip("/").endswith("/a2a"):
+            response.headers[a2a_wire.A2A_VERSION_HEADER] = a2a_wire.A2A_VERSION
+        return response
 
     # -----------------------------------------------------------------
     # Gjallar Agent Card
@@ -244,18 +302,12 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             return await _handle_message_send(request, rpc_id, params)
 
         if method == "tasks/get":
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "result": {"status": "completed"},
+            return _rpc_response(rpc_id, {
+                "status": {"state": a2a_wire.TASK_STATE_COMPLETED},
             })
 
         if method == "tasks/cancel":
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "result": {"cancelled": True},
-            })
+            return _rpc_response(rpc_id, {"cancelled": True})
 
         return JSONResponse({
             "jsonrpc": "2.0",
@@ -319,18 +371,35 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         message_data = params.get("message", {})
         parts = message_data.get("parts", [])
 
-        # Extract text from message parts
-        text = ""
-        for part in parts:
-            if isinstance(part, dict) and "text" in part:
-                text = part["text"]
-                break
-            if isinstance(part, str):
-                text = part
-                break
-
-        if not text:
-            text = json.dumps(params) if params else "Hello"
+        text = _first_text_part(parts)
+        if text is None:
+            # No text part anywhere. This used to fall back to
+            # ``json.dumps(params)`` — handing the handler the entire JSON-RPC
+            # envelope, invocation proof included, as if the customer had typed
+            # it. The agent then spent a model call answering a JSON document,
+            # and nothing logged an error, so the only visible symptom was a
+            # nonsense reply that reads as "this agent is bad".
+            #
+            # A request we cannot read is a malformed request. Saying so lets
+            # the caller fix it; guessing does not.
+            logger.warning(
+                "message/send carried no text part (part members: %s) rpc_id=%s",
+                a2a_wire.describe_parts(parts),
+                rpc_id,
+            )
+            return JSONResponse({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {
+                    "code": -32602,
+                    "message": (
+                        "Invalid params: message.parts carries no text part. "
+                        "Send at least one part shaped "
+                        '{"text": "...", "mediaType": "text/plain"} '
+                        "(A2A 1.0 parts are member-based; there is no 'kind')."
+                    ),
+                },
+            })
 
         # A2A 1.0 puts the stable conversation identity on the message
         # itself (``params.message.contextId``), not on the params envelope.
@@ -468,19 +537,10 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             len(response_text),
         )
         logger.debug("    reply preview: %r", response_text[:140])
-        return JSONResponse({
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "result": {
-                "taskId": ctx.task_id,
-                "status": {"state": "completed"},
-                "artifacts": [
-                    {
-                        "parts": [{"kind": "text", "text": response_text}],
-                    }
-                ],
-            },
-        })
+        return _rpc_response(rpc_id, a2a_wire.build_task_result(
+            task_id=ctx.task_id,
+            text=response_text,
+        ))
 
     # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
     # separate JSON-RPC method. Gjallar now sends self-evaluation

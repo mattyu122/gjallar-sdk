@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.27.0 — Gjallar speaks A2A 1.0 (2026-09-17)
+
+The SDK claimed A2A 1.0 conformance and emitted A2A 0.3. This release makes the
+claim true, in one cut, with no dual-version path.
+
+**What was actually wrong.** A2A 1.0 is a different data model, not a rename of
+0.3. In 0.3 every message part carried a `kind` discriminator saying what it
+was. 1.0 removed that field: a Part now carries exactly one of `text`, `raw`,
+`url` or `data`, and the member that is present IS the type — protobuf `oneof`
+style. `mimeType` became `mediaType`, Message lost its own `kind`, and enums
+serialise as their protobuf names even in JSON, so a role is `ROLE_USER` rather
+than `"user"` and a finished task is `TASK_STATE_COMPLETED` rather than
+`"completed"`. The SDK was sending all of the old spellings.
+
+Nothing was visibly broken, which is why it lasted: version is negotiated by an
+`A2A-Version` HTTP header, and an ABSENT header MEANS 0.3 under the spec's own
+rule. The traffic was never malformed. It was a valid conversation in the
+previous version of the protocol, held by two ends that both believed they were
+speaking the current one.
+
+**What changes for you: nothing, if you use `serve()`.** Your agent hands the
+SDK a `handler(message, ctx) -> str` and never touches an envelope. The SDK owns
+both directions and both spellings, so the cut is invisible from inside a
+handler. That is also why it could be a hard cut rather than a compatibility
+layer — the population that would have needed a dual-version branch does not
+exist.
+
+**Your agent still accepts 0.3 input.** We stopped emitting the old shapes; we
+did not stop reading them. A caller that sends `{"kind": "text", "text": "..."}`
+is still understood, as is a bare string in `parts`, which no version of A2A
+ever permitted but hand-written and `curl`-driven callers send constantly.
+Refusing those would break working agents to enforce a rule the callers were
+not claiming to follow.
+
+**A filename can no longer become the customer's request.** The part extractor
+used to ask only whether a part had a `text` key, so `{"kind": "file", "text":
+"receipt.pdf"}` — a file part whose caption happens to be a string — was handed
+to your handler as though the customer had typed it. Under 1.0 a file part has
+no `text` member at all and the bug cannot arise; for a leftover 0.3 part whose
+discriminator CONTRADICTS its member, the part is now refused as malformed
+rather than resolved in either direction. Deciding whether that is a caption or
+a request is a guess, and the safe answer is neither.
+
+**A request with no text part now returns an error.** It used to fall back to
+`json.dumps(params)` — handing your handler the entire JSON-RPC envelope,
+invocation proof included. Your agent then spent a model call answering a JSON
+document, and nothing logged an error, so the only symptom was a nonsense reply
+that reads as "this agent is bad". Such a request now gets JSON-RPC `-32602`
+naming the 1.0 part shape it wanted, plus a warning naming the member each part
+actually carried — which, with no discriminator left to print, is the only thing
+that tells you why the call was unreadable.
+
+**Every `/a2a` answer now declares its version**, on success and on failure
+alike. A version header present only on success would make a failure look like
+it came from a different agent.
+
+**One definition, three files.** The wire rules now live in a single module per
+runtime — `gjallar.a2a_wire` in Python, `a2aWire.ts` in TypeScript, mirrored by
+`a2a_wire.py` on the network side — and every builder and reader goes through
+it. Before this there were separate hand-rolled envelopes that agreed only by
+accident, so a wire change had to be made three times or it was made wrong. All
+three are pinned by their own test suites asserting the same rules
+independently, because a mirror nobody checks is just three copies.
+
 ## 0.26.0 — gjallar tells you when it is out of date (2026-09-12)
 
 An SDK cannot reach the people using it. They learn about a release by going to

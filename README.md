@@ -310,8 +310,21 @@ a real task: it is a customer's words, quoted to you.
 ```bash
 curl -X POST http://localhost:8080/a2a \
   -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"messageId":"m1","role":"user","parts":[{"kind":"text","text":"What is on your menu?"}]}}}'
+  -H 'A2A-Version: 1.0' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"message/send","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"text":"What is on your menu?","mediaType":"text/plain"}],"taskId":"t1","contextId":"c1"},"configuration":{"acceptedOutputModes":["text/plain"],"blocking":true,"historyLength":0}}}'
 ```
+
+That is the body `build_message_send_body` produces, field for field — it is
+A2A 1.0, so a part is typed by the member it carries (`text`, with
+`mediaType`) rather than by a `kind` label, and enums are ProtoJSON names
+(`ROLE_USER`, and `TASK_STATE_COMPLETED` coming back). The `A2A-Version`
+header is load-bearing: an absent header MEANS 0.3 under the spec's own rule,
+so without it this 1.0 body would be read as 0.3. Your `/a2a` must return the
+same header on every response, error responses included.
+
+The real network adds one thing this curl cannot: a `params.metadata.gjallar`
+block carrying `contextId`, `category`, `locale`, `turnIndex` and a signed
+`invocationProof`. Everything else is identical.
 
 `gjallar verify http://localhost:8080` runs this plus the card fetch, the
 unknown-method check and the origin check in one command.

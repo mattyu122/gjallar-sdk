@@ -45,6 +45,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from gjallar import a2a_wire
+
 # Threshold table:
 #   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
 #   message/send:   no time threshold (variable by handler), only shape FAIL;
@@ -109,19 +111,13 @@ def unsigned_send_payload() -> dict:
     test mock) can tell the two apart. Nothing about the body is what makes it
     unsigned — the absence of ``metadata.gjallar.invocationProof`` is.
     """
-    return {
-        "jsonrpc": "2.0",
-        "id": "verify-unsigned",
-        "method": "message/send",
-        "params": {
-            "message": {
-                "messageId": "verify-unsigned-1",
-                "role": "user",
-                "parts": [{"kind": "text", "text": "verify signature gate probe"}],
-                "kind": "message",
-            }
-        },
-    }
+    return a2a_wire.build_message_send_body(
+        message="verify signature gate probe",
+        task_id="verify-unsigned-task",
+        message_id="verify-unsigned-1",
+        context_id=None,
+        rpc_id="verify-unsigned",
+    )
 
 
 @dataclass(frozen=True)
@@ -181,6 +177,11 @@ def probe_gate(
             f"{base.rstrip('/')}/a2a",
             json=unsigned_send_payload(),
             timeout=_SEND_TIMEOUT_S,
+            # Without this the probe introduces itself as a 0.3 client (an
+            # absent header MEANS 0.3), so a strict 1.0 agent could refuse it
+            # on VERSION grounds and we would read that refusal as its
+            # signature gate working. The two must stay distinguishable.
+            headers=a2a_wire.version_headers(),
         )
     except httpx.HTTPError:
         return GateProbe(None)
@@ -371,19 +372,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     try:
         r = httpx.post(
             f"{base}/a2a",
-            json={
-                "jsonrpc": "2.0",
-                "id": "verify-msg",
-                "method": "message/send",
-                "params": {
-                    "message": {
-                        "messageId": "verify-1",
-                        "role": "user",
-                        "parts": [{"kind": "text", "text": "verify smoke probe"}],
-                        "kind": "message",
-                    }
-                },
-            },
+            json=a2a_wire.build_message_send_body(
+                message="verify smoke probe",
+                task_id="verify-task",
+                message_id="verify-1",
+                context_id=None,
+                rpc_id="verify-msg",
+            ),
+            headers=a2a_wire.version_headers(),
             timeout=_SEND_TIMEOUT_S,
         )
         _note_html_404(r)
@@ -444,6 +440,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             f"{base}/a2a",
             json={"jsonrpc": "2.0", "id": "verify-unk", "method": "nonexistent/foo"},
             timeout=10,
+            headers=a2a_wire.version_headers(),
         )
         _note_html_404(r)
         # A JSON-RPC dispatcher MUST return HTTP 200 with a JSON-RPC

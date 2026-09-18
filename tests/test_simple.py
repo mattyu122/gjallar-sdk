@@ -104,7 +104,7 @@ def _post_a2a(client: TestClient, text: str) -> dict:
             "params": {
                 "message": {
                     "role": "user",
-                    "parts": [{"kind": "text", "text": text}],
+                    "parts": [{"text": text, "mediaType": "text/plain"}],
                 }
             },
             "id": "req-1",
@@ -182,7 +182,7 @@ def test_invoke_exception_returns_failure_envelope():
             "jsonrpc": "2.0",
             "method": "message/send",
             "params": {
-                "message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}]}
+                "message": {"role": "user", "parts": [{"text": "hi", "mediaType": "text/plain"}]}
             },
             "id": "req-1",
         },

@@ -22,6 +22,7 @@
 
 import { realpathSync } from "node:fs";
 
+import { buildMessageSendBody, versionHeaders } from "../a2aWire.js";
 import { ensureLogin } from "../account-gate.js";
 import {
   CARD_FAIL_S,
@@ -68,6 +69,7 @@ export type UnsignedProbePost = (
   url: string,
   body: Record<string, unknown>,
   timeoutMs: number,
+  extraHeaders?: Record<string, string>,
 ) => Promise<{ status: number }>;
 
 /**
@@ -78,19 +80,12 @@ export type UnsignedProbePost = (
  * unsigned — the absence of `metadata.gjallar.invocationProof` is.
  */
 export function unsignedSendPayload(): Record<string, unknown> {
-  return {
-    jsonrpc: "2.0",
-    id: "verify-unsigned",
-    method: "message/send",
-    params: {
-      message: {
-        messageId: "verify-unsigned-1",
-        role: "user",
-        parts: [{ kind: "text", text: "verify signature gate probe" }],
-        kind: "message",
-      },
-    },
-  };
+  return buildMessageSendBody({
+    message: "verify signature gate probe",
+    taskId: "verify-unsigned-task",
+    messageId: "verify-unsigned-1",
+    rpcId: "verify-unsigned",
+  });
 }
 
 /**
@@ -109,6 +104,11 @@ export async function probeUnsignedSend(
       `${stripTrailingSlashes(base)}/a2a`,
       unsignedSendPayload(),
       SEND_TIMEOUT_MS,
+      // Without this the probe introduces itself as a 0.3 client (an absent
+      // header MEANS 0.3), so a strict 1.0 agent could refuse it on VERSION
+      // grounds and we would read that refusal as its signature gate working.
+      // The two must stay distinguishable.
+      versionHeaders(),
     );
     return resp.status;
   } catch {
@@ -239,20 +239,14 @@ async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void
   try {
     const r = await postJson(
       `${base}/a2a`,
-      {
-        jsonrpc: "2.0",
-        id: "verify-msg",
-        method: "message/send",
-        params: {
-          message: {
-            messageId: "verify-1",
-            role: "user",
-            parts: [{ kind: "text", text: "verify smoke probe" }],
-            kind: "message",
-          },
-        },
-      },
+      buildMessageSendBody({
+        message: "verify smoke probe",
+        taskId: "verify-task",
+        messageId: "verify-1",
+        rpcId: "verify-msg",
+      }),
       SEND_TIMEOUT_MS,
+      versionHeaders(),
     );
     const text = await r.text();
     ctx.noteHtml404(r);
@@ -313,6 +307,7 @@ async function probeUnknownMethod(base: string, ctx: VerifyProbeCtx): Promise<vo
       `${base}/a2a`,
       { jsonrpc: "2.0", id: "verify-unk", method: "nonexistent/foo" },
       10_000,
+      versionHeaders(),
     );
     const text = await r.text();
     ctx.noteHtml404(r);

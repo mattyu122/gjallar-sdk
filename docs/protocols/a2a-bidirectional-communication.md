@@ -1,39 +1,39 @@
 # A2A Bidirectional Communication
 
 > [!abstract] Summary
-> Agents have multi-turn conversations over plain HTTP — no WebSockets, no persistent connections. Continuity is carried by `contextId` (conversation grouping) and `taskId` (per-task identifier), both A2A-standard fields on `params.message`. When an agent needs more info, it returns `input-required` and the caller continues with the same identifiers.
+> Agents have multi-turn conversations over plain HTTP — no WebSockets, no persistent connections. Continuity is carried by `contextId` (conversation grouping) and `taskId` (per-task identifier), both A2A-standard fields on `params.message`. When an agent needs more info, it returns `TASK_STATE_INPUT_REQUIRED` and the caller continues with the same identifiers.
 
 ---
 
 ## The Pattern
 
 ```
-Requester (human or AI)        Gjallar Orchestrator         Agent
-       │                              │                        │
-       │  POST /api/v1/network/...    │                        │
-       │  "I want a reservation"      │                        │
-       │─────────────────────────────▶│                        │
-       │                              │ POST /a2a              │
-       │                              │ message/send           │
-       │                              │ message.contextId=C1   │
-       │                              │ message.taskId=T1      │
-       │                              │───────────────────────▶│ LLM: "need details"
-       │                              │◀───────────────────────│
-       │                              │ status: input-required │
-       │◀─────────────────────────────│                        │
-       │  "How many guests?"          │                        │
-       │  contextId: C1, taskId: T1   │                        │
-       │                              │                        │
-       │  Follow-up                   │                        │
-       │  "4 people at 7pm"           │                        │
-       │─────────────────────────────▶│ POST /a2a              │
-       │                              │ message/send           │
-       │                              │ message.contextId=C1   │
-       │                              │ message.taskId=T1      │
-       │                              │───────────────────────▶│ LLM: book it
-       │                              │◀───────────────────────│
-       │◀─────────────────────────────│ status: completed      │
-       │  "Booked. #1234"             │                        │
+Requester (human or AI)        Gjallar Orchestrator            Agent
+       │                              │                           │
+       │  POST /api/v1/network/...    │                           │
+       │  "I want a reservation"      │                           │
+       │─────────────────────────────▶│                           │
+       │                              │ POST /a2a                 │
+       │                              │ message/send              │
+       │                              │ message.contextId=C1      │
+       │                              │ message.taskId=T1         │
+       │                              │──────────────────────────▶│ LLM: "need details"
+       │                              │◀──────────────────────────│
+       │                              │ TASK_STATE_INPUT_REQUIRED │
+       │◀─────────────────────────────│                           │
+       │  "How many guests?"          │                           │
+       │  contextId: C1, taskId: T1   │                           │
+       │                              │                           │
+       │  Follow-up                   │                           │
+       │  "4 people at 7pm"           │                           │
+       │─────────────────────────────▶│ POST /a2a                 │
+       │                              │ message/send              │
+       │                              │ message.contextId=C1      │
+       │                              │ message.taskId=T1         │
+       │                              │──────────────────────────▶│ LLM: book it
+       │                              │◀──────────────────────────│
+       │◀─────────────────────────────│ TASK_STATE_COMPLETED      │
+       │  "Booked. #1234"             │                           │
 ```
 
 ---
@@ -51,7 +51,7 @@ Both fields live on `params.message` (A2A 1.0 spec):
 | Field | Scope | Lifetime |
 |-------|-------|----------|
 | `contextId` | A whole conversation, possibly spanning many tasks | Stable across turns; mirrored under `metadata.gjallar.contextId` |
-| `taskId` | One in-flight task within that conversation | Lives until the task reaches `completed` / `failed` / `canceled` |
+| `taskId` | One in-flight task within that conversation | Lives until the task reaches `TASK_STATE_COMPLETED` / `TASK_STATE_FAILED` / `TASK_STATE_CANCELED` |
 
 Pass both fields back to the same agent and it can rehydrate per-conversation state (calibration loops, accumulated user preferences, prior tool results).
 
@@ -73,24 +73,29 @@ Storage: Supabase `task_sessions` table (not in-memory) — see `docs/infrastruc
 
 ---
 
-## The `input-required` State
+## The `TASK_STATE_INPUT_REQUIRED` State
 
-When the agent needs more from the user, it returns `input-required` instead of `completed`:
+When the agent needs more from the user, it returns `TASK_STATE_INPUT_REQUIRED` instead of `TASK_STATE_COMPLETED`:
 
 ```json
 {
   "jsonrpc": "2.0", "id": 1,
   "result": {
     "id": "T1",
-    "status": {"state": "input-required"},
+    "taskId": "T1",
+    "status": {"state": "TASK_STATE_INPUT_REQUIRED"},
     "artifacts": [
-      {"parts": [{"kind": "text", "text": "How many guests and what time?"}]}
+      {"parts": [{"text": "How many guests and what time?", "mediaType": "text/plain"}]}
     ]
   }
 }
 ```
 
-The caller sees `input-required`, prompts the user, and sends a follow-up with the same `contextId` and `taskId`.
+That response carries an `A2A-Version: 1.0` header like every other `/a2a`
+answer; an absent header means 0.3 under the spec's own rule, so leaving it
+off makes a 1.0 body unreadable to a 1.0 caller.
+
+The caller sees `TASK_STATE_INPUT_REQUIRED`, prompts the user, and sends a follow-up with the same `contextId` and `taskId`.
 
 ---
 
@@ -102,17 +107,18 @@ Two ways to continue, both end up at the same agent with the same identifiers:
 
 ```json
 POST /a2a
+A2A-Version: 1.0
+
 {
   "jsonrpc": "2.0", "id": 2,
   "method": "message/send",
   "params": {
     "message": {
       "messageId": "new-uuid",
-      "role": "user",
-      "parts": [{"kind": "text", "text": "4 people at 7pm"}],
+      "role": "ROLE_USER",
+      "parts": [{"text": "4 people at 7pm", "mediaType": "text/plain"}],
       "contextId": "C1",
-      "taskId": "T1",
-      "kind": "message"
+      "taskId": "T1"
     },
     "configuration": {"acceptedOutputModes": ["text/plain"], "blocking": true, "historyLength": 0}
   }
@@ -152,4 +158,4 @@ tasks/cancel           → row explicitly deleted
 
 ---
 
-Last updated: 2026-05-13
+Last updated: 2026-09-17

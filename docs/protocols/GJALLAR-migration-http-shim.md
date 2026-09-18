@@ -91,6 +91,22 @@ The spec includes ~50-line reference implementations in Go and Node.
 Copy one of those, paste it into your existing codebase, and you're
 on Gjallar.
 
+Both implementations below speak **A2A 1.0**, which matters in three places.
+A part carries exactly one of `text` / `raw` / `url` / `data` and the member
+present IS the type — there is no `kind` discriminator, and `mimeType` is now
+`mediaType`. Roles and task states serialise as ProtoJSON names (`ROLE_USER`,
+`TASK_STATE_COMPLETED`). And every response sets `A2A-Version: 1.0`, error
+responses included: under the spec's own rule an ABSENT header MEANS 0.3, so
+a 1.0 body sent without it is read as 0.3 and rejected.
+
+Reading the request, both take the first part that has a `text` member and no
+`raw` / `url` / `data`. A leftover 0.3 `kind` or `type` beside that member is
+tolerated when it agrees; one that disagrees — `{kind: 'file', text:
+'receipt.pdf'}` — is skipped as malformed, because reading it as text is how
+an attachment's filename becomes the customer's message. Both also accept a
+bare string in `parts`, which no version of the spec permits but `curl`-driven
+callers send constantly — the SDK servers do the same.
+
 For Express:
 
 ```javascript
@@ -110,7 +126,23 @@ const card = {
 
 app.get('/.well-known/gjallar.json', (req, res) => res.json(card));
 
+const CONTENT_MEMBERS = ['text', 'raw', 'url', 'data'];
+
+function firstText(parts) {
+  for (const part of parts || []) {
+    // Not A2A, but curl-driven callers send parts: ['hello'] constantly.
+    if (typeof part === 'string') return part;
+    if (!part || typeof part !== 'object') continue;
+    const present = CONTENT_MEMBERS.filter((m) => m in part);
+    if (present.length !== 1 || present[0] !== 'text') continue;
+    if (['kind', 'type'].some((k) => part[k] != null && part[k] !== 'text')) continue;
+    if (typeof part.text === 'string') return part.text;
+  }
+  return '';
+}
+
 app.post('/a2a', async (req, res) => {
+  res.setHeader('A2A-Version', '1.0');
   if (req.body.method !== 'message/send') {
     return res.json({
       jsonrpc: '2.0',
@@ -118,14 +150,17 @@ app.post('/a2a', async (req, res) => {
       id: req.body.id,
     });
   }
-  const userText = req.body.params.message.parts[0].text;
+  const message = req.body.params.message || {};
+  const userText = firstText(message.parts);
+  const taskId = message.taskId || 'task-1';
   const replyText = await yourExistingChatLogic(userText);
   res.json({
     jsonrpc: '2.0',
     result: {
-      id: 'task-1',
-      status: { state: 'completed' },
-      artifacts: [{ parts: [{ kind: 'text', text: replyText }] }],
+      id: taskId,
+      taskId: taskId,
+      status: { state: 'TASK_STATE_COMPLETED' },
+      artifacts: [{ parts: [{ text: replyText, mediaType: 'text/plain' }] }],
     },
     id: req.body.id,
   });
@@ -158,7 +193,47 @@ func cardHandler(w http.ResponseWriter, r *http.Request) {
     })
 }
 
+// firstText returns the first A2A 1.0 text part: exactly a "text" member,
+// with no "raw"/"url"/"data" beside it. A leftover 0.3 discriminator is
+// tolerated when it agrees with the member and skipped when it contradicts it.
+func firstText(parts []interface{}) string {
+    for _, raw := range parts {
+        // Not A2A, but curl-driven callers send "parts": ["hello"] constantly.
+        if bare, isString := raw.(string); isString {
+            return bare
+        }
+        part, ok := raw.(map[string]interface{})
+        if !ok {
+            continue
+        }
+        present := 0
+        for _, member := range []string{"text", "raw", "url", "data"} {
+            if _, has := part[member]; has {
+                present++
+            }
+        }
+        if _, hasText := part["text"]; present != 1 || !hasText {
+            continue
+        }
+        contradicted := false
+        for _, key := range []string{"kind", "type"} {
+            if marker, has := part[key]; has && marker != nil && marker != "text" {
+                contradicted = true
+            }
+        }
+        if contradicted {
+            continue
+        }
+        if text, ok := part["text"].(string); ok {
+            return text
+        }
+    }
+    return ""
+}
+
 func a2aHandler(w http.ResponseWriter, r *http.Request) {
+    // Every /a2a response declares its version, error responses included.
+    w.Header().Set("A2A-Version", "1.0")
     var req struct {
         Method string                 `json:"method"`
         Params map[string]interface{} `json:"params"`
@@ -173,17 +248,22 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
         })
         return
     }
-    msg := req.Params["message"].(map[string]interface{})
-    parts := msg["parts"].([]interface{})
-    userText := parts[0].(map[string]interface{})["text"].(string)
+    msg, _ := req.Params["message"].(map[string]interface{})
+    parts, _ := msg["parts"].([]interface{})
+    userText := firstText(parts)
+    taskID, _ := msg["taskId"].(string)
+    if taskID == "" {
+        taskID = "task-1"
+    }
     replyText := yourExistingChatLogic(userText)
     json.NewEncoder(w).Encode(map[string]interface{}{
         "jsonrpc": "2.0",
         "result": map[string]interface{}{
-            "id":     "task-1",
-            "status": map[string]string{"state": "completed"},
+            "id":     taskID,
+            "taskId": taskID,
+            "status": map[string]string{"state": "TASK_STATE_COMPLETED"},
             "artifacts": []map[string]interface{}{
-                {"parts": []map[string]string{{"kind": "text", "text": replyText}}},
+                {"parts": []map[string]string{{"text": replyText, "mediaType": "text/plain"}}},
             },
         },
         "id": req.ID,

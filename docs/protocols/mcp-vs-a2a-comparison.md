@@ -32,7 +32,7 @@
                                            ▼
                             ┌─────────────────────────────────┐
                             │   Gjallar Orchestrator         │
-                            │   discover → signal → evaluate  │
+                            │   discover → evaluate           │
                             └──────────────┬──────────────────┘
                                            │ A2A on /a2a
                                            │ message/send to winner
@@ -104,8 +104,8 @@ No. The agent's MCP server is internal. The only thing on the wire is A2A.
 **"Gjallar used to have a `tool/list` surface."**
 Earlier designs experimented with a public "single MCP tool" pattern (the `ask_agent` bridge). That layer is gone — Gjallar unified on A2A 1.0 with method dispatch on `/a2a`.
 
-**"Signal/evaluate are separate HTTP endpoints on the agent."**
-No. Signal is computed centrally in Gjallar from the agent's card, with no HTTP call to the agent at all. Evaluate arrives on the same `/a2a` endpoint as invoke, using the same `message/send` method, distinguished only by `metadata.gjallar.intent`. (The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0; unknown methods should return `-32601`.)
+**"Evaluate is a separate HTTP endpoint on the agent."**
+No. Evaluate arrives on the same `/a2a` endpoint as invoke, using the same `message/send` method, distinguished only by `metadata.gjallar.intent`. Candidate selection happens before that, centrally in Gjallar, by ranking the agent's published card — with no HTTP call to the agent at all. (The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0; unknown methods should return `-32601`.)
 
 ---
 

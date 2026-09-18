@@ -64,9 +64,8 @@ function messageSend(text: string, extraParams: Record<string, unknown> = {}, id
     params: {
       message: {
         messageId: "m1",
-        role: "user",
-        parts: [{ kind: "text", text }],
-        kind: "message",
+        role: "ROLE_USER",
+        parts: [{ text, mediaType: "text/plain" }],
       },
       ...extraParams,
     },
@@ -97,7 +96,7 @@ describe("/a2a JSON-RPC dispatch", () => {
       expect(r.json["jsonrpc"]).toBe("2.0");
       expect(r.json["id"]).toBe("t1");
       expect(r.json["result"]["artifacts"][0]["parts"][0]["text"]).toBe("echo: hello");
-      expect(r.json["result"]["status"]).toEqual({ state: "completed" });
+      expect(r.json["result"]["status"]).toEqual({ state: "TASK_STATE_COMPLETED" });
       expect(r.json["result"]["taskId"]).toBeTruthy();
     });
   });
@@ -132,7 +131,13 @@ describe("/a2a JSON-RPC dispatch", () => {
   it("answers tasks/get and tasks/cancel with their fixed envelopes", async () => {
     await withServer(buildTestAgent(), async (base) => {
       const get = await postJson(`${base}/a2a`, { jsonrpc: "2.0", id: "g1", method: "tasks/get" });
-      expect(get.json).toEqual({ jsonrpc: "2.0", id: "g1", result: { status: "completed" } });
+      expect(get.json).toEqual({
+        jsonrpc: "2.0",
+        id: "g1",
+        // 1.0 has a TaskStatus object here; 0.3's bare "completed" string is
+        // not something a conformant client can parse.
+        result: { status: { state: "TASK_STATE_COMPLETED" } },
+      });
       const cancel = await postJson(`${base}/a2a`, {
         jsonrpc: "2.0",
         id: "c1",
@@ -386,11 +391,10 @@ describe("A2A contextId / taskId wiring", () => {
         params: {
           message: {
             messageId: "m1",
-            role: "user",
-            parts: [{ kind: "text", text: "hi" }],
+            role: "ROLE_USER",
+            parts: [{ text: "hi", mediaType: "text/plain" }],
             contextId: "ctx-stable-123",
             taskId: "task-stable-456",
-            kind: "message",
           },
         },
       });
@@ -426,10 +430,9 @@ describe("A2A contextId / taskId wiring", () => {
       params: {
         message: {
           messageId: "m",
-          role: "user",
-          parts: [{ kind: "text", text: "hi" }],
+          role: "ROLE_USER",
+          parts: [{ text: "hi", mediaType: "text/plain" }],
           contextId: "ctx-multi-turn",
-          kind: "message",
         },
       },
     };
@@ -485,7 +488,7 @@ describe("harness guards wired into /a2a", () => {
         jsonrpc: "2.0",
         id: "1",
         method: "message/send",
-        params: { message: { parts: [{ kind: "text", text: "x".repeat(50) }] } },
+        params: { message: { parts: [{ text: "x".repeat(50), mediaType: "text/plain" }] } },
       });
       expect(r.status).toBe(413);
       expect(r.json["error"]["code"]).toBe(-32002);
@@ -658,7 +661,7 @@ describe("handler concurrency", () => {
 describe("parseMessageSendEnvelope — wire-alignment rules", () => {
   it("takes the first part carrying a text key", () => {
     const env = parseMessageSendEnvelope({
-      message: { parts: [{ kind: "data", data: {} }, { kind: "text", text: "hi" }] },
+      message: { parts: [{ kind: "data", data: {} }, { text: "hi", mediaType: "text/plain" }] },
     });
     expect(env.text).toBe("hi");
   });
@@ -667,20 +670,47 @@ describe("parseMessageSendEnvelope — wire-alignment rules", () => {
     expect(parseMessageSendEnvelope({ message: { parts: ["bare"] } }).text).toBe("bare");
   });
 
-  it("falls back to CPython-style json.dumps(params) when no text part exists", () => {
-    // Byte-exact: Python's json.dumps uses ", " / ": " separators. This string
-    // becomes the handler's message and the SizeLimitGuard's input.
+  it("returns null when no text part exists, instead of inventing a message", () => {
+    // This used to become pyJsonDumps(params) — the whole JSON-RPC envelope,
+    // invocation proof included — handed to the handler as if the customer
+    // had typed it. The agent then spent a model call answering a JSON
+    // document with nothing logged anywhere.
     const env = parseMessageSendEnvelope({ sessionId: "x", message: { parts: [] } });
-    expect(env.text).toBe('{"sessionId": "x", "message": {"parts": []}}');
+    expect(env.text).toBeNull();
   });
 
-  it("falls back to 'Hello' only when params are empty", () => {
-    expect(parseMessageSendEnvelope({}).text).toBe("Hello");
+  it("returns null for empty params rather than greeting itself", () => {
+    expect(parseMessageSendEnvelope({}).text).toBeNull();
   });
 
-  it("a falsy text value still reaches the params fallback (Python parity)", () => {
-    const env = parseMessageSendEnvelope({ message: { parts: [{ text: "" }] } });
-    expect(env.text).toBe('{"message": {"parts": [{"text": ""}]}}');
+  it("keeps an empty text part distinct from no text part at all", () => {
+    // "" is a message the customer sent; null means there was nothing to read.
+    // Collapsing the two is what sent the envelope to the handler.
+    expect(parseMessageSendEnvelope({ message: { parts: [{ text: "" }] } }).text).toBe("");
+  });
+
+  it("honours the A2A part discriminator in both spellings", () => {
+    const kind = parseMessageSendEnvelope({
+      message: { parts: [{ text: "訂枱", mediaType: "text/plain" }] },
+    });
+    const legacy = parseMessageSendEnvelope({
+      message: { parts: [{ type: "text", text: "訂枱" }] },
+    });
+    const none = parseMessageSendEnvelope({ message: { parts: [{ text: "訂枱" }] } });
+    expect([kind.text, legacy.text, none.text]).toEqual(["訂枱", "訂枱", "訂枱"]);
+  });
+
+  it("does not read a non-text part that happens to carry a text field", () => {
+    // A file part's caption is not the customer's request.
+    const env = parseMessageSendEnvelope({
+      message: {
+        parts: [
+          { kind: "file", text: "receipt.pdf", uri: "s3://x" },
+          { text: "呢張單幫我睇下", mediaType: "text/plain" },
+        ],
+      },
+    });
+    expect(env.text).toBe("呢張單幫我睇下");
   });
 
   it("prefers message.contextId/taskId over params.sessionId/taskId", () => {
@@ -715,12 +745,129 @@ describe("parseMessageSendEnvelope — wire-alignment rules", () => {
     expect(parseMessageSendEnvelope({ message: { parts: [{ text: "x" }] } }).isEval).toBe(false);
   });
 
-  it("tolerates malformed envelopes instead of throwing (accepted deviation)", () => {
-    expect(parseMessageSendEnvelope({ message: "not-an-object" }).text).toBe(
-      '{"message": "not-an-object"}',
-    );
-    expect(parseMessageSendEnvelope({ message: { parts: "not-an-array" } }).text).toBe(
-      '{"message": {"parts": "not-an-array"}}',
-    );
+  it("tolerates malformed envelopes instead of throwing", () => {
+    // Still no exception — a malformed request must not take the agent down.
+    // It now reports "nothing to read" rather than echoing itself back.
+    expect(parseMessageSendEnvelope({ message: "not-an-object" }).text).toBeNull();
+    expect(parseMessageSendEnvelope({ message: { parts: "not-an-array" } }).text).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A2A 1.0 conformance — what the agent actually puts on the wire.
+//
+// The half of the protocol nothing used to test. Every dispatch test above
+// reads `result.artifacts[0].parts[0].text` and stops, so the SDK could have
+// wrapped that one string in any envelope at all and the suite stayed green.
+// It did: the reply carried 0.3 parts and a lowercase state for the entire
+// life of the "A2A 1.0" claim, and no test noticed their removal either.
+// ---------------------------------------------------------------------------
+
+async function rawPost(url: string, body: unknown): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("the reply is A2A 1.0", () => {
+  it("emits a member-based artifact part", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, messageSend("hello"));
+      const part = r.json["result"]["artifacts"][0]["parts"][0];
+      expect(Object.keys(part).sort()).toEqual(["mediaType", "text"]);
+      expect(part["text"]).toBe("echo: hello");
+      expect(part["mediaType"]).toBe("text/plain");
+    });
+  });
+
+  it("carries both the spec id and the legacy taskId", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, messageSend("hello"));
+      // 1.0 names it `id`; deployed callers read `taskId` — emit both.
+      expect(r.json["result"]["id"]).toBe(r.json["result"]["taskId"]);
+    });
+  });
+
+  it("contains no 0.3 spelling anywhere in the reply", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, messageSend("hello"));
+      const blob = JSON.stringify(r.json);
+      for (const legacy of ['"kind"', '"mimeType"', '"completed"']) {
+        expect(blob).not.toContain(legacy);
+      }
+    });
+  });
+
+  /** An ABSENT header MEANS 0.3, so silence is a claim, not a non-answer. */
+  it("declares its A2A version on a successful reply", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await rawPost(`${base}/a2a`, messageSend("hello"));
+      expect(r.headers.get("a2a-version")).toBe("1.0");
+    });
+  });
+
+  /**
+   * A version header present on success and missing on failure is worse than
+   * none: the failure looks like it came from a different agent.
+   */
+  it("declares it on an error reply too", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await rawPost(`${base}/a2a`, {
+        jsonrpc: "2.0",
+        id: "t1",
+        method: "nope/nope",
+      });
+      expect(r.headers.get("a2a-version")).toBe("1.0");
+    });
+  });
+});
+
+/**
+ * We stopped EMITTING 0.3; we did not stop reading it. Refusing 0.3 input
+ * would break every caller that has not migrated, for no safety gain — where
+ * the discriminator and the member agree they say the same thing. The hard cut
+ * is about what we SEND.
+ */
+describe("inbound tolerance is deliberate", () => {
+  const send = (parts: unknown[]) => ({
+    jsonrpc: "2.0",
+    id: "t1",
+    method: "message/send",
+    params: { message: { messageId: "m1", parts } },
+  });
+
+  it.each([
+    ["0.3", [{ kind: "text", text: "hello" }]],
+    ["pre-0.3", [{ type: "text", text: "hello" }]],
+    // Never valid in any A2A version, but curl-driven callers send it.
+    ["a bare string", ["hello"]],
+  ])("still accepts a %s part", async (_label, parts) => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, send(parts));
+      expect(r.json["result"]["artifacts"][0]["parts"][0]["text"]).toBe("echo: hello");
+    });
+  });
+
+  /**
+   * A 0.3 file part may also hold `text`. Reading it would hand the handler an
+   * attachment's filename as though the customer had typed it — and the
+   * handler would spend a model call answering "receipt.pdf".
+   */
+  it("does not answer a file part that carries a caption", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, send([{ kind: "file", text: "receipt.pdf" }]));
+      expect(r.json["error"]["code"]).toBe(-32602);
+      expect(r.json["error"]["message"]).toContain("no text part");
+    });
+  });
+
+  it("names the 1.0 shape to send instead", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, send([{ url: "s3://x" }]));
+      expect(r.json["error"]["message"]).toContain("mediaType");
+      expect(r.json["error"]["message"]).toContain("there is no 'kind'");
+    });
   });
 });

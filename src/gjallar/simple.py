@@ -246,9 +246,9 @@ def build_agent(
         - You want predictable JSON-format compliance via a focused prompt
 
     Note: ``on_signal``, ``on_evaluate`` kwargs were removed in 0.8.0.
-    Signal is computed centrally by Gjallar from your card; self-eval
-    is sent by Gjallar as a structured prompt through your normal
-    handler (or ``eval_llm`` if you pass one).
+    Candidate selection is computed centrally by Gjallar from your
+    card; self-eval is sent by Gjallar as a structured prompt through
+    your normal handler (or ``eval_llm`` if you pass one).
     """
     # Normalize declared capabilities into the wire card's shape.
     from gjallar.capabilities import normalize_capabilities

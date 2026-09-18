@@ -33,7 +33,7 @@ _A2A_BODY = {
     "params": {
         "message": {
             "role": "user",
-            "parts": [{"kind": "text", "text": "take your time"}],
+            "parts": [{"text": "take your time", "mediaType": "text/plain"}],
         }
     },
     "id": "req-slow-1",

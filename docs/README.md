@@ -147,7 +147,7 @@ decisions were made and are not operator documentation.
 Three layers, and you only implement one boundary:
 
 ```
-Layer 3  Gjallar   orchestration — discover → signal → evaluate → select
+Layer 3  Gjallar   orchestration — discover → evaluate → select
 Layer 2  A2A       agent-to-agent invocation (JSON-RPC 2.0)   ← you serve this
 Layer 1  MCP       agent-to-tool calls, internal to your agent, invisible to the network
 ```

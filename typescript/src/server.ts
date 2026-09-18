@@ -6,9 +6,16 @@
 
 import * as http from "node:http";
 import { randomUUID } from "node:crypto";
+import {
+  A2A_VERSION,
+  A2A_VERSION_HEADER,
+  TASK_STATE_COMPLETED,
+  buildTaskResult,
+  describeParts,
+  partText,
+} from "./a2aWire.js";
 import { HarnessReject } from "./harness/errors.js";
 import { Callback, runWithCallback } from "./history.js";
-import { pyJsonDumps } from "./pyjson.js";
 import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
 import type { AgentContext } from "./models.js";
@@ -327,6 +334,14 @@ async function handleRequest(
       sendJson(res, 405, { detail: "Method Not Allowed" });
       return;
     }
+    // An ABSENT `A2A-Version` header MEANS 0.3 under the spec's own rule, so
+    // without this a caller negotiating with us concludes we are a 0.3 agent
+    // no matter what we put in the body. Set once here rather than at each
+    // return point: `handleA2a` has eight of them, several on error paths,
+    // and a version header present on success but missing on failure is worse
+    // than none — it makes the failure look like a different agent answered.
+    // Node merges `setHeader` values into every later `writeHead`.
+    res.setHeader(A2A_VERSION_HEADER, A2A_VERSION);
     await handleA2a(agent, req, res);
     return;
   }
@@ -400,7 +415,9 @@ async function handleA2a(
     sendJson(res, 200, {
       jsonrpc: "2.0",
       id: rpcId,
-      result: { status: "completed" },
+      // 0.3 answered `{status: "completed"}` — a bare string where 1.0 has a
+      // TaskStatus object, which a conformant client cannot parse at all.
+      result: { status: { state: TASK_STATE_COMPLETED } },
     });
     return;
   }
@@ -482,7 +499,14 @@ async function handleDirectMessage(
 /** Handle A2A message/send — the main agent invocation. */
 /** The identity + routing facts carried by one `message/send` envelope. */
 interface MessageSendEnvelope {
-  text: string;
+  /** The customer's text, or null when the request carried no text part. */
+  text: string | null;
+  /**
+   * The raw parts, kept so a textless request can be REPORTED rather than
+   * just refused. Under 1.0 there is no discriminator to name in the log, so
+   * the operator needs to be told which member each part actually carried.
+   */
+  parts: unknown[];
   ctx: AgentContext;
   gjallarMeta: Record<string, unknown>;
   isEval: boolean;
@@ -501,26 +525,39 @@ export function parseMessageSendEnvelope(
   const rawParts = messageData["parts"];
   const parts: unknown[] = Array.isArray(rawParts) ? rawParts : [];
 
-  // Extract text from message parts.
-  let text = "";
+  // Extract the first TEXT part. The A2A rule itself lives in `a2aWire`, shared verbatim with the Python
+  // SDK and the network so no end can disagree about what a Part is. In 1.0 a
+  // Part carries exactly one of `text`/`raw`/`url`/`data` and there is no
+  // discriminator; `partText` additionally refuses a leftover 0.3
+  // discriminator that CONTRADICTS the member, which is what keeps
+  // `{kind: "file", text: "receipt.pdf"}` from becoming the request. That was
+  // a real bug here once — a filename was answered as if the customer had
+  // typed it.
+  //
+  // The ONE thing added on top is not A2A at all: a bare string in `parts`.
+  // No version of the spec permits it, but hand-written and curl-driven
+  // callers send `parts: ["hello"]` constantly, and refusing it would break
+  // working agents to enforce a rule those callers never claimed to follow.
+  //
+  // There is deliberately no fallback beyond that. `text` used to become a
+  // byte-exact Python-style JSON dump of params — the whole JSON-RPC
+  // envelope, invocation proof included — handed to the handler as if the
+  // customer had typed it. The agent then spent a model call answering a JSON
+  // document with nothing logged, so the only visible symptom was a nonsense
+  // reply. `null` lets the caller answer "invalid params", which is what it is.
+  //
+  // Mirrors Python's `server._first_text_part` exactly (see DESIGN.md).
+  let text: string | null = null;
   for (const part of parts) {
-    if (isPlainObject(part) && "text" in part) {
-      const v = part["text"];
-      // Python keeps the raw value and later falls back when it is falsy —
-      // a null/empty `text` therefore reaches the params-dump fallback.
-      text = v ? String(v) : "";
-      break;
-    }
     if (typeof part === "string") {
       text = part;
       break;
     }
-  }
-  if (!text) {
-    // pyJsonDumps, not JSON.stringify: this fallback string becomes the
-    // handler's message and the SizeLimitGuard's input — it must be
-    // byte-identical to Python's json.dumps(params) (separators + \u escapes).
-    text = Object.keys(params).length > 0 ? pyJsonDumps(params) : "Hello";
+    const parsed = partText(part);
+    if (parsed !== null) {
+      text = parsed;
+      break;
+    }
   }
 
   // A2A 1.0 puts the stable conversation identity on the message itself
@@ -548,6 +585,7 @@ export function parseMessageSendEnvelope(
 
   return {
     text,
+    parts,
     ctx,
     gjallarMeta,
     isEval: gjallarMeta["intent"] === "self_evaluate",
@@ -568,7 +606,10 @@ export function parseMessageSendEnvelope(
  * opt-in troubleshooting.
  */
 function logProofOfLife(env: MessageSendEnvelope): void {
-  const { text, ctx, gjallarMeta, isEval } = env;
+  const { ctx, gjallarMeta, isEval } = env;
+  // Null when the request carried no text part. The proof-of-life line is
+  // most valuable on exactly those requests, so it logs rather than skips.
+  const text = env.text ?? "";
   if (Object.keys(gjallarMeta).length > 0) {
     logger.info(
       `<== GJALLAR NETWORK invoked this agent | intent=${isEval ? "self_evaluate" : "task"} | ` +
@@ -645,6 +686,27 @@ async function handleMessageSend(
 ): Promise<void> {
   const envelope = parseMessageSendEnvelope(params);
   const { text, ctx, gjallarMeta, isEval } = envelope;
+  if (text === null) {
+    // A request we cannot read is a malformed request. Saying so lets the
+    // caller fix it; guessing does not.
+    logger.warning(
+      `[gjallar] message/send carried no text part ` +
+        `(part members: ${describeParts(envelope.parts).join(", ")}) ` +
+        `rpc_id=${String(rpcId)}`,
+    );
+    sendJson(res, 200, {
+      jsonrpc: "2.0",
+      id: rpcId,
+      error: {
+        code: -32602,
+        message:
+          "Invalid params: message.parts carries no text part. " +
+          'Send at least one part shaped {"text": "...", "mediaType": "text/plain"} ' +
+          "(A2A 1.0 parts are member-based; there is no 'kind').",
+      },
+    });
+    return;
+  }
   const intentLabel = isEval ? "self_evaluate" : "task";
   const hasGjallarMeta = Object.keys(gjallarMeta).length > 0;
   logProofOfLife(envelope);
@@ -690,15 +752,7 @@ async function handleMessageSend(
   sendJson(res, 200, {
     jsonrpc: "2.0",
     id: rpcId,
-    result: {
-      taskId: ctx.taskId,
-      status: { state: "completed" },
-      artifacts: [
-        {
-          parts: [{ kind: "text", text: responseText }],
-        },
-      ],
-    },
+    result: buildTaskResult({ taskId: ctx.taskId, text: responseText }),
   });
 }
 

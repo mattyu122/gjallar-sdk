@@ -311,8 +311,8 @@ default if parsing fails. **Operators implement nothing extra.**
 
 The `on_evaluate=` / `on_signal=` kwargs and the separate
 `agenthub/self_evaluate` JSON-RPC method were **removed in 0.8.0**. Agents or
-clients still sending that method get a standard `-32601`. Signal is computed
-centrally by Gjallar from your card's `capabilities` — it never reaches your
+clients still sending that method get a standard `-32601`. Candidate selection is computed
+centrally by Gjallar, by ranking your published card — it never reaches your
 process.
 
 **What if I'm not using Python?**

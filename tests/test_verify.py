@@ -191,7 +191,7 @@ def test_probe_carries_no_invocation_proof():
 def test_probe_returns_the_status_and_none_on_transport_error():
     seen = []
 
-    def _post(url, json, timeout):
+    def _post(url, json, timeout, headers=None):
         seen.append((url, timeout))
         return httpx.Response(403)
 
@@ -202,10 +202,29 @@ def test_probe_returns_the_status_and_none_on_transport_error():
     assert seen == [("https://a.example.com/a2a", _verify_cmd._SEND_TIMEOUT_S)]
     assert _verify_cmd._SEND_TIMEOUT_S == 30
 
-    def _boom(url, json, timeout):
+    def _boom(url, json, timeout, headers=None):
         raise httpx.ConnectError("refused")
 
     assert probe_unsigned_send("https://a.example.com", http_post=_boom) is None
+
+
+def test_the_gate_probe_introduces_itself_as_a_1_0_client():
+    """Otherwise a version refusal reads as a signature refusal.
+
+    An ABSENT ``A2A-Version`` header MEANS 0.3 under the spec's own rule, so an
+    unversioned probe is a 0.3 client. A strict 1.0 agent could then reject it
+    on VERSION grounds — and this probe exists to measure exactly one thing,
+    whether the agent refuses a caller who proved nothing. Two different
+    refusals arriving as the same status is the failure being prevented.
+    """
+    seen = {}
+
+    def _post(url, json, timeout, headers=None):
+        seen["headers"] = headers
+        return httpx.Response(401)
+
+    probe_unsigned_send("https://a.example.com", http_post=_post)
+    assert seen["headers"] == {"A2A-Version": "1.0"}
 
 
 # --- the rung inside cmd_verify -------------------------------------------

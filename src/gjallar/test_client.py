@@ -8,10 +8,9 @@ agent:
   2. Invoke            (POST /a2a method=message/send)
                         — required path
 
-Pre-task signal is computed centrally by Gjallar from the card's declared
-capabilities; agents do not implement signal directly. Outcome reports are
-recorded silently by Gjallar. Both phases are intentionally omitted from
-this client.
+Candidate selection is computed centrally by Gjallar, by ranking the
+published card; agents do not implement a pre-filter step. Outcome reports
+are recorded silently by Gjallar. Neither is exercised by this client.
 
 Usage:
     from gjallar import check_agent
@@ -37,6 +36,8 @@ import sys
 from uuid import uuid4
 
 import httpx
+
+from gjallar import a2a_wire
 
 
 def check_agent(
@@ -85,30 +86,30 @@ def check_agent(
 
     # ── 2. Invoke (POST /a2a method=message/send) ──
     try:
-        a2a_req = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "message/send",
-            "params": {
-                "message": {
-                    "messageId": str(uuid4()),
-                    "role": "user",
-                    "parts": [{"kind": "text", "text": message}],
-                    "kind": "message",
-                },
-            },
-        }
-        resp = httpx.post(f"{base}/a2a", json=a2a_req, timeout=30)
+        # Built by ``a2a_wire`` rather than by hand, so what this smoke test
+        # proves is the wire the network actually speaks. A hand-copied
+        # envelope can pass here and fail in production, which is the worst
+        # possible outcome for a tool whose whole job is saying "you are ready
+        # to register".
+        a2a_req = a2a_wire.build_message_send_body(
+            message=message,
+            task_id=str(uuid4()),
+            message_id=str(uuid4()),
+            context_id=None,
+        )
+        resp = httpx.post(
+            f"{base}/a2a", json=a2a_req, timeout=30,
+            headers=a2a_wire.version_headers(),
+        )
         assert resp.status_code == 200, f"HTTP {resp.status_code}"
         rpc = resp.json()
         assert "result" in rpc, f"JSON-RPC error: {rpc.get('error', 'unknown')}"
-        artifacts = rpc["result"].get("artifacts", [])
-        if artifacts:
-            text = artifacts[0].get("parts", [{}])[0].get("text", "")
+        text = a2a_wire.result_text(rpc["result"])
+        if text is not None:
             preview = text[:100] + ("..." if len(text) > 100 else "")
             _log("Invoke", "pass", f"Response: {preview}")
         else:
-            _log("Invoke", "fail", "No artifacts in response")
+            _log("Invoke", "fail", "No text in response")
     except Exception as e:
         _log("Invoke", "fail", str(e))
 

@@ -133,7 +133,7 @@ function agentStub(baseOrigin: string, unsignedStatus: number | "timeout"): type
           JSON.stringify({
             jsonrpc: "2.0",
             id: body["id"],
-            result: { artifacts: [{ parts: [{ kind: "text", text: "hello" }] }], taskId: "t" },
+            result: { artifacts: [{ parts: [{ text: "hello", mediaType: "text/plain" }] }], taskId: "t" },
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
@@ -205,5 +205,23 @@ describe("cmdVerify — signature gate rung", () => {
       "card",
       "signature",
     ]);
+  });
+});
+
+/**
+ * An ABSENT `A2A-Version` header MEANS 0.3 under the spec's own rule, so an
+ * unversioned probe is a 0.3 client. A strict 1.0 agent could then reject it on
+ * VERSION grounds — and this probe exists to measure exactly one thing, whether
+ * the agent refuses a caller who proved nothing. Two different refusals arriving
+ * as the same status is the failure being prevented.
+ */
+describe("the gate probe introduces itself as a 1.0 client", () => {
+  it("sends A2A-Version: 1.0", async () => {
+    let seen: Record<string, string> | undefined;
+    await probeUnsignedSend("https://a.example.com", async (_u, _b, _t, headers) => {
+      seen = headers;
+      return { status: 401 };
+    });
+    expect(seen).toEqual({ "A2A-Version": "1.0" });
   });
 });

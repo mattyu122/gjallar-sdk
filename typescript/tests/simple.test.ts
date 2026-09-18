@@ -49,7 +49,7 @@ async function postA2a(baseUrl: string, text: string): Promise<Record<string, an
     body: JSON.stringify({
       jsonrpc: "2.0",
       method: "message/send",
-      params: { message: { role: "user", parts: [{ kind: "text", text }] } },
+      params: { message: { role: "ROLE_USER", parts: [{ kind: "text", text }] } },
       id: "req-1",
     }),
   });
@@ -356,7 +356,7 @@ describe("buildAgent — publicUrl from GJALLAR_PUBLIC_URL", () => {
           jsonrpc: "2.0",
           id: "unsigned",
           method: "message/send",
-          params: { message: { role: "user", parts: [{ kind: "text", text: "hi" }] } },
+          params: { message: { role: "ROLE_USER", parts: [{ text: "hi", mediaType: "text/plain" }] } },
         }),
       });
       expect([401, 403]).toContain(resp.status);

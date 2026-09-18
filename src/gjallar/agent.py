@@ -13,9 +13,9 @@ Plus 1 auto-generated identity endpoint:
 
 That's the whole surface. Gjallar handles everything else server-side:
 
-  - **Signal** (do candidates volunteer for this task?) is computed
-    centrally from your card's declared ``capabilities`` — agents do
-    not implement signal directly.
+  - **Candidate selection** (who gets asked about this task?) is
+    computed centrally by ranking your published card — agents do
+    not implement a pre-filter step.
   - **Self-evaluation** (how confident is each candidate on this task?)
     is sent by Gjallar through ``message/send`` with a structured
     eval prompt + format spec embedded in the message text. Your
@@ -90,8 +90,8 @@ class GjallarAgent:
 
         Gjallar discovers you via semantic search on your card
             ↓
-        Gjallar computes signal locally from your card.capabilities
-            ↓ (if your card matches)
+        Gjallar ranks your card and gates the candidate pool
+            ↓ (if your card is close enough)
         POST /a2a method=message/send with eval prompt (your handler
             ↓                                            replies in JSON)
         Gjallar parses the JSON response and scores you
@@ -132,7 +132,7 @@ class GjallarAgent:
 
         # Handler function (set via @agent.invoke decorator).
         # As of 0.8.0, this is the ONLY required user-registered handler.
-        # Signal and report dispatch are server-side concerns (Gjallar);
+        # Candidate selection and report dispatch are server-side (Gjallar);
         # self-evaluate prompts route through this handler by default.
         self._invoke_handler: Callable | None = None
 

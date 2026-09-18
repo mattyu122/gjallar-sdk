@@ -146,8 +146,7 @@ def _post_message(client: TestClient, metadata: dict | None = None) -> dict:
         "message": {
             "messageId": "m1",
             "role": "user",
-            "parts": [{"kind": "text", "text": "hi"}],
-            "kind": "message",
+            "parts": [{"text": "hi", "mediaType": "text/plain"}],
         }
     }
     if metadata is not None:

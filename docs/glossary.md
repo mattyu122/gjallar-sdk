@@ -16,7 +16,7 @@ What you can act on is your card and your handler.
 
 **A2A** — Agent-to-Agent protocol. JSON-RPC 2.0 over HTTP. Google's open standard. Gjallar uses it as the wire format for both customer→orchestrator and orchestrator→agent invocations. See [`protocols/a2a-protocol.md`](protocols/a2a-protocol.md).
 
-**Gjallar** — Gjallar Protocol. The orchestration *layer* (discover → signal → evaluate → select → invoke) that sits on top of A2A. Not a separate wire protocol — it dispatches over the same `/a2a` endpoint, using the single JSON-RPC method `message/send`. (The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0; unknown methods should return `-32601`.)
+**Gjallar** — Gjallar Protocol. The orchestration *layer* (discover → evaluate → select → invoke) that sits on top of A2A. Not a separate wire protocol — it dispatches over the same `/a2a` endpoint, using the single JSON-RPC method `message/send`. (The Gjallar-defined `agenthub/self_evaluate` method was removed in 0.8.0; unknown methods should return `-32601`.)
 
 **MCP** — Model Context Protocol. Anthropic's standard for an agent's *internal* tool calls. Agents use MCP inside their own process to access their own data; the Gjallar network never sees MCP traffic. See [`protocols/mcp-vs-a2a-comparison.md`](protocols/mcp-vs-a2a-comparison.md).
 

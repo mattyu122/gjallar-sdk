@@ -495,9 +495,8 @@ async function postMessage(baseUrl: string, metadata: unknown = null): Promise<v
   const params: Record<string, unknown> = {
     message: {
       messageId: "m1",
-      role: "user",
-      parts: [{ kind: "text", text: "hi" }],
-      kind: "message",
+      role: "ROLE_USER",
+      parts: [{ text: "hi", mediaType: "text/plain" }],
     },
   };
   if (metadata !== null) {

@@ -74,15 +74,20 @@ undefined/omitted) for absent industry/location/languages so JSON carries
 `{id, name}` (+`description`/`tags` when given; +`price`/`scopes` from Action).
 
 ### /a2a message/send parsing (server.py `_handle_message_send`)
-- text = first part with a `text` key (or a bare-string part); fallback
-  `JSON.stringify(params)` or `"Hello"` when params empty.
+- text = first A2A 1.0 text part via `a2aWire.partText` (exactly a `text`
+  member, no `raw`/`url`/`data` beside it, and no `kind`/`type` that
+  contradicts it), or a bare-string part. `null` when there is none — there is
+  no fallback; the request is refused with `-32602`.
 - session id = `message.contextId ?? params.sessionId ?? randomUUID()`;
   taskId = `message.taskId ?? params.taskId ?? randomUUID()` (all coerced to String).
 - eval = `params.metadata?.gjallar?.intent === "self_evaluate"`.
 - Proof-of-life INFO logging: metadata only, NO message content (msg preview
   only at debug). Same log wording spirit; keep `[gjallar]`-style logger.
-- Success envelope: `{jsonrpc:"2.0", id, result:{artifacts:[{parts:[{kind:"text", text: reply}]}], taskId}}`
-  — read `server.py` ~line 460-480 for the exact shape and copy it.
+- Success envelope: `{jsonrpc:"2.0", id, result: buildTaskResult({taskId, text: reply})}`
+  → `{id, taskId, status:{state:"TASK_STATE_COMPLETED"},
+  artifacts:[{parts:[{text: reply, mediaType:"text/plain"}]}]}`. A2A 1.0 parts
+  carry no `kind` discriminator — read `a2aWire.ts` / `a2a_wire.py` for the
+  exact shape rather than re-deriving it.
 - Handler exception → sanitized: log full error server-side, wire gets the
   error **class name only** (read server.py for the exact envelope per route).
 - HarnessReject → RPC error `{code: rpcCode, message: what, data:{reason, what,

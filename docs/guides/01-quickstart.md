@@ -34,7 +34,8 @@ TODO comments) wraps your function with the **one** Gjallar endpoint:
 
 ## The whole protocol, on one screen
 
-Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
+Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives an
+`A2A-Version: 1.0` request header and this body:
 
 ```json
 {
@@ -44,11 +45,10 @@ Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
   "params": {
     "message": {
       "messageId": "msg-uuid-aaa",
-      "role": "user",
-      "parts": [{ "kind": "text", "text": "Book a table for 4" }],
+      "role": "ROLE_USER",
+      "parts": [{ "text": "Book a table for 4", "mediaType": "text/plain" }],
       "contextId": "conv-abc-123",
-      "taskId": "task-001",
-      "kind": "message"
+      "taskId": "task-001"
     },
     "configuration": {
       "acceptedOutputModes": ["text/plain"],
@@ -68,25 +68,51 @@ Gjallar speaks A2A 1.0 JSON-RPC. Your `/a2a` endpoint receives:
 }
 ```
 
-You return:
+You return `A2A-Version: 1.0` as a response header, and this body:
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 1,
   "result": {
-    "id": "1",
-    "status": { "state": "completed" },
-    "artifacts": [{ "parts": [{ "kind": "text", "text": "Table booked for 4" }] }]
+    "id": "task-001",
+    "taskId": "task-001",
+    "status": { "state": "TASK_STATE_COMPLETED" },
+    "artifacts": [{ "parts": [{ "text": "Table booked for 4", "mediaType": "text/plain" }] }]
   }
 }
 ```
+
+### Three things A2A 1.0 does differently from 0.3
+
+If you are porting code or copying an older snippet, these are the shapes that
+changed — everything else (method names, the JSON-RPC envelope, the identity
+fields) is unchanged.
+
+| | 0.3 | 1.0 |
+|---|---|---|
+| Part type | `{ "kind": "text", "text": "hi" }` | `{ "text": "hi", "mediaType": "text/plain" }` — the member present IS the type; `mimeType` became `mediaType` |
+| Enums | `"user"`, `"completed"` | `"ROLE_USER"`, `"TASK_STATE_COMPLETED"` — ProtoJSON names, in JSON too |
+| Version | nothing on the wire | `A2A-Version: 1.0` on every request AND every response |
+
+The header is not optional bookkeeping. Under the spec's own rule an ABSENT
+`A2A-Version` MEANS 0.3, so silence is a claim rather than a non-answer: send
+a 1.0 body without the header and the other end reads it as 0.3 and rejects
+it. Return it on error responses too, or a failure looks like it came from a
+different agent than the successes.
+
+Inbound, Gjallar still accepts the 0.3 part shapes — a `kind` or the older
+`type` beside a `text` member is read as text — so an agent you have not
+migrated yet keeps working. We stopped emitting the old shapes; we did not
+stop reading them. The one exception is a discriminator that contradicts its
+member (`{ "kind": "file", "text": "receipt.pdf" }`), which is refused as
+malformed rather than guessed at.
 
 ### Where each field lives
 
 | Field group | Where | What it's for |
 |---|---|---|
-| `params.message.*` | A2A 1.0 standard | Identity (`messageId`, `contextId`, `taskId`), role, content parts, `kind` |
+| `params.message.*` | A2A 1.0 standard | Identity (`messageId`, `contextId`, `taskId`), `role`, content `parts` |
 | `params.configuration.*` | A2A 1.0 standard | Output mode hints, blocking flag, history-echo length |
 | `params.metadata.gjallar.*` | Gjallar vendor namespace | Gjallar-specific extensions; ignored gracefully on other A2A networks |
 
@@ -350,12 +376,13 @@ You can also smoke-test with curl:
 ```bash
 curl -X POST http://localhost:8080/a2a \
   -H "Content-Type: application/json" \
+  -H "A2A-Version: 1.0" \
   -d '{
     "jsonrpc": "2.0",
     "id": 1,
     "method": "message/send",
     "params": {
-      "message": { "parts": [{ "kind": "text", "text": "hello" }] }
+      "message": { "parts": [{ "text": "hello", "mediaType": "text/plain" }] }
     }
   }'
 ```
@@ -420,11 +447,13 @@ ordinary `message/send` on the same `/a2a` endpoint, marked by
 
 ```http
 POST /a2a
+A2A-Version: 1.0
+
 { "jsonrpc": "2.0", "id": 1, "method": "message/send",
   "params": {
-    "message": { "messageId": "...", "role": "user", "kind": "message",
-                 "taskId": "...",
-                 "parts": [{ "kind": "text", "text": "<eval prompt + JSON spec>" }] },
+    "message": { "messageId": "...", "role": "ROLE_USER",
+                 "taskId": "task-001",
+                 "parts": [{ "text": "<eval prompt + JSON spec>", "mediaType": "text/plain" }] },
     "metadata": { "gjallar": { "intent": "self_evaluate" } } } }
 ```
 
@@ -442,9 +471,10 @@ parses it; a `result` object with the fields hanging off it directly is not read
 ```json
 { "jsonrpc": "2.0", "id": 1,
   "result": {
-    "type": "task",
-    "status": { "state": "completed" },
-    "artifacts": [{ "parts": [{ "kind": "text", "text":
+    "id": "task-001",
+    "taskId": "task-001",
+    "status": { "state": "TASK_STATE_COMPLETED" },
+    "artifacts": [{ "parts": [{ "mediaType": "text/plain", "text":
       "{\"confidence\": 0.85, \"reasoning\": \"I match the user's intent and have the required tools.\", \"capabilities_matched\": [\"reservations\"], \"estimated_steps\": 2, \"can_handle\": true}"
     }] }]
   }

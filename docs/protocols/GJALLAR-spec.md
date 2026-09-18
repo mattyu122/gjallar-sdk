@@ -69,7 +69,14 @@ full list.
 
 The single method Gjallar calls when invoking your agent.
 
-**Request shape** (JSON-RPC 2.0, method `message/send`):
+**Request shape** (JSON-RPC 2.0, method `message/send`). Every request Gjallar
+sends carries the version header — see *Protocol version* below:
+
+```http
+POST /a2a HTTP/1.1
+Content-Type: application/json
+A2A-Version: 1.0
+```
 
 ```json
 {
@@ -78,13 +85,12 @@ The single method Gjallar calls when invoking your agent.
   "params": {
     "message": {
       "messageId": "msg-uuid-aaa",
-      "role": "user",
+      "role": "ROLE_USER",
       "parts": [
-        { "kind": "text", "text": "Book a table for 4 at 7pm" }
+        { "text": "Book a table for 4 at 7pm", "mediaType": "text/plain" }
       ],
       "contextId": "conv-abc-123",
-      "taskId": "task-001",
-      "kind": "message"
+      "taskId": "task-001"
     },
     "configuration": {
       "acceptedOutputModes": ["text/plain"],
@@ -149,9 +155,9 @@ Two things follow from this, and both matter more than they look:
   "jsonrpc": "2.0",
   "result": {
     "id": "task-456",
-    "status": { "state": "completed" },
+    "status": { "state": "TASK_STATE_COMPLETED" },
     "artifacts": [
-      { "parts": [{ "kind": "text", "text": "Your table is booked!" }] }
+      { "parts": [{ "text": "Your table is booked!", "mediaType": "text/plain" }] }
     ]
   },
   "id": "req-1"
@@ -168,8 +174,84 @@ Two things follow from this, and both matter more than they look:
 }
 ```
 
+Both of those answers — and every other response your `/a2a` returns,
+including HTTP-level failures — must carry the `A2A-Version: 1.0` header
+described in the next section.
+
 **That is the entire required contract.** Two routes, one method
 (`message/send`), one error code (`-32601` for unknown methods).
+
+---
+
+## Protocol version — the `A2A-Version` header
+
+Gjallar speaks **A2A 1.0**. The version is negotiated by header, not by
+anything inside the body:
+
+- Gjallar sends `A2A-Version: 1.0` on every request it makes to your `/a2a`,
+  including the registration probe and the self-evaluation prompt.
+- Your agent **must** return `A2A-Version: 1.0` on every `/a2a` response —
+  success envelopes, JSON-RPC error envelopes, and HTTP error responses alike.
+
+**An absent header means 0.3.** That is the spec's own rule, so silence is a
+claim rather than a non-answer, and the header is not optional decoration. An
+unversioned 1.0 payload gets read under 0.3 semantics by a conformant peer,
+which finds `"role": "ROLE_USER"` where it expected `"user"` and a part with
+no discriminator where it expected `"kind"` — and rejects the call.
+
+Return the header once for the whole route rather than at each return point.
+A dispatcher has many exits, several of them error paths, and a version header
+that is present on success but missing on failure is worse than one that is
+never sent at all: the failure then looks like it came from a different agent.
+
+### What 1.0 changed in the body
+
+The header and the payload have to agree. A2A 1.0 is a different data model,
+not a rename:
+
+| 0.3 | 1.0 |
+|---|---|
+| `{ "kind": "text", "text": "hi" }` | `{ "text": "hi", "mediaType": "text/plain" }` |
+| `"mimeType"` | `"mediaType"` |
+| `"role": "user"` / `"agent"` | `"role": "ROLE_USER"` / `"ROLE_AGENT"` |
+| `"kind": "message"` on a Message | no such member — omit it |
+| `"state": "completed"` | `"state": "TASK_STATE_COMPLETED"` |
+
+A Part carries exactly ONE of `text`, `raw`, `url` or `data`. The member that
+is present **is** the type, protobuf-`oneof` style, which is why 1.0 has no
+discriminator to read. Enums serialise as ProtoJSON names even in JSON, so
+task states are spelled `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`,
+`TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_INPUT_REQUIRED`,
+`TASK_STATE_CANCELED` and `TASK_STATE_REJECTED`.
+
+Method names did not move. `message/send` is the same string it was, and so is
+the JSON-RPC envelope around it; only the payload changed. (The official SDKs
+also answer `tasks/get` and `tasks/cancel`, likewise unchanged from 0.3.
+Neither is required by this contract — `-32601` remains the correct reply to
+anything but `message/send`.)
+
+### Reading 0.3 input
+
+Gjallar and both official SDKs still **accept** the older shape inbound: a
+`kind` or `type` discriminator sitting beside a `text` member. We stopped
+emitting it; we did not stop reading it, because refusing callers that work
+today buys no safety. You are free to be equally tolerant, and reading the
+`text` member directly — as both reference implementations below do — already
+accepts 0.3 and 1.0 alike.
+
+Both SDKs go one further and also read a bare string in `parts`
+(`parts: ["hello"]`), which no version of A2A permits — it is there for
+hand-written and `curl`-driven callers. Gjallar's own `/a2a` does not: a part
+that is not an object is skipped, so a message carrying only bare strings
+comes back as "no text parts found". Accept it in your handler if you like,
+but do not send it.
+
+The one input to refuse is a part whose discriminator **contradicts** its
+member. `{ "kind": "file", "text": "receipt.pdf" }` is a 0.3 file part, and
+reading it as text is how an attachment's filename becomes the customer's
+request. Treat that as malformed rather than guessing which half was meant —
+the ~50-line appendices below omit that check for brevity, so add it when you
+harden your handler.
 
 ---
 
@@ -212,9 +294,9 @@ doesn't care, it just wants the JSON reply.
 
 Three things the protocol does NOT require you to implement:
 
-- **Signal** (pre-task volunteer filter) — derived centrally from your
-  card's `capabilities` + industry keywords. Zero HTTP calls to your
-  agent.
+- **Candidate selection** (pre-task filter) — derived centrally from
+  your card's embedding: semantic ranking plus a top-K similarity gate.
+  Zero HTTP calls to your agent.
 - **Liveness** — a successful card fetch IS the liveness signal. No
   separate `/health` endpoint required by the protocol.
 - **Outcome reports** — recorded silently by Gjallar after each task.
@@ -270,6 +352,11 @@ func cardHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func a2aHandler(w http.ResponseWriter, r *http.Request) {
+    // Set once, before any return: an absent A2A-Version header means 0.3
+    // under the spec's own rule, so this is what makes the body below mean
+    // what it says. Error paths need it as much as the success path.
+    w.Header().Set("A2A-Version", "1.0")
+
     var req struct {
         JSONRPC string                 `json:"jsonrpc"`
         Method  string                 `json:"method"`
@@ -287,7 +374,9 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
         return
     }
 
-    // Your agent logic here. Extract the user text:
+    // Your agent logic here. Extract the user text. Under 1.0 a Part has no
+    // discriminator — the "text" member is what makes it a text part — and
+    // reading that member also accepts a 0.3 caller unchanged.
     msg := req.Params["message"].(map[string]interface{})
     parts := msg["parts"].([]interface{})
     userText := parts[0].(map[string]interface{})["text"].(string)
@@ -297,9 +386,9 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
         "jsonrpc": "2.0",
         "result": map[string]interface{}{
             "id":     "task-1",
-            "status": map[string]string{"state": "completed"},
+            "status": map[string]string{"state": "TASK_STATE_COMPLETED"},
             "artifacts": []map[string]interface{}{
-                {"parts": []map[string]string{{"kind": "text", "text": replyText}}},
+                {"parts": []map[string]string{{"text": replyText, "mediaType": "text/plain"}}},
             },
         },
         "id": req.ID,
@@ -343,6 +432,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && req.url === '/a2a') {
+    // Set before any return below: an absent A2A-Version header means 0.3
+    // under the spec's own rule, so this is what makes the body mean what it
+    // says — and the error path needs it as much as the success path.
+    res.setHeader('A2A-Version', '1.0');
+
     const body = await new Promise((resolve) => {
       let data = '';
       req.on('data', (chunk) => { data += chunk; });
@@ -358,6 +452,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Under 1.0 a Part has no discriminator — the `text` member is what makes
+    // it a text part — and reading that member accepts a 0.3 caller unchanged.
     const userText = body.params.message.parts[0].text;
     const replyText = `You said: ${userText}`;  // ← your real logic here
 
@@ -365,8 +461,8 @@ const server = http.createServer(async (req, res) => {
       jsonrpc: '2.0',
       result: {
         id: 'task-1',
-        status: { state: 'completed' },
-        artifacts: [{ parts: [{ kind: 'text', text: replyText }] }],
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ parts: [{ text: replyText, mediaType: 'text/plain' }] }],
       },
       id: body.id,
     }));
@@ -404,6 +500,11 @@ This runs four probes:
 A passing verify is strong evidence for registration, not a guarantee:
 registration also checks your capability list, your description, and your
 domain's records, none of which this command can see.
+
+`verify` sends `A2A-Version: 1.0` on its own probes, but it does not yet
+assert that you echo the header back. A response missing it therefore passes
+verify and still reads as a 0.3 agent to a conformant caller — check that
+header yourself with `curl -i` before you register.
 
 Once your agent requires signed calls, `verify` reports the reply check as
 not tested rather than passed — it holds no signing key, so it cannot reach

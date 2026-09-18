@@ -46,8 +46,8 @@ Gjallar orchestrator              your host
 
 semantic match (card embedding)    (no HTTP call — Gjallar-side)
 
-candidate gate (capability +       (no HTTP call — central, sub-ms)
-industry read off your card)       The card is the contract; no per-agent
+candidate gate (similarity         (no HTTP call — central, sub-ms)
+rank over your card vector)        The card is the contract; no per-agent
                                    probe. The separate "signal" phase this
                                    used to name was removed in 2026-07.
 
@@ -61,12 +61,16 @@ POST /a2a method=message/send  ──► your ADK Runner.run_async()
                                    final_text → A2A envelope
 ```
 
-That's it. One endpoint, two methods. Pre-task signal is computed
-centrally by Gjallar from your card; liveness uses card-fetch.
+That's it. One endpoint, one method. Candidate selection is computed
+centrally by Gjallar from your card's embedding; liveness uses card-fetch.
 
 ### What's in the `message/send` payload
 
-Gjallar sends a strict A2A 1.0 envelope:
+Gjallar sends a strict A2A 1.0 envelope, under an `A2A-Version: 1.0` request
+header. Your `/a2a` must return that header on every response, error responses
+included: under the spec's own rule an ABSENT header MEANS 0.3, so a 1.0 body
+sent without it is read as 0.3 and rejected. The generated `gjallar_deploy.py`
+sets it for you; a hand-rolled route must set it itself.
 
 - **`params.message.messageId`** — unique per call, use for idempotency
 - **`params.message.contextId`** — stable across all turns; use as ADK session_id
