@@ -1,6 +1,6 @@
 {
   "name": "gjallar-sdk",
-  "version": "0.27.0",
+  "version": "0.28.0",
   "description": "TypeScript/Node.js SDK for building Gjallar Protocol compatible agents \u2014 wire-aligned with the Python `gjallar` package.",
   "license": "MIT",
   "type": "module",

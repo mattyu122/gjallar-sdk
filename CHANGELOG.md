@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.28.0 — Filed is not live (2026-09-21)
+
+`gjallar publish` told you the agent was published when it was not, and
+`gjallar logout` told you the token was revoked when it was not. Both had the
+evidence and did not read it.
+
+**A submission is filed and activated in the same request.** There is no queue
+and no reviewer. The reply says which happened: `status: active` with a real
+`agent_id`, or neither. `publish` printed `published — registration <id>
+(pending_review).` and exited 0 for both — leading with the one word an
+operator actually reads, and putting the part that mattered in brackets. It
+never looked at `agent_id`, which is `null` whenever the agent is not on the
+network.
+
+Nothing re-checks a stalled row afterwards. No queue, no retry on the registry
+side, no alert. That output was the only signal there was ever going to be.
+
+Now a publish that did not go live says so, names the route that clears the
+held listing slot, lists the automated checks that failed, and exits 1.
+
+**BREAKING for scripts.** `gjallar publish` now exits non-zero when the agent
+did not go live. A CI step that treated exit 0 as "deployed" was reading
+stalled submissions as successes; it will now fail instead, which is the point.
+
+**Publishing again does not clear a stalled submission.** The registry allows
+one listing per (contact email, card URL) and its index covers `pending_review`
+and `needs_fixes` as well as `active` — so a submission that never went live
+holds the slot exactly as a live listing does. Both the pre-flight notice and
+the refusal used to say "this agent is already on the network" regardless, and
+then reassure you that the listing is re-checked on its own. For the two
+non-live statuses that is false twice over, and false for the one operator who
+needed to act. The refusal now leads with the registry's own words, which name
+the blocking row's real state.
+
+**`logout` checked nothing.** `httpx` does not raise on 4xx or 5xx, so a
+rate-limited revoke read exactly like an accepted one, and the CLI announced
+both halves unconditionally. `logout()` now returns a `LogoutResult` and the
+CLI reports which halves happened.
+
+It also deleted the credentials file while revoking the token from
+`GJALLAR_API_TOKEN`. `load_token` returns the environment's token without ever
+reading the file, so those are two different credentials: the file one was
+destroyed without being revoked, and its refresh token went with it — the only
+thing that could still have revoked it. An env-supplied token now leaves the
+file alone, and says so.
+
 ## 0.27.0 — Gjallar speaks A2A 1.0 (2026-09-17)
 
 The SDK claimed A2A 1.0 conformance and emitted A2A 0.3. This release makes the
