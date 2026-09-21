@@ -457,6 +457,75 @@ def test_logout_with_none_token_just_deletes(tmp_path, monkeypatch):
     assert not cred_path.exists()
 
 
+def test_logout_reports_a_revoke_the_server_refused(tmp_path, monkeypatch):
+    """httpx does not raise on 4xx/5xx, so the status is the only evidence.
+
+    A rate-limited revoke used to be indistinguishable from an accepted one,
+    and the CLI announced "token revoked" either way.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: _make_fake_response(429, {}))
+    result = auth.logout(token)
+
+    assert result.revoked is False
+    assert "429" in result.detail
+    # Still best-effort on the local half: the user asked to log out.
+    assert result.local_cleared is True
+    assert not auth._credentials_path().exists()
+
+
+def test_logout_reports_a_network_failure_rather_than_success(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    def boom(*a, **kw):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr("httpx.post", boom)
+    result = auth.logout(token)
+
+    assert result.revoked is False
+    assert "could not reach" in result.detail
+    assert result.local_cleared is True
+
+
+def test_logout_reports_success_when_the_server_accepted(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    token = _make_token()
+    auth.save_token(token)
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: _make_fake_response(204, {}))
+    result = auth.logout(token)
+
+    assert result.revoked is True
+    assert result.local_cleared is True
+    assert result.from_env is False
+
+
+def test_an_env_token_does_not_delete_the_file_credential(tmp_path, monkeypatch):
+    """The env token and the saved file are DIFFERENT credentials.
+
+    ``load_token`` returns the environment's token without reading the file,
+    so logout revoked the env one and then deleted the file one — destroying a
+    still-valid credential, along with the refresh token that was the only way
+    left to revoke it.
+    """
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv(auth.TOKEN_ENV, "ah_injected_by_ci")
+    auth.save_token(_make_token())
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: _make_fake_response(204, {}))
+    result = auth.logout(auth.load_token())
+
+    assert result.from_env is True
+    assert result.local_cleared is False
+    assert auth._credentials_path().exists()
+
+
 # ---------------------------------------------------------------------------
 # Non-interactive credential (CI, containers, SSH without a browser)
 # ---------------------------------------------------------------------------

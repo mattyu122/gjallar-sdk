@@ -464,7 +464,24 @@ def cmd_logout(args: argparse.Namespace) -> int:
     if token is None:
         print(_warn("not signed in; nothing to revoke."))
         return 0
-    _auth.logout(token)
+    result = _auth.logout(token)
+    if result.from_env:
+        # The env var supplied the token, so the saved file is a different
+        # credential and was left alone rather than destroyed unrevoked.
+        state = "revoked" if result.revoked else f"NOT revoked — {result.detail}"
+        print(_warn(
+            f"{_auth.TOKEN_ENV} is set, so that token was used: {state}. "
+            "Your saved credentials file was left untouched — unset the "
+            "variable and run logout again to clear it."
+        ))
+        return 0 if result.revoked else 1
+    if not result.revoked:
+        print(_warn(
+            "local credentials cleared, but the server token was NOT revoked "
+            f"— {result.detail}. It stays valid until it expires; revoke it "
+            "from the dashboard if this machine is not yours."
+        ))
+        return 1
     print(_ok("logged out (token revoked, local credentials cleared)."))
     return 0
 
@@ -636,7 +653,10 @@ def main(argv: list[str] | None = None) -> int:
     publish_p.add_argument(
         "--republish",
         action="store_true",
-        help="create a SECOND listing for an agent that is already registered",
+        help=(
+            "submit even though this agent already has a listing "
+            "(the registry still refuses a second listing at the same URL)"
+        ),
     )
     from gjallar._publish_cmd import cmd_publish
     publish_p.set_defaults(func=cmd_publish)

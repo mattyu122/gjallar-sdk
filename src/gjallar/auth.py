@@ -8,7 +8,7 @@ Public API:
   - device_login() -> AuthToken             — full interactive flow
   - load_token() -> AuthToken | None        — read from credentials file
   - refresh_if_needed(token) -> AuthToken   — refresh transparently if near expiry
-  - logout(token) -> None                   — call server revoke + delete file
+  - logout(token) -> LogoutResult           — call server revoke + delete file
   - AuthToken dataclass                     — frozen, holds the 5 fields
 """
 from __future__ import annotations
@@ -44,6 +44,22 @@ class AuthToken:
     expires_at: datetime
     account_id: str
     email: str | None = None
+
+
+@dataclass(frozen=True)
+class LogoutResult:
+    """What logout actually managed to do — both halves can fail alone.
+
+    ``logout`` used to return None and the CLI announced "token revoked,
+    local credentials cleared" unconditionally. Neither claim was checked:
+    ``httpx.post`` does not raise on 4xx/5xx, so a rate-limited or
+    gateway-failed revoke read exactly like a successful one.
+    """
+
+    revoked: bool
+    local_cleared: bool
+    from_env: bool
+    detail: str = ""
 
 
 class AuthError(Exception):
@@ -397,21 +413,49 @@ def refresh_if_needed(token: AuthToken) -> AuthToken:
     return new_token
 
 
-def logout(token: AuthToken | None) -> None:
-    """Revoke the server-side token + delete the local credentials file.
+def logout(token: AuthToken | None) -> LogoutResult:
+    """Revoke the server-side token + clear the local credentials file.
 
-    Both operations are best-effort: a network failure during revoke does
-    NOT prevent the local file from being cleared. The user explicitly
-    asked to log out — leaving stale local credentials around is worse
-    than failing to notify the server.
+    Still best-effort — a failed revoke does NOT stop the local cleanup,
+    because the user asked to log out and stale local credentials are worse
+    than an un-notified server. What changed is that the caller is now TOLD
+    which halves happened, instead of being assured of both.
+
+    ``TOKEN_ENV`` is the other half of that. ``load_token`` returns the
+    environment's token without ever reading the file, so this function was
+    revoking the env credential and then deleting a DIFFERENT, still-valid
+    file credential — one whose refresh token went with it, leaving nothing
+    able to revoke it afterwards. An env-supplied token now leaves the file
+    alone, and the CLI says so.
     """
+    from_env = bool((os.environ.get(TOKEN_ENV) or "").strip())
+    revoked = False
+    detail = ""
+
     if token is not None:
         try:
-            httpx.post(
+            resp = httpx.post(
                 f"{_api_base()}/api/v1/sdk/auth/revoke",
                 json={"access_token": token.access_token},
                 timeout=5.0,
             )
-        except httpx.HTTPError:
-            pass  # network failure shouldn't block local cleanup
-    delete_token()
+        except httpx.HTTPError as exc:
+            detail = f"could not reach the server ({exc})"
+        else:
+            # httpx does not raise on 4xx/5xx, so the status code is the only
+            # evidence that the revoke actually landed.
+            revoked = resp.status_code < 400
+            if not revoked:
+                detail = f"the server answered HTTP {resp.status_code}"
+
+    local_cleared = False
+    if not from_env:
+        delete_token()
+        local_cleared = True
+
+    return LogoutResult(
+        revoked=revoked,
+        local_cleared=local_cleared,
+        from_env=from_env,
+        detail=detail,
+    )

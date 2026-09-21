@@ -20,7 +20,13 @@ from gjallar._publish_cmd import publish
 class _Resp:
     def __init__(self, code=200, body=None):
         self.status_code = code
-        self._body = body or {"id": "reg-1", "status": "pending"}
+        # What /registry/apply actually returns when the submission went
+        # live: status 'active' AND a real agent_id. The old default said
+        # "pending", a status the API never emits, and publish() treated
+        # every status as success so nothing caught it.
+        self._body = body or {
+            "id": "reg-1", "status": "active", "agent_id": "agent-1",
+        }
 
     def json(self):
         return self._body
@@ -149,6 +155,219 @@ def test_publish_returns_1_on_http_error(monkeypatch):
         http_post=lambda url, json, headers: _Resp(code=500),
     )
     assert rc == 1
+
+
+# ---------------------------------------------------------------------------
+# A 200 is not a filing.
+#
+# Measured 2026-09-19 against api.gjallarai.com: POST /registry/apply answered
+# HTTP 200 with a complete-looking row AND an "error" key carrying Postgres
+# 23505 on uniq_agent_registrations_live. publish printed
+# "published — registration d3d9365c-a17d-453f-b324-61f32e59781a
+# (pending_review)" and exited 0, for an id that a following read of
+# /registry/by-email could not find. Two attempts, neither persisted.
+# ---------------------------------------------------------------------------
+
+_LIVE_DUPLICATE_BODY = {
+    "id": "d3d9365c-a17d-453f-b324-61f32e59781a",
+    "status": "pending_review",
+    "agent_card_url": "https://mzk4ziss6a.us-east-1.awsapprunner.com/.well-known/gjallar.json",
+    "business_name": "LongbridgeStock",
+    "auto_approved": False,
+    "error": {
+        "message": (
+            'duplicate key value violates unique constraint "uniq_agent_registrations_live"'
+        ),
+        "code": "23505",
+        "details": (
+            "Key (contact_email, agent_card_url)=(www.yukawai@gmail.com, "
+            "https://mzk4ziss6a.../.well-known/gjallar.json) already exists."
+        ),
+    },
+}
+
+
+def _publish_against(monkeypatch, resp) -> int:
+    """Run publish against one canned registry answer."""
+    monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
+    _signed_in(monkeypatch, "tok-123")
+    return publish(
+        base="https://mzk4ziss6a.us-east-1.awsapprunner.com",
+        contact_email="www.yukawai@gmail.com",
+        business_name="LongbridgeStock",
+        declared_capabilities=_CAPS,
+        http_post=lambda url, json, headers: resp,
+    )
+
+
+def test_a_200_carrying_an_error_is_not_a_publish(monkeypatch, capsys):
+    rc = _publish_against(monkeypatch, _Resp(200, _LIVE_DUPLICATE_BODY))
+    out = capsys.readouterr().out
+    assert rc == 1, "the row was never written; the exit code must say so"
+    assert "published" not in out
+    assert "d3d9365c-a17d-453f-b324-61f32e59781a" not in out, (
+        "an id from a row that does not exist must not be printed as a registration"
+    )
+    assert "publish refused" in out
+    assert "nothing was filed" in out
+    # The registry named the constraint; echoing its words beats guessing.
+    assert "uniq_agent_registrations_live" in out
+
+
+def test_a_409_is_reported_as_the_duplicate_it_is(monkeypatch, capsys):
+    """The registry is being changed to answer 409 instead of 200-with-error.
+
+    The SDK cannot choose which deployment it talks to, so both answers have
+    to read the same to the operator.
+    """
+    rc = _publish_against(monkeypatch, _Resp(409, {"detail": "agent already has a live listing"}))
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "already has a live listing" in out
+    assert "publish failed: HTTP 409" not in out, "a bare status line explains nothing"
+
+
+def test_a_409_with_no_readable_body_is_still_a_duplicate(monkeypatch, capsys):
+    """The status alone carries the meaning; an empty body must not downgrade
+    it to the generic "could not read the answer" message."""
+
+    class _Empty:
+        status_code = 409
+
+        def json(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    rc = _publish_against(monkeypatch, _Empty())
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "already holds a listing slot" in out
+    # The slot is held by a STALLED submission just as much as a live one, so
+    # with no body to read the SDK must not claim the agent is on the network.
+    assert "already has a live listing" not in out
+    assert "STALLED" in out
+
+
+def test_a_genuine_success_still_reports_the_registration(monkeypatch, capsys):
+    rc = _publish_against(monkeypatch, _Resp(
+        201, {"id": "reg-new-1", "status": "active", "agent_id": "agent-new-1"},
+    ))
+    assert rc == 0
+    assert "published — registration reg-new-1 is LIVE" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Filed is not live. /registry/apply activates in the SAME request, so the
+# reply already says which happened — publish() used to print "published"
+# and return 0 for both. Nothing re-checks a stalled row afterwards, so that
+# output is the operator's only chance to notice.
+# ---------------------------------------------------------------------------
+
+
+def test_a_stalled_submission_is_not_reported_as_published(monkeypatch, capsys):
+    """pending_review means the inline activation failed, not "queued"."""
+    rc = _publish_against(monkeypatch, _Resp(200, {
+        "id": "reg-stuck", "status": "pending_review", "agent_id": None,
+    }))
+    out = capsys.readouterr().out
+
+    assert rc == 1, "a script must not read a stalled submission as a deploy"
+    assert "NOT live" in out
+    assert "published — registration" not in out
+    # Publishing again is refused by the uniqueness index, so the message has
+    # to name the one route that clears the slot.
+    assert "/api/v1/registry/withdraw/reg-stuck" in out
+    assert "will not clear it" in out
+
+
+def test_a_failed_check_submission_lists_what_failed(monkeypatch, capsys):
+    """needs_fixes without the failing checks leaves the operator guessing."""
+    rc = _publish_against(monkeypatch, _Resp(200, {
+        "id": "reg-bad",
+        "status": "needs_fixes",
+        "agent_id": None,
+        "verification_checks": [
+            {"check": "card_fetch", "passed": True, "detail": ""},
+            {"check": "invoke", "passed": False, "detail": "HTTP 502 from /a2a"},
+            {"check": "endpoint_trust", "passed": False, "detail": "origin mismatch"},
+        ],
+    }))
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "NOT live" in out
+    assert "automated checks" in out
+    assert "invoke" in out and "HTTP 502 from /a2a" in out
+    assert "endpoint_trust" in out and "origin mismatch" in out
+    # The passing check is not noise the operator has to filter out.
+    assert "card_fetch" not in out
+
+
+def test_active_without_an_agent_id_is_still_not_live(monkeypatch, capsys):
+    """agent_id is the proof the card reached the index.
+
+    apply() only fills it on the branch that actually activated, so a body
+    claiming 'active' with agent_id=None is self-contradictory and must be
+    read the safe way round.
+    """
+    rc = _publish_against(monkeypatch, _Resp(200, {
+        "id": "reg-odd", "status": "active", "agent_id": None,
+    }))
+
+    assert rc == 1
+    assert "NOT live" in capsys.readouterr().out
+
+
+def test_an_empty_error_key_is_not_an_error(monkeypatch, capsys):
+    """The refusal check reads the VALUE, never the presence of the key.
+
+    A row that carries ``error: None`` has reported nothing. Matching on the
+    key being present would turn every successful publish into a failure.
+    """
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(200, {
+            "id": "reg-2", "status": "active", "agent_id": "a-2", "error": None,
+        }),
+    )
+    assert rc == 0
+    assert "published — registration reg-2" in capsys.readouterr().out
+
+
+def test_an_error_that_is_not_the_duplicate_rule_still_stops_the_publish(monkeypatch, capsys):
+    """The service's other failure branch stringifies its exception, so the
+    reported error is a plain string rather than the Postgres dict."""
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(
+            200,
+            {
+                "id": "reg-3",
+                "status": "pending_review",
+                "error": 'null value in column "business_name" violates not-null constraint',
+            },
+        ),
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "reg-3" not in out
+    assert "business_name" in out, "the registry's own words are what the operator can act on"
+
+
+def test_a_body_that_is_not_json_is_not_a_publish(monkeypatch, capsys):
+    """Measured before this guard: ``resp.json()`` was unguarded, so such a
+    response left publish as an uncaught ValueError from the JSON decoder."""
+
+    class _NotJson:
+        status_code = 200
+
+        def json(self):
+            raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    rc = _publish_against(monkeypatch, _NotJson())
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "published" not in out
+    assert "could not read" in out
 
 
 # ---------------------------------------------------------------------------
@@ -361,9 +580,14 @@ def test_cmd_publish_threads_the_probe_status_into_publish(monkeypatch):
 
 
 # --- publishing the same agent twice ---------------------------------------
-# The registry has no uniqueness rule: an operator who published, then
-# published again, ended up with two live listings for one service — one of
-# them named after its own URL, because business_name defaulted to args.url.
+# This pre-check predates the registry rule and still earns its place. It
+# began as the only defence: an operator who published, then published again,
+# ended up with two live listings for one service — one named after its own
+# URL, because business_name defaulted to args.url. Migration 00067 then added
+# uniq_agent_registrations_live on (contact_email, agent_card_url), so the
+# registry now refuses the second submission itself. The pre-check is the
+# kinder half of that: it matches the card's NAME too, which the URL-keyed
+# index cannot, and it answers before anything is submitted.
 
 
 def _args(**kw):
@@ -392,12 +616,18 @@ def test_publishing_an_already_registered_agent_is_refused(monkeypatch, capsys):
     )
     assert _publish_cmd.cmd_publish(_args()) == 1
     out = capsys.readouterr().out
-    assert "already on the network" in out
+    assert "LIVE on the network" in out
     assert "reg-1" in out
     assert "--republish" in out
 
 
-def test_republish_deliberately_creates_a_second_listing(monkeypatch):
+def test_republish_submits_anyway_and_lets_the_registry_answer(monkeypatch):
+    """--republish skips this check, it does not overrule the registry.
+
+    It is still worth having: the check also matches on the card's name, so it
+    fires for the same agent redeployed to a NEW url — which the URL-keyed
+    index would let through, and which the operator may genuinely intend.
+    """
     from gjallar import _publish_cmd
 
     monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
@@ -407,6 +637,76 @@ def test_republish_deliberately_creates_a_second_listing(monkeypatch):
     monkeypatch.setattr(_publish_cmd, "publish", lambda **kw: sent.update(kw) or 0)
     assert _publish_cmd.cmd_publish(_args(republish=True)) == 0
     assert sent, "an explicit --republish must still submit"
+
+
+def test_the_already_registered_notice_does_not_promise_a_second_listing(monkeypatch, capsys):
+    """This passage told operators the registry had no uniqueness rule and
+    that publishing again would quietly list them twice. Measured 2026-09-19:
+    --republish was rejected by the database with 23505 on
+    uniq_agent_registrations_live, so the advice was the opposite of true."""
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(
+        _publish_cmd,
+        "existing_registration",
+        lambda base, email, **kw: {"id": "reg-1", "status": "active"},
+    )
+    assert _publish_cmd.cmd_publish(_args()) == 1
+    out = capsys.readouterr().out
+    assert "no uniqueness rule" not in out
+    assert "creates a SECOND listing" not in out
+    assert "does not create a second listing" in out
+    assert "per (contact email, card URL)" in out
+
+
+def test_a_stalled_slot_holder_is_not_described_as_on_the_network(
+    monkeypatch, capsys,
+):
+    """The slot is held by pending_review and needs_fixes too.
+
+    The notice printed "This agent is already on the network" regardless of
+    the status it displayed two lines above, and then said the listing is
+    re-checked on its own. Nothing re-checks a stalled row — so the operator
+    who most needed to act was the one told to do nothing.
+    """
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(
+        _publish_cmd,
+        "existing_registration",
+        lambda base, email, **kw: {"id": "reg-stuck", "status": "pending_review"},
+    )
+
+    assert _publish_cmd.cmd_publish(_args()) == 1
+    out = capsys.readouterr().out
+
+    assert "NOT live" in out
+    assert "LIVE on the network" not in out
+    assert "re-checked on its own" not in out
+    assert "/api/v1/registry/withdraw/reg-stuck" in out
+
+
+def test_a_needs_fixes_slot_holder_says_the_checks_failed(monkeypatch, capsys):
+    from gjallar import _publish_cmd
+
+    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
+    monkeypatch.setattr(
+        _publish_cmd,
+        "existing_registration",
+        lambda base, email, **kw: {"id": "reg-bad", "status": "needs_fixes"},
+    )
+
+    assert _publish_cmd.cmd_publish(_args()) == 1
+    out = capsys.readouterr().out
+
+    assert "NOT live" in out
+    assert "automated" in out
+    assert "/api/v1/registry/withdraw/reg-bad" in out
 
 
 def test_the_listing_is_named_from_the_card_not_the_url(monkeypatch):

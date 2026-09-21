@@ -1394,6 +1394,58 @@ def test_cmd_logout_noop_when_not_signed_in(tmp_path, monkeypatch, capsys):
     assert "not signed in" in out
 
 
+def _save_fake_token(auth_mod):
+    auth_mod.save_token(auth_mod.AuthToken(
+        access_token="ah_fake",
+        refresh_token="ahr_fake",
+        expires_at=datetime.now(UTC) + timedelta(days=30),
+        account_id="uuid",
+        email=None,
+    ))
+
+
+def test_cmd_logout_does_not_claim_a_revoke_the_server_refused(
+    tmp_path, monkeypatch, capsys,
+):
+    """It used to print "token revoked" for a 429 and exit 0."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from gjallar import auth as auth_mod
+    _save_fake_token(auth_mod)
+
+    class R:
+        status_code = 429
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: R())
+
+    rc = cmd_logout(argparse.Namespace())
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "NOT revoked" in out
+    assert "429" in out
+    assert not auth_mod._credentials_path().exists()
+
+
+def test_cmd_logout_says_the_env_var_is_still_set(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from gjallar import auth as auth_mod
+    monkeypatch.setenv(auth_mod.TOKEN_ENV, "ah_injected_by_ci")
+    _save_fake_token(auth_mod)
+
+    class R:
+        status_code = 204
+
+    monkeypatch.setattr("httpx.post", lambda *a, **kw: R())
+
+    rc = cmd_logout(argparse.Namespace())
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert auth_mod.TOKEN_ENV in out
+    assert "left untouched" in out
+    assert auth_mod._credentials_path().exists()
+
+
 # ─────────────────────────────────────────────────────────────────
 # Hosted-availability gate
 # ─────────────────────────────────────────────────────────────────

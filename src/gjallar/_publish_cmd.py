@@ -114,6 +114,173 @@ def _auth_headers() -> dict[str, str] | None:
     return {"Authorization": f"Bearer {token.access_token}"}
 
 
+# The two unique indexes migration 00067 put on agent_registrations, by name.
+# A refusal is matched on these rather than on the SQLSTATE, because 23505 is
+# every unique constraint on the table and says nothing about which one fired.
+_DUPLICATE_INDEXES = (
+    "uniq_agent_registrations_live",
+    "uniq_agent_registrations_one_per_identity",
+)
+
+# Used only when the registry said nothing usable — an older deployment that
+# answers 200-with-an-error rather than 409. Deliberately does NOT claim the
+# existing listing is live: ``uniq_agent_registrations_live`` also indexes
+# ``pending_review`` and ``needs_fixes``, so a stalled submission holds the
+# slot exactly as a live listing does, and telling that operator their agent
+# is fine sends them away from the one thing that would fix it.
+_DUPLICATE_REFUSED = """  publish refused: the registry already holds a listing slot for this agent.
+
+  One listing per (contact email, card URL) is allowed and the second was
+  refused, so nothing was filed by this command.
+
+  A slot is held by a STALLED submission just as much as by a live listing,
+  so this on its own does not tell you your agent is on the network. Check
+  which it is before deciding what to do — GET /api/v1/registry/by-email
+  lists your submissions and their status."""
+
+_NOT_FILED = """  publish failed: the registry answered, but reported an error instead of
+  filing the registration:
+
+    {error}
+
+  Nothing was registered. Any id in that answer names a row that does not
+  exist, so do not record it — fix the cause above and publish again."""
+
+_UNREADABLE_RESPONSE = """  publish failed: the registry answered HTTP {status} with a body this
+  client could not read as JSON.
+
+  Nothing in that answer confirms a registration, so treat it as not made.
+  Re-run publish; if it keeps happening, report the status above."""
+
+
+def _response_body(resp) -> object:
+    """The decoded JSON body, or ``None`` when it does not decode.
+
+    ``resp.json()`` used to be called unguarded on every 200. Measured
+    through the injected ``http_post``: a response whose body does not decode
+    left ``publish`` by raising the decoder's ValueError — a traceback where
+    the operator needed a sentence. It is read once here because the body is
+    also what decides whether the publish happened at all.
+    """
+    try:
+        return resp.json()
+    except Exception:
+        return None
+
+
+def _registry_error(body: object) -> str:
+    """The registry's own words for a refusal, or ``""`` when it reported none.
+
+    Three shapes, because one SDK meets more than one registry version.
+    Measured 2026-09-19 against api.gjallarai.com: ``error`` was a dict of
+    ``message`` / ``code`` / ``details`` carrying the Postgres refusal. The
+    service's own fallback branch stringifies its exception instead, so
+    ``error`` can be a plain string. A FastAPI refusal carries ``detail``.
+
+    Only a TRUTHY value counts as a report: a body that carries the key with
+    nothing in it has said nothing, and reading presence alone would turn
+    every successful publish into a failure.
+    """
+    if not isinstance(body, dict):
+        return ""
+    reported = body.get("error") or body.get("detail")
+    if isinstance(reported, str):
+        return reported.strip()
+    if isinstance(reported, dict):
+        said = [str(reported[key]) for key in ("message", "details") if reported.get(key)]
+        return " — ".join(said)
+    return str(reported) if reported else ""
+
+
+def _refusal_message(status_code: int, body: object) -> str | None:
+    """Why the registry did not file this registration, or ``None`` if it did.
+
+    A 200 is not a filing. Measured 2026-09-19 against api.gjallarai.com:
+    POST /registry/apply answered HTTP 200 carrying a complete-looking row —
+    id, status, business_name, card_data — AND an ``error`` naming Postgres
+    23505 on uniq_agent_registrations_live. Nothing was written, and publish
+    printed "published — registration d3d9365c-a17d-453f-b324-61f32e59781a
+    (pending_review)" for an id that a following read of /registry/by-email
+    could not find.
+
+    Both shapes are handled on purpose. The registry is being changed to
+    answer 409, but an SDK does not get to pick which deployment it talks to:
+    an old client meets the new registry and a new client meets the old one.
+    """
+    error = _registry_error(body)
+    if status_code == 409 or any(index in error for index in _DUPLICATE_INDEXES):
+        if error:
+            # The registry reads the row that actually blocked this and names
+            # its state. Its words beat a guess made here, and a guess made
+            # here used to contradict them in the same output.
+            return f"  publish refused — nothing was filed.\n\n    {error}"
+        return _DUPLICATE_REFUSED
+    if error:
+        return _NOT_FILED.format(error=error)
+    if isinstance(body, dict):
+        return None
+    return _UNREADABLE_RESPONSE.format(status=status_code)
+
+
+# A submission is filed and activated in the SAME request, so the reply
+# already says which happened: ``status`` is 'active' and ``agent_id`` is a
+# real id, or it is not. publish() used to print "published — registration
+# <id> (pending_review)." and return 0 for both, leading with the one word
+# the operator actually reads. Nothing downstream re-checks a stalled row, so
+# that output was the only chance to notice.
+_NOT_LIVE_STUCK = """  submitted, but NOT live — registration {rid} (status {status}).
+
+  The registry files a submission and activates it in the same request. This
+  one was filed and the activation did not finish, so your agent is not on
+  the network. Nothing watches that state afterwards: no queue, no retry and
+  no alert, so this message is the only signal you get.
+
+  Publishing again will not clear it — the filed row holds your one listing
+  slot for this card URL and the registry refuses the second. Retire it
+  first, then publish again:
+
+      POST {api_base}/api/v1/registry/withdraw/{rid}"""
+
+_NOT_LIVE_CHECKS = """  submitted, but NOT live — registration {rid} (status {status}).
+
+  Your agent did not pass the registry's automated checks, so it was filed
+  without being activated and is not on the network.
+{failed}
+  Fix the agent, then retire this submission and publish again — the filed
+  row holds your one listing slot, so publishing over it is refused:
+
+      POST {api_base}/api/v1/registry/withdraw/{rid}"""
+
+
+def _failed_checks(data: dict) -> str:
+    """The checks the registry says failed, one per line, or ``""``.
+
+    ``verification_checks`` is stored on the row and therefore comes back on
+    the reply. Without it the operator is told only that "checks failed" and
+    has to go read the row to learn which.
+    """
+    checks = data.get("verification_checks")
+    if not isinstance(checks, list):
+        return ""
+    lines = [
+        f"    - {c.get('check')}: {c.get('detail') or 'failed'}"
+        for c in checks
+        if isinstance(c, dict) and not c.get("passed")
+    ]
+    return "\n  what failed:\n" + "\n".join(lines) + "\n" if lines else ""
+
+
+def _not_live_message(data: dict, rid: str, status: str, api_base: str) -> str:
+    """Why this submission is not on the network, and what clears it."""
+    template = _NOT_LIVE_CHECKS if status == "needs_fixes" else _NOT_LIVE_STUCK
+    return template.format(
+        rid=rid,
+        status=status or "unknown",
+        api_base=api_base,
+        failed=_failed_checks(data),
+    )
+
+
 def publish(
     *,
     base: str,
@@ -175,15 +342,31 @@ def publish(
             "your credentials. Run `gjallar login` and try again."
         )
         return 1
-    if resp.status_code not in (200, 201):
+    # 409 joins the success codes here only so its body is read for the words
+    # the registry used; _refusal_message never lets one through as a publish.
+    if resp.status_code not in (200, 201, 409):
         print(f"  publish failed: HTTP {resp.status_code}")
         return 1
-    data = resp.json()
+    body = _response_body(resp)
+    refusal = _refusal_message(resp.status_code, body)
+    if refusal is not None:
+        print(f"\n{refusal}\n")
+        return 1
+    data = body if isinstance(body, dict) else {}
     # The registry returns the row under "id"; "registration_id" was never a
     # field on the response, so this printed "registration None" every time.
     registration_id = data.get("id") or data.get("registration_id") or "?"
+    status = (data.get("status") or "").strip().lower()
     n = len(declared_capabilities or [])
-    print(f"\n  published — registration {registration_id} ({data.get('status')}).")
+
+    # 'active' is the only status that means the agent is on the network, and
+    # the reply carries agent_id=None whenever it is not. Exit non-zero so a
+    # script or CI step cannot read a stalled submission as a deployment.
+    if status != "active" or data.get("agent_id") is None:
+        print("\n" + _not_live_message(data, registration_id, status, api_base) + "\n")
+        return 1
+
+    print(f"\n  published — registration {registration_id} is LIVE on the network.")
     if n:
         print(f"  submitted {n} declared capabilit{'y' if n == 1 else 'ies'}.")
     print(
@@ -247,19 +430,60 @@ def _unsigned_probe_status(base: str) -> int | None:
 # one — retrying after a rejection is the normal path, not a duplicate.
 _SUPERSEDED_STATUSES = frozenset({"rejected", "revoked", "withdrawn", "demoted"})
 
-_ALREADY_REGISTERED = """  This agent is already on the network.
+_ALREADY_REGISTERED = """  This agent already holds a listing slot.
 
     listing   {name}
     status    {status}
     submitted {created}
     id        {rid}
 
-  Publishing again creates a SECOND listing for the same agent — the registry
-  has no uniqueness rule, so both stay live and customers see the agent twice.
+{verdict}
 
-  If you are re-publishing after a change, the existing listing is re-checked
-  on its own; you do not need to publish again. To create another listing
-  anyway, pass --republish."""
+  Publishing again does not create a second listing: the registry allows one
+  per (contact email, card URL) and refuses the second, so the application is
+  rejected rather than filed.
+
+  That rule keys on the URL. This check is wider — it matches the name your
+  card declares as well — because an agent redeployed to a NEW url gets past
+  the URL rule, and the registry's second rule, one listing per (contact
+  email, agent identity), only applies once a listing is approved and given
+  an identity. To submit anyway, pass --republish."""
+
+
+def _already_registered_verdict(status: str, rid: str) -> str:
+    """Whether the slot-holder is actually on the network, and what to do.
+
+    This block used to read "This agent is already on the network" with no
+    regard for the status printed two lines above it, and then told the
+    operator the listing is re-checked on its own. For the two non-live
+    statuses that is false twice over: nothing re-checks a stalled row, and
+    the reassurance sends the one operator who needs to act away from the
+    only route that would clear it.
+    """
+    state = (status or "").strip().lower()
+    withdraw = f"POST /api/v1/registry/withdraw/{rid}"
+    if state == "active":
+        return (
+            "  It is LIVE on the network. If you are re-publishing after a\n"
+            "  change, you do not need to: the existing listing is re-checked\n"
+            "  on its own."
+        )
+    if state == "pending_review":
+        return (
+            "  It is NOT live. The submission was filed but its activation did\n"
+            "  not finish, and nothing retries that state. Retire it with\n"
+            f"  {withdraw}, then publish again."
+        )
+    if state == "needs_fixes":
+        return (
+            "  It is NOT live. The submission did not pass the automated\n"
+            "  checks. Fix the agent, retire this one with\n"
+            f"  {withdraw}, then publish again."
+        )
+    return (
+        "  Whether it is live depends on the status above — only 'active'\n"
+        "  means the agent is on the network."
+    )
 
 
 def existing_registration(
@@ -345,6 +569,10 @@ def cmd_publish(args) -> int:
                 status=already.get("status") or "unknown",
                 created=(already.get("created_at") or "unknown")[:10],
                 rid=already.get("id") or "unknown",
+                verdict=_already_registered_verdict(
+                    already.get("status") or "",
+                    already.get("id") or "unknown",
+                ),
             )
             + "\n"
         )
