@@ -36,6 +36,8 @@ class TestBuildingANeed:
         dict(field_name="city", question="?", kind="guess"),
         dict(field_name="ok", question="Book?", kind="confirm", options=["Yes"]),
         dict(field_name="ok", question="?", options=[str(i) for i in range(7)]),
+        # Seven as given, one of them blank: refused as given, never trimmed to six.
+        dict(field_name="ok", question="?", options=[str(i) for i in range(6)] + [""]),
     ])
     def test_a_malformed_need_fails_in_the_agents_tests_not_on_the_wire(self, bad):
         with pytest.raises(ValueError):
@@ -46,6 +48,11 @@ class TestBuildingANeed:
 
         assert need.needs[0].question.startswith("Which city? x") and len(need.needs[0].question) == 200
         assert need.needs[0].options == ("A", "b" * 60)
+
+    def test_the_cut_is_by_code_point_so_a_question_never_ends_inside_an_emoji(self):
+        need = need_input("city", "x" * 199 + "😀")
+
+        assert need.needs[0].question.endswith("😀") and len(need.needs[0].question) == 200
 
     def test_at_most_five_and_each_field_once(self):
         needs = need_input("f0", "q")

@@ -19,7 +19,12 @@ import re
 import pytest
 
 from gjallar import cli
-from gjallar.adapters import ADAPTER_TEMPLATES
+from gjallar.adapters import (
+    ADAPTER_TEMPLATES,
+    SUPPORTED_FRAMEWORKS,
+    SYSTEM_PROMPT_FRAMEWORKS,
+    render_adapter_source,
+)
 
 _PROJECT_FILES = ("Dockerfile", "requirements.txt", ".env.example", ".gitignore")
 
@@ -145,3 +150,39 @@ def test_init_env_example_names_the_public_url(tmp_path, monkeypatch):
     # The line above it says what the variable is for.
     before = env.split("GJALLAR_PUBLIC_URL=")[0].rstrip().splitlines()[-1]
     assert before.startswith("#")
+
+
+@pytest.mark.parametrize("framework", SUPPORTED_FRAMEWORKS)
+def test_every_wrapped_template_asks_and_the_provider_backed_ones_do_not(framework):
+    """``auto_needs=True`` on every template whose brain is someone else's model.
+
+    A wrapped framework has no ``ask_for_detail`` tool wired, so the text
+    protocol is the only way its model can say what it needs. The
+    provider-backed templates run the SDK's own ``claude()`` / ``openai()``
+    brain, which sends the tool on every call and needs no instruction in
+    the message. ``google-adk-handler`` shipped 0.29.0 without the switch,
+    the one wrapped template that did.
+    """
+    source = render_adapter_source(
+        framework,
+        name="Bella Italia",
+        description="Books tables.",
+        capabilities=[],
+        industry="restaurant",
+        system_prompt=None,
+    )
+    define = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "define_agent"
+    )
+    keywords = {kw.arg: kw.value for kw in define.keywords}
+
+    assert "brain" in keywords
+    if framework in SYSTEM_PROMPT_FRAMEWORKS:
+        assert "auto_needs" not in keywords, "the SDK's own brains carry the tool"
+    else:
+        assert isinstance(keywords["auto_needs"], ast.Constant)
+        assert keywords["auto_needs"].value is True

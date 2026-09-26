@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.29.1 — Six details no longer crash the request (2026-09-26)
+
+Four fixes to what 0.29.0 shipped. Nothing on the wire changes.
+
+**A model asking for six details no longer fails the request.** `claude(...)`
+and `openai(...)` hand the model the `ask_for_detail` tool; a model that
+called it for six distinct fields in one reply hit the five-need bound as an
+exception inside the handler, and the customer got a 500 instead of a
+question. The first five are kept and the rest dropped, which is what the
+tool form and the text protocol already did with a sixth.
+
+**TypeScript no longer cuts a question inside an emoji.** A question or
+option at its bound (200 and 60 characters) was cut by UTF-16 unit, so one
+ending in an emoji could end in half of it. It is cut by code point now, as
+the Python package always did, so both SDKs bound the same text the same way.
+
+**The `google-adk-handler` scaffold asks too.** It was the one framework
+template `gjallar init` wrote without `auto_needs=True`. Every template that
+wraps someone else's model now turns the text protocol on; the three
+provider-backed templates leave it off, because their brain carries the tool.
+
+**The root exports match.** `parse_marked`, `Need`, `NEED_INPUT_TOOL_NAME`,
+`NEED_INPUT_TOOL_DESCRIPTION` and `NEED_INPUT_PARAMETERS_SCHEMA` are
+importable from `gjallar`, as their twins have been from the root of
+`gjallar-sdk`.
+
+Also: a need with more than six options is refused as given, before any of
+them is cleaned, in both packages; and the TypeScript server builds the
+input-required reply in one place for both request shapes.
+
 ## 0.29.0 — An agent can say what it needs (2026-09-25)
 
 An agent that could not go on without a detail had one way to ask: write the

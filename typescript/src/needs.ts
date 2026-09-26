@@ -73,8 +73,10 @@ export class Need {
     if (!cleanQuestion) throw new Error(`needInput: ${JSON.stringify(field)} needs a question`);
     const kind = init.kind ?? "value";
     if (!KINDS.includes(kind)) throw new Error(`needInput: kind ${JSON.stringify(kind)} is not one of ${KINDS.join(", ")}`);
-    const options = (init.options ?? []).map((o) => clean(o, MAX_OPTION_CHARS)).filter(Boolean);
-    if (options.length > MAX_OPTIONS) throw new Error(`needInput: at most ${MAX_OPTIONS} options`);
+    // Counted as given: an oversized list is refused before any of it is cleaned.
+    const given = init.options ?? [];
+    if (given.length > MAX_OPTIONS) throw new Error(`needInput: at most ${MAX_OPTIONS} options`);
+    const options = given.map((o) => clean(o, MAX_OPTION_CHARS)).filter(Boolean);
     if (kind === "confirm" && options.length !== 2) {
       throw new Error("needInput: a confirm needs exactly two options, [affirmative, negative]");
     }
@@ -323,7 +325,10 @@ export function parseMarked(reply: string): NeedInput | null {
 
 function clean(value: unknown, limit: number): string {
   if (typeof value !== "string") return "";
-  return value.replace(CONTROL_RE, "").split(/\s+/).filter(Boolean).join(" ").slice(0, limit);
+  const joined = value.replace(CONTROL_RE, "").split(/\s+/).filter(Boolean).join(" ");
+  // Cut by code point, as Python's slice does. Cut by UTF-16 unit, a question
+  // ending in an emoji could end in half of it: a lone surrogate.
+  return Array.from(joined).slice(0, limit).join("");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

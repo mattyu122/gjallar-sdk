@@ -71,9 +71,10 @@ class Need:
             raise ValueError(f"need_input: {self.field!r} needs a question")
         if self.kind not in KINDS:
             raise ValueError(f"need_input: kind {self.kind!r} is not one of {KINDS}")
-        options = tuple(o for o in (_clean(x, MAX_OPTION_CHARS) for x in self.options) if o)
-        if len(options) > MAX_OPTIONS:
+        # Counted as given: an oversized list is refused before any of it is cleaned.
+        if len(self.options) > MAX_OPTIONS:
             raise ValueError(f"need_input: at most {MAX_OPTIONS} options")
+        options = tuple(o for o in (_clean(x, MAX_OPTION_CHARS) for x in self.options) if o)
         if self.kind == "confirm" and len(options) != 2:
             raise ValueError("need_input: a confirm needs exactly two options, [affirmative, negative]")
         object.__setattr__(self, "question", question)

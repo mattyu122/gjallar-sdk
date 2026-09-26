@@ -38,6 +38,8 @@ describe("building a need", () => {
     expect(() => needInput("city", "?", { kind: "guess" as never })).toThrow(/kind/);
     expect(() => needInput("ok", "Book?", { kind: "confirm", options: ["Yes"] })).toThrow(/exactly two/);
     expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", "6"] })).toThrow(/at most 6/);
+    // Seven as given, one of them blank: refused as given, never trimmed to six.
+    expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", ""] })).toThrow(/at most 6/);
   });
 
   it("text is cleaned and bounded", () => {
@@ -45,6 +47,12 @@ describe("building a need", () => {
     expect(need.needs[0]!.question.startsWith("Which city? x")).toBe(true);
     expect(need.needs[0]!.question).toHaveLength(200);
     expect(need.needs[0]!.options).toEqual(["A", "b".repeat(60)]);
+  });
+
+  it("the cut is by code point, so a question never ends inside an emoji", () => {
+    const need = needInput("city", "x".repeat(199) + "😀");
+    expect(need.needs[0]!.question.endsWith("😀")).toBe(true);
+    expect(Array.from(need.needs[0]!.question)).toHaveLength(200);
   });
 
   it("at most five, and each field once", () => {

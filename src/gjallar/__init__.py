@@ -23,7 +23,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.29.0"
+__version__ = "0.29.1"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
@@ -37,7 +37,17 @@ from gjallar.models import (
     InvokeRequest,
     InvokeResponse,
 )
-from gjallar.needs import NeedInput, need_input, need_input_from_tool_call, need_input_tool
+from gjallar.needs import (
+    NEED_INPUT_PARAMETERS_SCHEMA,
+    NEED_INPUT_TOOL_DESCRIPTION,
+    NEED_INPUT_TOOL_NAME,
+    Need,
+    NeedInput,
+    need_input,
+    need_input_from_tool_call,
+    need_input_tool,
+    parse_marked,
+)
 from gjallar.simple import Handler, build_agent, define_agent, serve
 from gjallar.test_client import check_agent, test_agent
 from gjallar.tool_formats import Model, model, need_input_tool_spec
@@ -68,12 +78,18 @@ __all__ = [
     "InvokeRequest",
     "InvokeResponse",
     "AgentContext",
-    # What an agent needs before it can go on (0.29.0) — gjallar.needs
+    # What an agent needs before it can go on (0.29.0) — gjallar.needs. The
+    # names the npm package's root exports too (typescript/src/index.ts).
     "need_input",
     "need_input_tool",
     "need_input_tool_spec",
     "need_input_from_tool_call",
+    "parse_marked",
     "NeedInput",
+    "Need",
+    "NEED_INPUT_TOOL_NAME",
+    "NEED_INPUT_TOOL_DESCRIPTION",
+    "NEED_INPUT_PARAMETERS_SCHEMA",
     "Answer",
     # Conversation-history pull (Phase 3) — gjallar.history.fetch()
     "history",

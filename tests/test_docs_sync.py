@@ -73,7 +73,11 @@ _SKILL = _REPO_ROOT / "skills" / "gjallar-agent" / "SKILL.md"
 
 def test_skill_names_the_missing_detail_contract_the_sdk_exports():
     import gjallar
-    from gjallar.needs import NEED_INPUT_TOOL_NAME, NEED_MARKER
+    from gjallar import NEED_INPUT_TOOL_NAME
+
+    # The marker is not a root export in either package (typescript/src/index.ts
+    # leaves it in needs.ts as well); the tool name is one since 0.29.1.
+    from gjallar.needs import NEED_MARKER
 
     text = _SKILL.read_text(encoding="utf-8")
     assert text.startswith("---\nname: gjallar-agent\ndescription: "), "Agent Skills frontmatter"

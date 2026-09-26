@@ -299,6 +299,15 @@ describe("renderAdapter", () => {
     expect(out).toContain("import.meta.url === pathToFileURL(process.argv[1]).href");
   });
 
+  it.each(SUPPORTED_FRAMEWORKS)("%s: turns the text protocol on", (framework) => {
+    // Every template, the standalone `anthropic` / `openai` ones included:
+    // this SDK has no claude()/openai() brain carrying the ask_for_detail
+    // tool, so autoNeeds is how a scaffolded agent says what it needs. (The
+    // Python provider-backed templates leave it off because their brain
+    // sends the tool itself.)
+    expect(renderAdapter(framework, ctx)).toContain("autoNeeds: true,");
+  });
+
   it.each(SUPPORTED_FRAMEWORKS)("%s: gives Node guidance, never Python", (framework) => {
     const out = renderAdapter(framework, ctx);
     expect(out).not.toMatch(/pip install|requirements\.txt|python3? |\.py\b|def handler/);

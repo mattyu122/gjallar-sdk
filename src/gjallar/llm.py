@@ -25,7 +25,7 @@ from typing import Any
 
 import httpx
 
-from gjallar.needs import NEED_INPUT_TOOL_NAME, NeedInput, need_input_from_tool_call
+from gjallar.needs import MAX_NEEDS, NEED_INPUT_TOOL_NAME, NeedInput, need_input_from_tool_call
 from gjallar.tool_formats import need_input_tool_spec
 
 # The inferred user-handler shape accepted by serve() / GjallarAgent.invoke.
@@ -35,7 +35,9 @@ HandlerFn = Callable[[str], Awaitable[str | NeedInput]]
 
 def _needs_from_tool_calls(calls: list[tuple[str, Any]]) -> NeedInput | None:
     """The needs a model asked for through the tool, or None. A malformed call
-    is skipped: the model's text then stands as the reply."""
+    is skipped: the model's text then stands as the reply. Past the fifth
+    distinct field the rest are dropped, as the tool form drops them: a model
+    that asks for six details must not turn the request into a 500."""
     found: NeedInput | None = None
     for name, arguments in calls:
         if name != NEED_INPUT_TOOL_NAME:
@@ -47,7 +49,7 @@ def _needs_from_tool_calls(calls: list[tuple[str, Any]]) -> NeedInput | None:
         need = one.needs[0]
         if found is None:
             found = one
-        elif all(n.field != need.field for n in found.needs):
+        elif len(found.needs) < MAX_NEEDS and all(n.field != need.field for n in found.needs):
             found = found.also(
                 need.field, need.question, kind=need.kind, options=need.options,
             )

@@ -244,6 +244,35 @@ def test_claude_a_malformed_tool_call_leaves_the_text_as_the_reply(monkeypatch):
     assert asyncio.run(claude(api_key="k")("hotel")) == "Which city?"
 
 
+def test_claude_keeps_the_first_five_of_six_details_instead_of_failing(monkeypatch):
+    """Six ``ask_for_detail`` calls in one reply used to reach ``NeedInput``'s
+    five-need bound as a ValueError inside the handler: the request ended as
+    a 500 instead of asking for anything."""
+    from gjallar.needs import MAX_NEEDS, NeedInput
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": f"tu_{i}",
+                        "name": "ask_for_detail",
+                        "input": {"field": f"detail_{i}", "question": f"Detail {i}?"},
+                    }
+                    for i in range(MAX_NEEDS + 1)
+                ]
+            },
+        )
+
+    _install_mock_async_client(monkeypatch, handler)
+    result = asyncio.run(claude(api_key="k")("hotel"))
+
+    assert isinstance(result, NeedInput)
+    assert [n.field for n in result.needs] == [f"detail_{i}" for i in range(MAX_NEEDS)]
+
+
 def test_openai_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
     from gjallar.needs import NeedInput
 

@@ -6,19 +6,12 @@
 
 import * as http from "node:http";
 import { randomUUID } from "node:crypto";
-import {
-  A2A_VERSION,
-  A2A_VERSION_HEADER,
-  TASK_STATE_COMPLETED,
-  TASK_STATE_INPUT_REQUIRED,
-  buildInputRequiredTask,
-  buildTaskResult,
-  describeParts,
-  partText,
-} from "./a2aWire.js";
+import { A2A_VERSION, A2A_VERSION_HEADER, TASK_STATE_COMPLETED, describeParts, partText } from "./a2aWire.js";
 import { HarnessReject } from "./harness/errors.js";
 import { Callback, runWithCallback } from "./history.js";
-import { NeedInput, parseAnswers, runWithNeedRecording } from "./needs.js";
+import { parseAnswers, runWithNeedRecording } from "./needs.js";
+import type { NeedInput } from "./needs.js";
+import { directReplyBody, taskReplyResult } from "./replyShapes.js";
 import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
 import type { AgentContext } from "./models.js";
@@ -498,22 +491,9 @@ async function handleDirectMessage(
     return;
   }
 
-  if (responseText instanceof NeedInput) {
-    sendJson(res, 200, {
-      response: responseText.question,
-      taskId: ctx.taskId,
-      state: TASK_STATE_INPUT_REQUIRED,
-      needs: responseText.asWire(),
-    });
-    return;
-  }
-  sendJson(res, 200, {
-    response: responseText,
-    taskId: ctx.taskId,
-  });
+  sendJson(res, 200, directReplyBody(responseText, ctx.taskId));
 }
 
-/** Handle A2A message/send — the main agent invocation. */
 /** The identity + routing facts carried by one `message/send` envelope. */
 interface MessageSendEnvelope {
   /** The customer's text, or null when the request carried no text part. */
@@ -698,6 +678,7 @@ function sendMessageSendError(
   });
 }
 
+/** Handle A2A message/send — the main agent invocation. */
 async function handleMessageSend(
   agent: GjallarAgent,
   req: http.IncomingMessage,
@@ -773,24 +754,12 @@ async function handleMessageSend(
       `elapsed=${Math.trunc(performance.now() - t0)}ms len=${String(responseText).length}`,
   );
   logger.debug(`    reply preview: ${JSON.stringify(String(responseText).slice(0, 140))}`);
-  if (responseText instanceof NeedInput) {
-    // The handler cannot go on without a detail: the task is left in
-    // input-required with what it needs, and Gjallar decides who answers.
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: rpcId,
-      result: buildInputRequiredTask({
-        taskId: ctx.taskId,
-        question: responseText.question,
-        needs: responseText.asWire(),
-      }),
-    });
-    return;
-  }
+  // A NeedInput leaves the task in input-required with what it needs, and
+  // Gjallar decides who answers; a string completes it (see replyShapes.ts).
   sendJson(res, 200, {
     jsonrpc: "2.0",
     id: rpcId,
-    result: buildTaskResult({ taskId: ctx.taskId, text: responseText }),
+    result: taskReplyResult(responseText, ctx.taskId),
   });
 }
 
