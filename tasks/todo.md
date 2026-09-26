@@ -223,7 +223,9 @@ first; this round is the SDK primitive, both languages at once.
       `gjallar skill install` / plugin; the website prompt mirrors it by hand
       until a sync check exists across repos
 - [x] gate after the docs + skill: `pytest tests/ -q` 803 passed; ruff clean
-- [ ] commit, tags `v0.29.0` + `ts-v0.29.0`, publish (PyPI + npm) — owner's call
+- [x] 2026-09-26: committed `cc4d577`, tags `v0.29.0` + `ts-v0.29.0` pushed to
+      gitlab; npm 0.29.0 via the GitLab pipeline (job npm:publish), PyPI 0.29.0
+      via `./publish.sh` (both registries verified by its poll)
 - [x] the skill ships: `gjallar skill install [--global] [--dir] [--only]` /
       `show` (`_skill_cmd.py` ↔ `commands/skill.ts`); `gjallar init` writes it
       with the project files, refreshing only its own earlier copy; bundled in
