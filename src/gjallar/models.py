@@ -15,7 +15,7 @@ when the SDK consolidated on the unified A2A contract.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel, Field
 
@@ -45,6 +45,31 @@ class AgentContext:
 
     context_id: str = ""
     task_id: str = ""
+    # Answers Gjallar attached on a continuation of a task this agent left in
+    # ``input-required`` (see ``gjallar.needs``), by field. Empty on a first
+    # send. Also rendered into the message text as an ``[ANSWERS …]`` block,
+    # which is the copy the invocation proof signs.
+    answers: dict[str, Answer] = field(default_factory=dict)
+
+    def answer(self, field_name: str) -> str | None:
+        """The value Gjallar sent for ``field_name``, or None."""
+        found = self.answers.get(field_name)
+        return found.value if found else None
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One answer to a need, with where Gjallar got it.
+
+    ``source`` is ``user_confirmed`` (the user answered, by button or by
+    typing), ``request`` (a field on the request: time zone, locale) or
+    ``prior_answer`` (the user answered the same field earlier in the
+    conversation). An agent about to act on the user's behalf — book, pay —
+    may insist on ``user_confirmed``.
+    """
+
+    value: str
+    source: str
 
 
 # =============================================================================

@@ -1,0 +1,266 @@
+---
+name: gjallar-agent
+description: Connect a project to the Gjallar agent network end to end — scaffold the adapter with the gjallar SDK, write the card (capabilities, description, tags) from the code, wire how the agent asks for a missing detail (need_input / auto_needs), make it deployable, run gjallar verify, and report. Use when asked to publish, register or "put an agent on Gjallar", or to adapt an existing agent for the Gjallar network.
+---
+
+# Gjallar agent
+
+The same instructions the Gjallar docs hand to a coding agent
+(https://gjallarai.com/docs, "Hand it to your coding agent"), packaged as a
+skill so it is one command away: `gjallar skill install --global`, or
+`gjallar init`, which writes it into the project. This file is the single
+source — the website copies the text between the two prompt markers below
+(gjallar-web `scripts/sync-agent-prompt.mjs`), and `typescript/skills/` is a
+byte-identical copy for the npm package, pinned by tests in both languages.
+
+Prerequisites: the project's own language toolchain, and `gjallar login`
+for the last phase (say so up front if the user is not signed in).
+
+<!-- prompt:start -->
+Connect this project to the Gjallar network, end to end, so that it is
+ready to publish and deploy. Work through the phases in order, in one
+run. Do not check in with me — I will review the report at the end.
+
+BEFORE YOU START
+Scaffolding needs no account. gjallar verify, in phase 6, does. Check
+now whether I am signed in — 'gjallar verify' without an account starts
+a device-code login, which needs a browser you do not have. If I am not,
+say so now rather than at the end, and tell me to run 'gjallar login' in
+my own terminal. Everything before phase 6 works without it.
+
+WHAT YOU CREATE
+One file you fill in, plus whichever project files I am missing.
+Nothing that already exists is overwritten:
+  gjallar_deploy.py (or .ts)   the adapter — the scaffolder writes it,
+                               you fill it in
+  Dockerfile                   how it runs in production
+  requirements.txt or          added only when absent
+  package.json,
+  .env.example, .gitignore
+Do not add config files for my platform, CI, or anything
+else — where a platform needs settings, name them in the report and let
+me set them. The single exception is a TypeScript CommonJS project,
+which needs the extra tsconfig described in phase 4; say so if you hit
+it.
+
+PHASE 1 — LANGUAGE AND INSTALL
+A pyproject.toml or requirements.txt means Python: pip install gjallar.
+A package.json means TypeScript: npm install gjallar-sdk. Follow only
+that language's notes from here on. Install 0.29 or later: phase 4,
+step g, needs it.
+
+Install before you run any gjallar command. The CLI is called gjallar
+but the TypeScript package is gjallar-sdk, and a different package owns
+"gjallar" on npm — npx resolves to that one until ours is installed.
+
+gjallar spec (npx gjallar spec) prints the protocol contract for the
+version you just installed. You do not need to read it to do this job:
+the SDK implements the routes, the JSON-RPC method and the card shape
+for you. Consult it only where this prompt does not cover something, and
+prefer it over your prior knowledge of A2A or MCP — they differ.
+
+PHASE 2 — READ MY REPO AND DECIDE MY CARD
+Ask me nothing and print nothing yet; phase 6 is where you report. Work
+these out and carry them into phase 3.
+
+Capabilities are already written down in five places. Read them in this
+order: the README; the project description in pyproject.toml or
+package.json; every route, tool, function or command the agent exposes;
+the system prompts; the tests.
+
+For each distinct thing this agent can do, decide:
+  id           lowercase nouns joined by underscores. Unique only within
+               THIS agent, so do not invent a globally unique-looking
+               one. Pick it once — changing it later reads as a new
+               capability, not a rename. People see it verbatim, so it
+               has to read acceptably to a human.
+  description  one or two sentences in my customer's words, not my
+               code's words.
+  tags         3 to 6 terms a customer might type that the description
+               does not already contain.
+
+Two levels, read at different moments. The AGENT's own description and
+tags decide whether I am found at all: the vector the network searches
+is built from them, and capability descriptions are not in it. A
+CAPABILITY's description and tags are embedded separately as "name.
+description. tags" and are read when the network ranks candidates it has
+already found. Write both properly.
+
+Cite the file and symbol behind every capability. Nothing downstream
+checks these claims: registration confirms my card is reachable and my
+endpoint answers, and stops there, so a capability you invent reaches a
+real customer and gets me demoted rather than rejected. If you cannot
+point at the code, do not claim it. Merge near-duplicates — three ids
+reaching the same code is three ways to be wrong.
+
+Also determine, because they change what you write next:
+  - LIBRARY or ALREADY-RUNNING HTTP SERVICE? An app object, a listen
+    call, or a Dockerfile CMD that starts a server means service.
+    Modules and functions with no server mean library.
+  - Which platform I deploy to: fly.toml, vercel.json, Procfile,
+    render.yaml, railway.json, app.yaml, a Dockerfile, or a deploy
+    workflow. Do not assume Fly.io. If nothing in the repo says, record
+    that rather than picking one.
+
+You do not need my public hostname — the generated file reads
+GJALLAR_PUBLIC_URL at run time.
+
+Where something is genuinely ambiguous, pick the reading you can defend
+and keep going. Note it for phase 6; do not stop.
+
+PHASE 3 — SCAFFOLD, OR UPGRADE WHAT IS THERE
+First check whether this repo already serves Gjallar: a file that calls
+serve() or define_agent() and is already the entry point — check the
+Dockerfile CMD, Procfile, and any run or test scripts. If there is one,
+do NOT run the scaffolder. Upgrade that file in place in phase 4 and
+keep its name; a second entry point beside the real one is how a repo
+ends up publishing the wrong file. Tell me the name you found and carry
+it into phase 6.
+
+Otherwise run it — one command, with every value inline:
+
+  gjallar init \
+    --name "<name>" \
+    --description "<one-liner>" \
+    --industry "<industry>" \
+    --capabilities "<ids, comma separated>"
+
+Substitute real values — do not leave the angle brackets in. --name is
+the one that will stop you: without it the command asks, and with no
+terminal attached it exits 130 having written nothing. The other three
+do not ask — omit one and it writes a TODO placeholder instead, which
+defeats the point of phase 2.
+
+Do not pass --framework on the first attempt. Without it the command
+reads my manifest, picks the adapter itself, and runs its workspace
+check; naming a framework skips both. If it stops and lists subprojects,
+that check just did its job: I am at a monorepo root, so cd into the
+agent's own directory and run it there rather than forcing it through.
+If instead it exits 130 asking for a Framework, nothing was detected —
+re-run adding --framework with the one you determined in phase 2.
+
+gjallar init is the same command under an older name; either works.
+This creates requirements.txt if I have none, and appends to it if I
+do, so it does write or modify a file of mine.
+
+PHASE 4 — FILL IN THE ENTRY POINT
+If you ran the scaffolder, it wrote gjallar_deploy.py, or
+gjallar_deploy.ts / .js. Confirm it exists before you edit; if it is
+missing the command failed — fix that and re-run it rather than
+hand-writing a replacement.
+
+Keep whatever filename it wrote, or the one the existing entry point
+already has. No gjallar command imports this file any more — verify and
+publish both talk to the running agent over HTTP and read the card it
+serves — so the name is only a convention, and a second entry point
+beside the real one is still how a repo ends up deploying the wrong file.
+
+  a. Connect your agent. Service: call my running endpoint over HTTP, on
+     one machine http://127.0.0.1:<port>. Do not import my app object.
+     Library: import it and call it directly. Do not write a system
+     prompt into this file, and do not pass --system to init: this
+     adapter calls the agent I already configured, so my system prompt
+     already lives there, and one written here would either be ignored
+     or override mine.
+  b. The first capability is already an Action with two TODO values —
+     description and tags. Fill them from phase 2, then grow each
+     remaining bare string into an Action the same way. Give every one
+     BOTH a description and tags — per-capability tags are separate from
+     the agent's own tags and cannot be added later; they exist only if
+     they are in this file.
+  c. Check the agent's own description survived. An empty one is
+     silently replaced with "<name> agent on Gjallar", which passes
+     registration and matches nothing. This is the text the network
+     actually searches, so a placeholder here costs me every request.
+  d. The file defines the agent and exports it as 'agent' (TypeScript:
+     that name or the default export). Nothing imports it today, so a
+     rename does not break a command — keep the name anyway, because
+     every example and adapter assumes it. Never call serve() at module
+     top level: serve() blocks, and a module that cannot be imported at
+     all is one nobody can test.
+  e. Keep the guard at the bottom — __main__ in Python, the
+     import.meta.url check in TypeScript. That is what makes the file
+     start a server when run and stay inert when imported. Read the port
+     from PORT and bind 0.0.0.0.
+  f. TypeScript only: if my project is CommonJS, the SDK is ESM-only and
+     cannot share my tsconfig. Add a separate tsconfig targeting ESNext,
+     output to its own directory, and write a {"type":"module"}
+     package.json there.
+  g. A detail the agent cannot go on without — a city, a date, a yes or
+     no before it acts — is asked THROUGH Gjallar, never in the reply
+     text and never guessed. Which of these applies depends on what my
+     handler is; pick one and say which in the report:
+       - gjallar's own claude(...) or openai(...) brain: nothing to add.
+         It carries the ask_for_detail tool on every call.
+       - any other framework or model: the scaffolder wrote
+         auto_needs=True (TypeScript: autoNeeds: true) on the agent
+         definition — keep it. If you upgraded an existing entry point
+         in phase 3, add it there. It appends one instruction to each
+         message and reads a GJALLAR_NEED line out of the reply.
+       - where my own code can tell that a required detail is missing,
+         return need_input("city", "Which city?", kind="choice",
+         options=["Tokyo", "Osaka"]) instead of a sentence (TypeScript:
+         needInput(...)); chain a second detail with .also(...).
+     Read what Gjallar sends back before parsing the message:
+     ctx.answer("city") in Python, answerFor(ctx, "city") in TypeScript;
+     each answer names its source (user_confirmed, request,
+     prior_answer). Before an action on the customer's behalf — booking,
+     paying — ask a confirm: kind="confirm", options=[affirmative,
+     negative]; Gjallar never answers one for the customer, so insist on
+     source user_confirmed there. Bounds: field is snake_case, question
+     one line under 200 characters, at most six options, at most five
+     needs per reply.
+
+PHASE 5 — MAKE IT DEPLOYABLE
+  a. A Dockerfile is already there — the scaffolder wrote one if I had
+     none, and left mine alone if I did. Read it and adapt it to this
+     project: my dependencies, the right base image, anything the build
+     actually needs. Do not replace it wholesale; the generated one
+     already runs the adapter, reads PORT and binds 0.0.0.0. Write no
+     other file — if the platform I use needs its own config, tell me
+     which settings rather than writing that file yourself.
+  b. Three settings I have to get right on the platform, so list them in
+     the report: do not let it scale to zero; point any health check at
+     /.well-known/gjallar.json, never /a2a (that route only accepts POST
+     and a GET returns 405); set GJALLAR_PUBLIC_URL to my public https
+     URL.
+
+PHASE 6 — RUN THE CHECKS, THEN REPORT
+Run these. Do not tell me to run them.
+  a. Start it and curl /.well-known/gjallar.json. Confirm
+     endpoints.invoke starts with https, and that every capability is
+     present with its description and tags.
+  b. gjallar verify <my url>. It makes four HTTP checks against the
+     running agent — card, message/send, unknown-method error, and
+     transport/origin — and nothing is imported or compiled for it.
+     Read the printed output, not the exit code.
+  c. Report, in this order:
+       - the card as built: name, industry, tags, and every capability
+         with its id, description and tags
+       - the file and symbol behind each capability
+       - how the agent asks for a missing detail: which of the three
+         routes in phase 4g applies, and where it is wired
+       - every assumption you made, and what would have avoided it
+       - files created and files changed. Expect the adapter, plus
+         whichever of Dockerfile, requirements.txt or package.json,
+         .env.example and .gitignore I was missing. Anything beyond
+         that, say which and why
+       - the actual output of a and b, pasted, not summarised
+     If a check failed, say so plainly. A failure reported honestly is
+     useful; a failure described as done is not.
+
+<!-- prompt:end -->
+
+## Reference: the missing-detail contract (SDK 0.29+)
+
+- `need_input(field, question, kind="value"|"choice"|"confirm", options=[...])`
+  ends the invocation asking Gjallar for that detail; chain with `.also(...)`.
+- `ctx.answer("field")` / `answerFor(ctx, "field")` is what came back; each
+  answer's `source` is `user_confirmed`, `request` or `prior_answer`.
+- `confirm` needs two options, affirmative then negative; Gjallar never
+  answers one for the customer.
+- `claude(...)` / `openai(...)` from the SDK carry the `ask_for_detail` tool;
+  any other model: `auto_needs=True` / `autoNeeds: true` (the scaffold sets
+  it) or `need_input_tool()`.
+- Bounds: field `^[a-z][a-z0-9_]{0,31}$`, question ≤ 200 chars, ≤ 6 options
+  of ≤ 60 chars, ≤ 5 needs per reply.

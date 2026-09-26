@@ -25,6 +25,8 @@ import { cmdInit } from "./commands/init.js";
 import { cmdLogin, cmdLogout } from "./commands/login.js";
 import { cmdPublish } from "./commands/publish.js";
 import { cmdSpec } from "./commands/spec.js";
+import { cmdSkill } from "./commands/skill.js";
+import type { SkillTarget } from "./commands/skill.js";
 import { cmdVerify } from "./commands/verify.js";
 
 // Re-exported so `import { cmdVerify } from "gjallar-sdk/cli"` and the test
@@ -61,6 +63,12 @@ commands:
       check a running agent for Gjallar compliance
   spec
       print the Gjallar protocol spec (implement Gjallar in any language)
+  skill install [--global] [--dir DIR] [--only claude|codex]
+      write the gjallar-agent skill where Claude Code (.claude/skills) and
+      Codex (.agents/skills) look — in the project, or with --global in
+      your home directory. gjallar init writes it too.
+  skill show
+      print the skill, for a tool that takes a pasted prompt
   publish <url> --email EMAIL [--business NAME] [--republish]
       register the agent with the capabilities it declares
 `;
@@ -128,6 +136,27 @@ export async function main(argv: readonly string[]): Promise<number> {
     if (cmd === "spec") {
       parseOptions(rest, { booleans: [], values: [] });
       return await cmdSpec();
+    }
+    if (cmd === "skill") {
+      const { positionals, opts } = parseOptions(rest, {
+        booleans: ["--global"],
+        values: ["--dir", "--only"],
+        maxPositionals: 1,
+      });
+      const action = positionals[0];
+      if (action !== "install" && action !== "show") {
+        throw new UsageError("skill: expected 'install' or 'show'");
+      }
+      const only = opts["--only"];
+      if (only !== undefined && only !== "claude" && only !== "codex") {
+        throw new UsageError("skill: --only takes claude or codex");
+      }
+      return await cmdSkill({
+        action,
+        global: opts["--global"] === true,
+        dir: typeof opts["--dir"] === "string" ? opts["--dir"] : null,
+        only: (only as SkillTarget | undefined) ?? null,
+      });
     }
     if (cmd === "wrap") {
       // Removed in 0.23.0. Answered explicitly rather than falling through to

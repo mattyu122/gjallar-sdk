@@ -27,7 +27,7 @@
  * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.28.0";
+export const VERSION = "0.29.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -49,7 +49,22 @@ export type {
 // Protocol models (used by class-based GjallarAgent agents).
 // Capability = wire model (id/name/description/tags); CapabilitySpec is the
 // same declaration as a class, and Action adds `scopes`.
-export type { Capability, InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
+export type { Capability, InvokeRequest, InvokeResponse, AgentContext, Answer } from "./models.js";
+export { answerFor } from "./models.js";
+// What an agent needs before it can go on (0.29.0) — needs.ts
+export {
+  needInput,
+  needInputTool,
+  needInputFromToolCall,
+  parseMarked,
+  NeedInput,
+  Need,
+  NEED_INPUT_TOOL_NAME,
+  NEED_INPUT_TOOL_DESCRIPTION,
+  NEED_INPUT_PARAMETERS_SCHEMA,
+} from "./needs.js";
+export { needInputToolSpec } from "./toolFormats.js";
+export type { NeedInit, NeedKind } from "./needs.js";
 
 // Capability declarations. `Probe`/`Assertion`/`CapabilityState` were removed
 // in 0.20.0 — see capabilities.ts.

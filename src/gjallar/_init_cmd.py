@@ -44,6 +44,7 @@ from gjallar._init_templates import (
     dockerfile,
     env_example,
 )
+from gjallar._skill_cmd import SKILL_DIRS, SKILL_NAME, describe, install_skill
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     CHOOSE_ONLY_FRAMEWORKS,
@@ -254,6 +255,18 @@ def _write_project_files(
     _write_if_absent(target / ".gitignore", GITIGNORE)
 
 
+def _write_skill(target: Path) -> None:
+    """The gjallar-agent skill, for Claude Code (``.claude/skills``) and
+    Codex (``.agents/skills``): the prompt the docs hand a coding agent, so
+    "publish this on Gjallar" is enough from then on. The one file here that
+    is refreshed rather than kept — it is the SDK's own text, versioned with
+    it — and only when the file on disk is ours; anything else at that path
+    is left alone.
+    """
+    for write in install_skill(target):
+        print(describe(write, target))
+
+
 def _print_next_steps(target: Path, framework: str, entry_file: str) -> None:
     """The whole path from here to a listed agent, in order.
 
@@ -352,6 +365,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     if getattr(args, "dry_run", False):
         verb = "overwrite" if entry_path.exists() else "write"
         print(f"  --dry-run: would {verb} {entry_path} ({len(rendered)} bytes)")
+        print(
+            f"  --dry-run: would write the {SKILL_NAME} skill under "
+            f"{target / SKILL_DIRS['claude']} and {target / SKILL_DIRS['codex']}"
+        )
         print("  --dry-run: nothing written. Re-run without --dry-run.\n")
         return 0
 
@@ -363,5 +380,6 @@ def cmd_init(args: argparse.Namespace) -> int:
         entry_file=entry_file,
         extra_deps=list(extra_deps),
     )
+    _write_skill(target)
     _print_next_steps(target, framework, entry_file)
     return 0

@@ -176,3 +176,60 @@ it only ever ships 0.22.0. npm therefore goes 0.20.0 -> 0.22.0. That gap is
 harmless — 0.21.0 never existed on npm, so nothing can be pinned to it — and
 closing it would mean checking out the old tree just to publish a version
 nobody asked for.
+
+## Round 6 — 0.29.0: an agent can say what it needs (2026-09-25)
+
+Spec: gjallar-api `docs/design/specs/2026-09-25-agent-input-required.md`.
+The network side (Gjallar fills a need from a certain fact, asks the user the
+rest attributed to the agent, routes the answer back on the same task) shipped
+first; this round is the SDK primitive, both languages at once.
+
+- [x] `gjallar.needs`: `need_input(...)` / `.also(...)` → `NeedInput`, bounded
+      at construction (field slug, question ≤200, options ≤6×60, confirm = 2,
+      ≤5 needs); `parse_answers`; the tool form `need_input_tool()` with a
+      per-invocation record opened by the server before dispatch
+- [x] `AgentContext.answers` + `ctx.answer(field)`; `Answer(value, source)`
+- [x] the sentinel survives `_wrap_handler`, the class-based adapter and the
+      harness (returned before the output guard); packaged by
+      `a2a_wire.build_input_required_task` (status.message + artifacts +
+      metadata.gjallar.needs); the direct `{message}` shape says state + needs
+- [x] `gjallar verify` reads `status.message`; `"metadata": null` is no metadata
+- [x] TypeScript mirror: `needs.ts`, `models.ts` (`answers?`, `answerFor`),
+      `a2aWire.ts`, `simple.ts`, `agent.ts`, `harness/pipeline.ts`,
+      `server.ts`, `commands/verify.ts`, `index.ts`; DESIGN.md deviations noted
+- [x] tests mirrored: `tests/test_needs.py` (14) ↔ `typescript/tests/needs.test.ts` (13)
+- [x] versions 0.29.0 in all four places + lockfile; CHANGELOG; docs
+      (`03-examples.md`, `GJALLAR-spec.md`)
+- [x] zero config (owner: "developer 越少 config 越好"): `claude()`/`openai()`
+      brains send the `ask_for_detail` tool on every call (`ask_for_details=`
+      to turn off; the operator's system prompt is sent as written); the tool
+      is defined once (`needs.NEED_INPUT_*`, pinned across builds) and
+      rendered by `tool_formats.need_input_tool_spec(target)`; the text
+      protocol `auto_needs` (harness appends one instruction, reads a
+      `GJALLAR_NEED {...}` reply line) — off by default, on in every framework
+      scaffold `gjallar init` writes; `serve()`/`build_agent()`/`define_agent()`
+      take `auto_needs=`; TS mirror (`needInputToolSpec`, `parseMarked`,
+      `autoNeeds`, scaffolds) — no `llm.ts`, so no always-on tool there
+- [x] gate: `pytest tests/ -q` 802 passed; `npm run typecheck` clean;
+      `vitest` 612 passed; `npm run build` ok; `cross_check.py` OK
+- [x] docs say it too: `README.md` (handler comment, `AgentContext` now
+      three fields, new "Asking for a detail you cannot go on without"),
+      `01-quickstart.md`, `07-existing-agents.md` (ctx table gains `answers`)
+- [x] `skills/gjallar-agent/SKILL.md`: the website's "hand it to your coding
+      agent" prompt as an Agent Skill (frontmatter `name`/`description`), with
+      a reference block for the missing-detail contract; pinned by
+      `tests/test_docs_sync.py::test_skill_names_the_missing_detail_contract_the_sdk_exports`
+      to the names `gjallar` exports. Single source for a future
+      `gjallar skill install` / plugin; the website prompt mirrors it by hand
+      until a sync check exists across repos
+- [x] gate after the docs + skill: `pytest tests/ -q` 803 passed; ruff clean
+- [ ] commit, tags `v0.29.0` + `ts-v0.29.0`, publish (PyPI + npm) — owner's call
+- [x] the skill ships: `gjallar skill install [--global] [--dir] [--only]` /
+      `show` (`_skill_cmd.py` ↔ `commands/skill.ts`); `gjallar init` writes it
+      with the project files, refreshing only its own earlier copy; bundled in
+      the wheel (force-include from `skills/`) and in npm (`files`, with
+      `typescript/skills/` a byte-identical copy pinned by tests). Codex reads
+      `.agents/skills` per its current docs (not `~/.codex/skills`, which the
+      third-party guides still say). Tests: `tests/test_skill.py` (11) ↔
+      `tests/skill.test.ts` (10). Gate: pytest 814, vitest 622, typecheck +
+      build clean, wheel and `npm pack` both list `skills/gjallar-agent/SKILL.md`

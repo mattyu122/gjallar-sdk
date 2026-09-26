@@ -39,6 +39,7 @@ import { HarnessConfig } from "./harness/config.js";
 import type { HarnessConfigInit, SignatureMode } from "./harness/config.js";
 import { logger } from "./logger.js";
 import type { AgentContext } from "./models.js";
+import { NeedInput } from "./needs.js";
 import { setGjallarLogLevel } from "./server.js";
 
 // The agent's public URL, read when no `publicUrl` option is passed. Setting
@@ -90,10 +91,11 @@ function wrapHandler(handler: Handler): InvokeHandler {
     wantsSession = false;
   }
 
-  return async (message: string, ctx: AgentContext): Promise<string> => {
+  return async (message: string, ctx: AgentContext): Promise<string | NeedInput> => {
     const result = wantsSession
       ? await handler(message, ctx)
       : await (handler as (message: string) => unknown)(message);
+    if (result instanceof NeedInput) return result; // the SDK ends the invocation asking for it
     return typeof result === "string" ? result : String(result);
   };
 }
@@ -145,6 +147,8 @@ export interface BuildAgentOptions {
   publicUrl?: string | null;
   /** Mount prefix a proxy strips before the request arrives, e.g. "/agents/foo". */
   rootPath?: string | null;
+  /** Let the model say what it needs with no tool wired (see needs.ts). */
+  autoNeeds?: boolean;
 }
 
 /** Rebuild a (frozen) HarnessConfig with field overrides — the port of
@@ -164,7 +168,9 @@ function replaceHarnessConfig(
     maxOutputBytes: cfg.maxOutputBytes,
     nonceCacheTtlS: cfg.nonceCacheTtlS,
     publicUrl: cfg.publicUrl,
+    rootPath: cfg.rootPath,
     autoRecall: cfg.autoRecall,
+    autoNeeds: cfg.autoNeeds,
     ...overrides,
   });
 }
@@ -246,6 +252,9 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   if (opts.rateLimit !== undefined) {
     overrides.rateLimit = opts.rateLimit;
   }
+  if (opts.autoNeeds !== undefined) {
+    overrides.autoNeeds = opts.autoNeeds;
+  }
   if (opts.maxMessageBytes !== undefined) {
     overrides.maxMessageBytes = opts.maxMessageBytes;
   }
@@ -325,6 +334,7 @@ const DEFINE_AGENT_OPTION_MAP = {
   brain: true,
   actions: true,
   harness: true,
+  autoNeeds: true,
 } satisfies Record<keyof DefineAgentOptions, true>;
 
 export const DEFINE_AGENT_OPTION_KEYS: readonly string[] = Object.freeze(

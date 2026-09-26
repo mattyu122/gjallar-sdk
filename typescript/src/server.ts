@@ -10,12 +10,15 @@ import {
   A2A_VERSION,
   A2A_VERSION_HEADER,
   TASK_STATE_COMPLETED,
+  TASK_STATE_INPUT_REQUIRED,
+  buildInputRequiredTask,
   buildTaskResult,
   describeParts,
   partText,
 } from "./a2aWire.js";
 import { HarnessReject } from "./harness/errors.js";
 import { Callback, runWithCallback } from "./history.js";
+import { NeedInput, parseAnswers, runWithNeedRecording } from "./needs.js";
 import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
 import type { AgentContext } from "./models.js";
@@ -147,7 +150,7 @@ interface DispatchArgs {
 async function dispatchThroughPipeline(
   pipeline: HarnessPipeline,
   args: DispatchArgs,
-): Promise<string> {
+): Promise<string | NeedInput> {
   pipeline.checkCheap({
     message: args.message,
     ctx: args.ctx,
@@ -459,16 +462,21 @@ async function handleDirectMessage(
   const requestId = randomUUID();
   const clientIp = req.socket.remoteAddress ?? "unknown";
 
-  let responseText: string;
+  let responseText: string | NeedInput;
   try {
-    responseText = await dispatchThroughPipeline(await agent.pipeline(), {
-      message,
-      ctx,
-      clientIp,
-      gjallarMeta: {},
-      requestId,
-      isEval: false,
-    });
+    // The tool form of needInput records into an AsyncLocalStorage opened
+    // around dispatch (see needs.ts).
+    const pipeline = await agent.pipeline();
+    responseText = await runWithNeedRecording(() =>
+      dispatchThroughPipeline(pipeline, {
+        message,
+        ctx,
+        clientIp,
+        gjallarMeta: {},
+        requestId,
+        isEval: false,
+      }),
+    );
   } catch (e) {
     if (e instanceof HarnessReject) {
       // Guard rejection (size/rate/signature) — actionable what/why/fix.
@@ -490,6 +498,15 @@ async function handleDirectMessage(
     return;
   }
 
+  if (responseText instanceof NeedInput) {
+    sendJson(res, 200, {
+      response: responseText.question,
+      taskId: ctx.taskId,
+      state: TASK_STATE_INPUT_REQUIRED,
+      needs: responseText.asWire(),
+    });
+    return;
+  }
   sendJson(res, 200, {
     response: responseText,
     taskId: ctx.taskId,
@@ -565,9 +582,16 @@ export function parseMessageSendEnvelope(
   // invoker sets it there; older / direct callers may use `params.sessionId`;
   // if neither is present we mint a UUID. taskId is per-invocation and lives
   // in the same place.
+  const metadata = isPlainObject(params["metadata"]) ? params["metadata"] : {};
+  const gjallarMeta = isPlainObject(metadata["gjallar"]) ? metadata["gjallar"] : {};
+  // Answers to a need this agent raised, on a continuation of that task (see
+  // needs.ts). Present only when there are any, so a first send's context is
+  // the plain {contextId, taskId} pair.
+  const answers = parseAnswers(gjallarMeta);
   const ctx: AgentContext = {
     contextId: String(messageData["contextId"] || params["sessionId"] || randomUUID()),
     taskId: String(messageData["taskId"] || params["taskId"] || randomUUID()),
+    ...(Object.keys(answers).length > 0 ? { answers } : {}),
   };
 
   // Intent-based dispatch: Gjallar flags self-evaluation prompts with
@@ -580,9 +604,6 @@ export function parseMessageSendEnvelope(
   // The intent flag lives in metadata, not in the message text itself, so
   // the agent's main handler (when used for evals) doesn't see protocol-
   // level noise — just the prompt the LLM needs to follow.
-  const metadata = isPlainObject(params["metadata"]) ? params["metadata"] : {};
-  const gjallarMeta = isPlainObject(metadata["gjallar"]) ? metadata["gjallar"] : {};
-
   return {
     text,
     parts,
@@ -719,20 +740,23 @@ async function handleMessageSend(
   const requestId = randomUUID();
   const clientIp = req.socket.remoteAddress ?? "unknown";
   const callback = extractCallback(gjallarMeta);
-  let responseText: string;
+  let responseText: string | NeedInput;
   try {
     // The composed harness pipeline runs the signature gate and routes eval
-    // vs task internally before invoking the handler.
+    // vs task internally before invoking the handler. The tool form of
+    // needInput records into an AsyncLocalStorage opened here (needs.ts).
     const pipeline = await agent.pipeline();
     responseText = await runWithCallback(callback, () =>
-      dispatchThroughPipeline(pipeline, {
-        message: text,
-        ctx,
-        clientIp,
-        gjallarMeta,
-        requestId,
-        isEval,
-      }),
+      runWithNeedRecording(() =>
+        dispatchThroughPipeline(pipeline, {
+          message: text,
+          ctx,
+          clientIp,
+          gjallarMeta,
+          requestId,
+          isEval,
+        }),
+      ),
     );
   } catch (e) {
     sendMessageSendError(res, rpcId, e, {
@@ -746,9 +770,23 @@ async function handleMessageSend(
   logger.info(
     `==> replied to ${hasGjallarMeta ? "GJALLAR NETWORK" : "caller"} | ` +
       `task=${ctx.taskId.slice(0, 8)} intent=${intentLabel} ` +
-      `elapsed=${Math.trunc(performance.now() - t0)}ms len=${responseText.length}`,
+      `elapsed=${Math.trunc(performance.now() - t0)}ms len=${String(responseText).length}`,
   );
-  logger.debug(`    reply preview: ${JSON.stringify(responseText.slice(0, 140))}`);
+  logger.debug(`    reply preview: ${JSON.stringify(String(responseText).slice(0, 140))}`);
+  if (responseText instanceof NeedInput) {
+    // The handler cannot go on without a detail: the task is left in
+    // input-required with what it needs, and Gjallar decides who answers.
+    sendJson(res, 200, {
+      jsonrpc: "2.0",
+      id: rpcId,
+      result: buildInputRequiredTask({
+        taskId: ctx.taskId,
+        question: responseText.question,
+        needs: responseText.asWire(),
+      }),
+    });
+    return;
+  }
   sendJson(res, 200, {
     jsonrpc: "2.0",
     id: rpcId,

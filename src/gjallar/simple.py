@@ -41,6 +41,7 @@ from typing import Any, cast
 
 from gjallar.agent import GjallarAgent
 from gjallar.models import AgentContext
+from gjallar.needs import NeedInput
 
 # A user handler returns either a plain string (sync) or an awaitable of string.
 Handler = Callable[..., str | Awaitable[str]]
@@ -130,7 +131,7 @@ def _run_coroutine_blocking(coro: Awaitable[Any]) -> Any:
     return fut.result()
 
 
-def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str]:
+def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str | NeedInput]:
     """Adapt a user handler to the (message, ctx) -> str shape GjallarAgent wants.
 
     The user writes the simplest thing that works (``def f(message): ...``)
@@ -158,6 +159,8 @@ def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str]:
         else:
             result = handler(*args)
 
+        if isinstance(result, NeedInput):
+            return result  # the SDK ends the invocation asking for it
         if not isinstance(result, str):
             result = str(result)
         return result
@@ -203,6 +206,7 @@ def build_agent(
     rate_limit: Any = _UNSET,
     max_message_bytes: Any = _UNSET,
     public_url: str | None = None,
+    auto_needs: Any = _UNSET,
 ) -> GjallarAgent:
     """Build an ``GjallarAgent`` with the simple-API defaults wired in.
 
@@ -284,6 +288,8 @@ def build_agent(
         overrides["rate_limit"] = rate_limit
     if max_message_bytes is not _UNSET:
         overrides["max_message_bytes"] = max_message_bytes
+    if auto_needs is not _UNSET:
+        overrides["auto_needs"] = bool(auto_needs)
     # public_url is how signature_mode='auto' resolves to strict — without a
     # kwarg here the flagship serve()/build_agent() path could never reach
     # enforcement (and guide 05's serve(public_url=...) snippet raised
@@ -325,6 +331,7 @@ def define_agent(
     public_url: str | None = None,
     description: str = "",
     industry: str | None = None,
+    auto_needs: Any = _UNSET,
     **kwargs: Any,
 ) -> GjallarAgent:
     """Runtime-agnostic authoring entry: declare ``actions``, plug in any
@@ -350,6 +357,7 @@ def define_agent(
         capabilities=actions,
         handler=brain,
         harness=harness,
+        auto_needs=auto_needs,
         **kwargs,
     )
 
@@ -404,6 +412,7 @@ def serve(
     max_message_bytes: Any = _UNSET,
     public_url: str | None = None,
     log_level: str = "info",
+    auto_needs: Any = _UNSET,
 ) -> None:
     """Run a Gjallar-compliant agent. Blocks until the process is stopped.
 
@@ -479,6 +488,7 @@ def serve(
         rate_limit=rate_limit,
         max_message_bytes=max_message_bytes,
         public_url=public_url,
+        auto_needs=auto_needs,
     )
     app = agent.create_app()
 

@@ -7,6 +7,7 @@
 import type { GuardContext, HarnessConfig, AgentContextLike } from "./config.js";
 import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "./guards.js";
 import { SignatureGate } from "./signature.js";
+import { NeedInput, parseMarked, takeRecorded, withInstruction } from "../needs.js";
 import type { SignatureGateDeps } from "./signature.js";
 
 /**
@@ -18,8 +19,14 @@ import type { SignatureGateDeps } from "./signature.js";
  */
 export interface PipelineAgent {
   readonly evalHandler?: unknown;
-  handleInvoke(message: string, ctx: AgentContextLike | null): string | Promise<string>;
-  handleEvalInvoke(message: string, ctx: AgentContextLike | null): string | Promise<string>;
+  handleInvoke(
+    message: string,
+    ctx: AgentContextLike | null,
+  ): string | NeedInput | Promise<string | NeedInput>;
+  handleEvalInvoke(
+    message: string,
+    ctx: AgentContextLike | null,
+  ): string | NeedInput | Promise<string | NeedInput>;
 }
 
 export interface PipelineCallArgs {
@@ -47,7 +54,7 @@ export interface HarnessPipeline {
    * accumulate unboundedly in the limiter's FIFO.
    */
   checkCheap(args: PipelineCallArgs): void;
-  run(args: PipelineRunArgs): Promise<string>;
+  run(args: PipelineRunArgs): Promise<string | NeedInput>;
 }
 
 /** Test seam forwarded to `SignatureGate` (mirrors the Python tests'
@@ -89,7 +96,7 @@ export function composePipeline(
       rate.check(ctx);
     },
 
-    async run(args: PipelineRunArgs): Promise<string> {
+    async run(args: PipelineRunArgs): Promise<string | NeedInput> {
       const ctx = makeCtx(args);
       // Cheap rejects first, then crypto, before any handler/LLM cost. A
       // guard throws HarnessReject, which the server maps to a what/why/fix
@@ -118,10 +125,24 @@ export function composePipeline(
           ctx.message = `${block}\n\n${ctx.message}`;
         }
       }
+      // The text protocol: any model, no tool wired. Not on an eval probe,
+      // which is routing-only and must never ask for anything.
+      const textProtocol = cfg.autoNeeds && !args.isEval;
+      if (textProtocol) ctx.message = withInstruction(ctx.message);
       const reply =
         args.isEval && agent.evalHandler != null
           ? await agent.handleEvalInvoke(ctx.message, args.ctx)
           : await agent.handleInvoke(ctx.message, args.ctx);
+      // A need is not a reply to filter or cap — it was bounded when it was
+      // built — and one recorded through the tool form outranks whatever the
+      // model wrote after calling it.
+      const recorded = takeRecorded();
+      if (recorded !== null) return recorded;
+      if (reply instanceof NeedInput) return reply;
+      if (textProtocol) {
+        const marked = parseMarked(reply);
+        if (marked !== null) return marked;
+      }
       return out.apply(reply);
     },
   };

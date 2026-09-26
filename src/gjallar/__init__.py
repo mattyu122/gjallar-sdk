@@ -23,7 +23,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.28.0"
+__version__ = "0.29.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
@@ -32,13 +32,15 @@ from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
     AgentContext,
+    Answer,
     Capability,
     InvokeRequest,
     InvokeResponse,
 )
+from gjallar.needs import NeedInput, need_input, need_input_from_tool_call, need_input_tool
 from gjallar.simple import Handler, build_agent, define_agent, serve
 from gjallar.test_client import check_agent, test_agent
-from gjallar.tool_formats import Model, model
+from gjallar.tool_formats import Model, model, need_input_tool_spec
 
 __all__ = [
     # Simple API — start here
@@ -66,6 +68,13 @@ __all__ = [
     "InvokeRequest",
     "InvokeResponse",
     "AgentContext",
+    # What an agent needs before it can go on (0.29.0) — gjallar.needs
+    "need_input",
+    "need_input_tool",
+    "need_input_tool_spec",
+    "need_input_from_tool_call",
+    "NeedInput",
+    "Answer",
     # Conversation-history pull (Phase 3) — gjallar.history.fetch()
     "history",
     # Local probe helper. ``check_agent`` is the name to use; ``test_agent``

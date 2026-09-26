@@ -194,10 +194,11 @@ async def handler(message: str, ctx) -> str:
     return my_agent(message)               # was: return f"You said: {message}"
 ```
 
-`ctx` carries two fields, and only two:
+`ctx` carries three fields:
 
 | Field | Meaning |
 |---|---|
+| `answers` | what Gjallar sent back for a detail you asked for with `need_input` (empty otherwise) — `ctx.answer("city")` |
 | `ctx.context_id` | the A2A `contextId` — **stable across every turn** of a conversation |
 | `ctx.task_id` | per-invocation id |
 

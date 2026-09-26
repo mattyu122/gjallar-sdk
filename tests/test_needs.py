@@ -1,0 +1,295 @@
+"""An agent says what it needs; the SDK carries it, bounded, and brings the answer back."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gjallar import GjallarAgent, need_input, need_input_tool
+from gjallar.a2a_wire import TASK_STATE_INPUT_REQUIRED
+from gjallar.models import AgentContext, Answer
+from gjallar.needs import MAX_NEEDS, NeedInput, parse_answers, take_recorded
+
+
+class TestBuildingANeed:
+    def test_one_need_with_its_options(self):
+        need = need_input("city", "Which city?", kind="choice", options=["Tokyo", "Osaka"])
+
+        assert need.question == "Which city?"
+        assert need.as_wire() == [{
+            "field": "city", "question": "Which city?", "kind": "choice",
+            "options": ["Tokyo", "Osaka"], "required": True, "allow_free_text": True,
+        }]
+        assert str(need) == "Which city?"
+
+    def test_also_adds_without_mutating(self):
+        one = need_input("city", "Which city?")
+        two = one.also("check_in", "When?", required=False)
+
+        assert [n.field for n in one.needs] == ["city"]
+        assert [n.field for n in two.needs] == ["city", "check_in"]
+        assert two.question == "Which city?", "the first required need is the question"
+
+    @pytest.mark.parametrize("bad", [
+        dict(field_name="Bad Field", question="?"),
+        dict(field_name="city", question="   "),
+        dict(field_name="city", question="?", kind="guess"),
+        dict(field_name="ok", question="Book?", kind="confirm", options=["Yes"]),
+        dict(field_name="ok", question="?", options=[str(i) for i in range(7)]),
+    ])
+    def test_a_malformed_need_fails_in_the_agents_tests_not_on_the_wire(self, bad):
+        with pytest.raises(ValueError):
+            need_input(**bad)
+
+    def test_text_is_cleaned_and_bounded(self):
+        need = need_input("city", "Which\x00 city?​ " + "x" * 300, options=["A\x07", "b" * 100, ""])
+
+        assert need.needs[0].question.startswith("Which city? x") and len(need.needs[0].question) == 200
+        assert need.needs[0].options == ("A", "b" * 60)
+
+    def test_at_most_five_and_each_field_once(self):
+        needs = need_input("f0", "q")
+        for i in range(1, MAX_NEEDS):
+            needs = needs.also(f"f{i}", "q")
+        with pytest.raises(ValueError):
+            needs.also("f9", "q")
+        with pytest.raises(ValueError):
+            need_input("city", "q").also("city", "again?")
+
+
+class TestAnswersComingBack:
+    def test_parsed_bounded_and_read_from_the_context(self):
+        meta = {"answers": {
+            "city": {"value": "Tokyo", "source": "user_confirmed"},
+            "timezone": {"value": "Asia/Hong_Kong", "source": "request"},
+            "Bad Key": {"value": "x", "source": "request"},
+            "guess": {"value": "x", "source": "model"},
+            "empty": {"value": "", "source": "request"},
+        }}
+        answers = parse_answers(meta)
+
+        assert answers == {
+            "city": Answer("Tokyo", "user_confirmed"),
+            "timezone": Answer("Asia/Hong_Kong", "request"),
+        }
+        ctx = AgentContext(context_id="c", task_id="t", answers=answers)
+        assert ctx.answer("city") == "Tokyo" and ctx.answer("nope") is None
+        assert parse_answers({}) == {} and parse_answers(None) == {}
+
+
+# -- through the server ------------------------------------------------------
+
+
+def _agent(handler) -> GjallarAgent:
+    agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+    agent.invoke(handler)
+    return agent
+
+
+def _send(client: TestClient, text: str, *, task_id: str | None = None, gjallar: dict | None = None):
+    message = {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": text, "mediaType": "text/plain"}]}
+    if task_id:
+        message["taskId"] = task_id
+    params = {"message": message}
+    if gjallar is not None:
+        params["metadata"] = {"gjallar": gjallar}
+    return client.post("/a2a", json={"jsonrpc": "2.0", "id": "t1", "method": "message/send", "params": params})
+
+
+class TestOnTheWire:
+    def test_a_need_is_an_input_required_task_with_the_question_in_both_places(self):
+        def handler(message: str, ctx) -> str:
+            return need_input("city", "Which city?", kind="choice", options=["Tokyo", "Osaka"])
+
+        r = _send(TestClient(_agent(handler).create_app()), "hotel please", task_id="task-1")
+
+        assert r.status_code == 200
+        result = r.json()["result"]
+        assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
+        assert result["status"]["message"]["parts"][0]["text"] == "Which city?"
+        assert result["artifacts"][0]["parts"][0]["text"] == "Which city?"
+        assert result["metadata"]["gjallar"]["needs"][0]["options"] == ["Tokyo", "Osaka"]
+        assert result["taskId"] == "task-1"
+
+    def test_the_answers_reach_the_handler_on_the_continuation(self):
+        seen: dict = {}
+
+        def handler(message: str, ctx) -> str:
+            seen["city"] = ctx.answer("city")
+            seen["answers"] = ctx.answers
+            return f"Hotels in {ctx.answer('city')}"
+
+        r = _send(
+            TestClient(_agent(handler).create_app()), "[ANSWERS]\ncity: Tokyo\n[END]\n\nhotel",
+            task_id="task-1", gjallar={"answers": {"city": {"value": "Tokyo", "source": "user_confirmed"}}},
+        )
+
+        assert r.json()["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert seen["city"] == "Tokyo" and seen["answers"]["city"].source == "user_confirmed"
+
+    def test_the_tool_form_records_a_need_the_model_then_talks_past(self):
+        ask = need_input_tool()
+
+        def handler(message: str, ctx) -> str:
+            assert "Recorded" in ask("city", "Which city?", ["Tokyo"])
+            return "Sure, I will look that up for you."  # the model's own words are not the reply
+
+        result = _send(TestClient(_agent(handler).create_app()), "hotel").json()["result"]
+
+        assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
+        assert result["metadata"]["gjallar"]["needs"] == [{
+            "field": "city", "question": "Which city?", "kind": "choice",
+            "options": ["Tokyo"], "required": True, "allow_free_text": True,
+        }]
+
+    def test_the_tool_form_outside_an_invocation_and_a_bad_call_answer_in_words(self):
+        ask = need_input_tool()
+
+        assert "Not inside an invocation" in ask("city", "Which city?")
+        assert take_recorded() is None
+
+        def handler(message: str, ctx) -> str:
+            assert "must match" in ask("Bad Field", "?")
+            return "plain reply"
+
+        result = _send(TestClient(_agent(handler).create_app()), "hi").json()["result"]
+        assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+
+    def test_the_direct_shape_says_the_state_and_the_needs(self):
+        def handler(message: str, ctx) -> str:
+            return need_input("city", "Which city?")
+
+        r = TestClient(_agent(handler).create_app()).post("/a2a", json={"message": "hotel", "task_id": "task-9"})
+
+        body = r.json()
+        assert body["response"] == "Which city?" and body["state"] == TASK_STATE_INPUT_REQUIRED
+        assert body["needs"][0]["field"] == "city" and body["taskId"] == "task-9"
+
+    def test_an_explicit_null_metadata_is_no_metadata(self):
+        def handler(message: str, ctx) -> str:
+            return "ok"
+
+        client = TestClient(_agent(handler).create_app())
+        r = client.post("/a2a", json={
+            "jsonrpc": "2.0", "id": "t", "method": "message/send",
+            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}, "metadata": None},
+        })
+
+        assert r.status_code == 200 and r.json()["result"]["artifacts"][0]["parts"][0]["text"] == "ok"
+
+    def test_a_plain_reply_is_untouched(self):
+        def handler(message: str, ctx) -> str:
+            return "echo"
+
+        result = _send(TestClient(_agent(handler).create_app()), "hi").json()["result"]
+        assert result["status"] == {"state": "TASK_STATE_COMPLETED"} and "metadata" not in result
+        assert isinstance(NeedInput, type)
+
+
+# -- zero config: the tool the SDK's own brains carry, and the text protocol --
+
+
+class TestTheToolDefinedOnce:
+    def test_a_tool_call_becomes_a_need(self):
+        from gjallar.needs import need_input_from_tool_call
+
+        need = need_input_from_tool_call('{"field": "city", "question": "Which city?", "options": ["Tokyo"]}')
+        assert need.as_wire() == [{
+            "field": "city", "question": "Which city?", "kind": "choice",
+            "options": ["Tokyo"], "required": True, "allow_free_text": True,
+        }]
+        assert need_input_from_tool_call({"field": "when", "question": "When?"}).needs[0].kind == "value"
+        for bad in ("not json", "[]", {"field": "Bad", "question": "?"}, {"field": "city"}):
+            with pytest.raises(ValueError):
+                need_input_from_tool_call(bad)
+
+    def test_the_tool_spec_in_every_envelope(self):
+        from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA, NEED_INPUT_TOOL_NAME
+        from gjallar.tool_formats import need_input_tool_spec, recall_tool
+
+        assert need_input_tool_spec("anthropic") == {
+            "name": NEED_INPUT_TOOL_NAME, "description": need_input_tool_spec("anthropic")["description"],
+            "input_schema": NEED_INPUT_PARAMETERS_SCHEMA,
+        }
+        assert need_input_tool_spec("deepseek")["function"]["name"] == NEED_INPUT_TOOL_NAME
+        assert need_input_tool_spec("bedrock")["toolSpec"]["inputSchema"]["json"] is NEED_INPUT_PARAMETERS_SCHEMA
+        assert need_input_tool_spec("gemini")["function_declarations"][0]["name"] == NEED_INPUT_TOOL_NAME
+        assert recall_tool("anthropic")["name"] == "recall_past_conversations", "the recall tool is untouched"
+
+
+class TestTheTextProtocol:
+    def test_a_marker_line_is_a_need_and_prose_around_it_is_not(self):
+        from gjallar.needs import parse_marked
+
+        reply = (
+            "Happy to help.\n"
+            'GJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo", "Osaka"]}\n'
+            '  GJALLAR_NEED {"field": "check_in", "question": "When?"}\n'
+            'GJALLAR_NEED {"field": "city", "question": "again?"}\n'
+            "GJALLAR_NEED not json at all\n"
+        )
+        found = parse_marked(reply)
+        assert [n.field for n in found.needs] == ["city", "check_in"]
+        assert found.needs[0].options == ("Tokyo", "Osaka")
+        assert parse_marked("Which city would you like?") is None
+        assert parse_marked("") is None
+
+    def test_the_instruction_follows_the_customers_message(self):
+        from gjallar.needs import INSTRUCTION_BLOCK, with_instruction
+
+        text = with_instruction("hotel please")
+        assert text.startswith("hotel please\n\n[GJALLAR]") and text.endswith(INSTRUCTION_BLOCK)
+        assert "GJALLAR_NEED {" in INSTRUCTION_BLOCK
+
+    def test_switched_on_the_harness_asks_and_reads_the_marker(self):
+        from gjallar import build_agent
+
+        seen: dict = {}
+
+        def handler(message: str) -> str:
+            seen["message"] = message
+            return 'Sure!\nGJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo"]}'
+
+        agent = build_agent(name="T", handler=handler, auto_needs=True)
+        result = _send(TestClient(agent.create_app()), "hotel please").json()["result"]
+
+        assert seen["message"].startswith("hotel please\n\n[GJALLAR]")
+        assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
+        assert result["metadata"]["gjallar"]["needs"][0]["field"] == "city"
+
+    def test_off_by_default_nothing_is_added_or_read(self):
+        from gjallar import build_agent
+
+        seen: dict = {}
+
+        def handler(message: str) -> str:
+            seen["message"] = message
+            return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}'
+
+        result = _send(TestClient(build_agent(name="T", handler=handler).create_app()), "hotel").json()["result"]
+
+        assert seen["message"] == "hotel"
+        assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+
+    def test_an_eval_probe_is_never_asked_for_anything(self):
+        from gjallar import build_agent
+
+        seen: dict = {}
+
+        def handler(message: str) -> str:
+            seen["message"] = message
+            return '{"confidence": 0.5}'
+
+        agent = build_agent(name="T", handler=handler, auto_needs=True)
+        r = _send(TestClient(agent.create_app()), "rate your fit", gjallar={"intent": "self_evaluate"})
+
+        assert "[GJALLAR]" not in seen["message"]
+        assert r.json()["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
+
+    def test_serve_and_define_agent_take_the_switch(self):
+        import inspect
+
+        from gjallar import define_agent, serve
+
+        assert "auto_needs" in inspect.signature(serve).parameters
+        assert "auto_needs" in inspect.signature(define_agent).parameters

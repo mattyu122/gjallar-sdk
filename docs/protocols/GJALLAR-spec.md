@@ -103,7 +103,8 @@ A2A-Version: 1.0
         "locale": "en-US",
         "turnIndex": 2,
         "invocationProof": { "...": "Ed25519 signature over this call" },
-        "callback": { "...": "where to report progress, when offered" }
+        "callback": { "...": "where to report progress, when offered" },
+        "answers": { "city": { "value": "Tokyo", "source": "user_confirmed" } }
       }
     }
   },
@@ -527,3 +528,50 @@ Submit your card URL at https://gjallarai.com/connect.
 
 For the Python convenience SDK that handles all of this for you:
 [`README.md`](../../README.md).
+
+
+## Asking for a detail: `input-required`
+
+An agent that cannot go on without a detail answers `message/send` with a Task
+in state `TASK_STATE_INPUT_REQUIRED`. The question is in `status.message`
+(A2A's home for why a task did not complete) and repeated in `artifacts[0]`
+for clients that read only those. What it needs, structured, is under
+`metadata.gjallar.needs`:
+
+```json
+{
+  "id": "task-7f3a",
+  "taskId": "task-7f3a",
+  "status": {
+    "state": "TASK_STATE_INPUT_REQUIRED",
+    "message": {"role": "ROLE_AGENT", "parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}
+  },
+  "artifacts": [{"parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}],
+  "metadata": {"gjallar": {"needs": [
+    {"field": "city", "question": "Which city should I search?", "kind": "choice",
+     "options": ["Tokyo", "Osaka"], "required": true, "allow_free_text": true}
+  ]}}
+}
+```
+
+A need: `field` matches `^[a-z][a-z0-9_]{0,31}$`; `question` is one line of at
+most 200 characters; `kind` is `value`, `choice` or `confirm`; `options` are at
+most 6 of 60 characters, and a `confirm` has exactly two in the order
+`[affirmative, negative]`; `required` and `allow_free_text` default to true. At
+most 5 needs per reply.
+
+The need is addressed to the caller. Gjallar fills what it holds for certain
+and asks the user the rest; it then sends a continuation of the SAME task —
+same `taskId` — with `metadata.gjallar.answers` (`field -> {value, source}`,
+`source` one of `user_confirmed`, `request`, `prior_answer`) and the same
+answers rendered at the top of the message text as an
+`[ANSWERS from the user via Gjallar] … [END ANSWERS]` block, which is the copy
+the invocation proof covers. A `confirm` is never answered on the user's
+behalf.
+
+The SDKs also define the same need as a tool a model can call —
+`ask_for_detail(field, question, options?)`, one description and schema in both
+languages (`gjallar.needs` / `needs.ts`) — and a text form for a model with no
+tool wired: a reply line `GJALLAR_NEED {"field": …, "question": …, "options": […]}`
+that the SDK turns into the same `input-required` task. Neither is part of the
+wire between Gjallar and the agent; both end in the task above.

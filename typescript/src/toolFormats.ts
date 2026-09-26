@@ -18,6 +18,11 @@
  */
 
 import { formatRecall, recall, recallAvailable } from "./history.js";
+import {
+  NEED_INPUT_PARAMETERS_SCHEMA,
+  NEED_INPUT_TOOL_DESCRIPTION,
+  NEED_INPUT_TOOL_NAME,
+} from "./needs.js";
 
 export const TOOL_NAME = "recall_past_conversations";
 
@@ -50,42 +55,62 @@ export type EnvelopeFamily =
   | "gemini"
   | "bedrock";
 
-const FAMILIES: Record<EnvelopeFamily, () => Record<string, unknown>> = {
-  openai: () => ({
+/** One tool as every envelope sees it: a name, what it is for, its schema. */
+interface Tool {
+  name: string;
+  description: string;
+  schema: Record<string, unknown>;
+}
+
+const RECALL: Tool = { name: TOOL_NAME, description: TOOL_DESCRIPTION, schema: PARAMETERS_SCHEMA };
+
+const FAMILIES: Record<EnvelopeFamily, (tool?: Tool) => Record<string, unknown>> = {
+  openai: (tool = RECALL) => ({
     type: "function",
-    function: { name: TOOL_NAME, description: TOOL_DESCRIPTION, parameters: PARAMETERS_SCHEMA },
+    function: { name: tool.name, description: tool.description, parameters: tool.schema },
   }),
   // OpenAI's Responses API flattens the definition; the nested Chat
   // Completions shape 400s there ("Missing required parameter: 'tools[0].name'").
-  "openai-responses": () => ({
+  "openai-responses": (tool = RECALL) => ({
     type: "function",
-    name: TOOL_NAME,
-    description: TOOL_DESCRIPTION,
-    parameters: PARAMETERS_SCHEMA,
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.schema,
   }),
-  anthropic: () => ({
-    name: TOOL_NAME,
-    description: TOOL_DESCRIPTION,
-    input_schema: PARAMETERS_SCHEMA,
+  anthropic: (tool = RECALL) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.schema,
   }),
   // camelCase: the JS @google/genai SDK's request converter copies only
   // whitelisted camelCase keys — a snake_case "function_declarations" is
   // silently dropped and the tool never reaches the model. (The PYTHON
   // google-genai SDK is the one that takes snake_case; its twin module
   // emits that. Raw REST also uses camelCase.)
-  gemini: () => ({
-    functionDeclarations: [
-      { name: TOOL_NAME, description: TOOL_DESCRIPTION, parameters: PARAMETERS_SCHEMA },
-    ],
+  gemini: (tool = RECALL) => ({
+    functionDeclarations: [{ name: tool.name, description: tool.description, parameters: tool.schema }],
   }),
-  bedrock: () => ({
+  bedrock: (tool = RECALL) => ({
     toolSpec: {
-      name: TOOL_NAME,
-      description: TOOL_DESCRIPTION,
-      inputSchema: { json: PARAMETERS_SCHEMA },
+      name: tool.name,
+      description: tool.description,
+      inputSchema: { json: tool.schema },
     },
   }),
 };
+
+/**
+ * The `ask_for_detail` tool (see needs.ts) in the envelope `target`'s API
+ * expects — the schema half; `needInputTool()` is the execution half, and
+ * `needInputFromToolCall` turns a raw tool call into the NeedInput to return.
+ */
+export function needInputToolSpec(target: string = "openai"): Record<string, unknown> {
+  return FAMILIES[resolveFormat(target)]({
+    name: NEED_INPUT_TOOL_NAME,
+    description: NEED_INPUT_TOOL_DESCRIPTION,
+    schema: NEED_INPUT_PARAMETERS_SCHEMA,
+  });
+}
 
 /**
  * Provider/alias → envelope family. A wrong mapping WITHIN the openai family

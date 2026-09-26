@@ -109,6 +109,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -199,6 +203,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -236,6 +244,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -301,6 +313,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -361,6 +377,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -418,6 +438,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -456,6 +480,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
@@ -500,6 +528,10 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Lets your model say what it needs with no tool wired: the SDK adds one
+    # instruction to each message and reads a GJALLAR_NEED line from the reply,
+    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
+    auto_needs=True,
 )
 
 if __name__ == "__main__":

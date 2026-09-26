@@ -223,6 +223,35 @@ def build_task_result(
     }
 
 
+def build_input_required_task(
+    *,
+    task_id: str,
+    question: str,
+    needs: list[dict[str, Any]],
+    context_id: str | None = None,
+) -> dict[str, Any]:
+    """The Task an agent returns when it cannot proceed without a detail.
+
+    ``status.message`` is A2A's home for why a task did not complete; the
+    same question is repeated in ``artifacts`` because ``gjallar verify``
+    and older clients read only ``artifacts[0]`` and would grade the reply
+    "empty" otherwise. What the agent needs, structured, travels under
+    ``metadata.gjallar.needs`` — Gjallar reads it, any other A2A client
+    ignores it.
+    """
+    return {
+        "id": task_id,
+        "taskId": task_id,
+        "status": {
+            "state": TASK_STATE_INPUT_REQUIRED,
+            "message": {"role": ROLE_AGENT, "parts": [text_part(question)]},
+        },
+        "artifacts": [{"parts": [text_part(question)]}],
+        "metadata": {"gjallar": {"needs": needs}},
+        **({"contextId": context_id} if context_id is not None else {}),
+    }
+
+
 def build_failed_task(
     *, task_id: str, message: str, state: str = TASK_STATE_FAILED
 ) -> dict[str, Any]:

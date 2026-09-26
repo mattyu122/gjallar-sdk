@@ -64,6 +64,7 @@ from collections.abc import Callable
 from typing import Any
 
 from gjallar.models import AgentContext
+from gjallar.needs import NeedInput
 
 logger = logging.getLogger(__name__)
 
@@ -214,6 +215,8 @@ class GjallarAgent:
             result = fn(req)
             if isinstance(result, InvokeResponse):
                 return result.response
+            if isinstance(result, NeedInput):
+                return result  # the SDK ends the invocation asking for it
             # Bare str passes through; any other return type gets coerced
             # so the caller still gets a string instead of crashing.
             return str(result)

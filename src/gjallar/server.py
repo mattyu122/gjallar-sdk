@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from gjallar import a2a_wire
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
+from gjallar.needs import NeedInput, _close_recording, _open_recording, parse_answers
 
 # Handler dispatch gets its own CapacityLimiter, NOT anyio's process-global
 # default (40 tokens, shared with everything else Starlette offloads):
@@ -68,7 +70,7 @@ async def _dispatch_through_pipeline(
     gjallar_meta: dict,
     request_id: str,
     is_eval: bool,
-) -> str:
+) -> str | NeedInput:
     """Run the guard pipeline + handler for one invocation, split correctly
     across the event loop and the handler threadpool.
 
@@ -328,6 +330,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         request_id = str(uuid4())
         client_ip = request.client.host if request.client else "unknown"
 
+        needs_reset = _open_recording()
         try:
             response_text = await _dispatch_through_pipeline(
                 agent._pipeline(),
@@ -360,7 +363,16 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 {"error": f"Internal handler error ({type(e).__name__})"},
                 status_code=500,
             )
+        finally:
+            _close_recording(needs_reset)
 
+        if isinstance(response_text, NeedInput):
+            return JSONResponse({
+                "response": response_text.question,
+                "taskId": ctx.task_id,
+                "state": a2a_wire.TASK_STATE_INPUT_REQUIRED,
+                "needs": response_text.as_wire(),
+            })
         return JSONResponse({
             "response": response_text,
             "taskId": ctx.task_id,
@@ -431,8 +443,14 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # itself, so the agent's main handler (when used for evals)
         # doesn't see protocol-level noise — just the prompt the LLM
         # needs to follow.
-        gjallar_meta = params.get("metadata", {}).get("gjallar", {})
+        # An explicit ``"metadata": null`` is no metadata, not a crash.
+        metadata = params.get("metadata")
+        gjallar_meta = metadata.get("gjallar") if isinstance(metadata, dict) else None
+        gjallar_meta = gjallar_meta if isinstance(gjallar_meta, dict) else {}
         is_eval = gjallar_meta.get("intent") == "self_evaluate"
+        # Answers to a need this agent raised, on a continuation of that
+        # task (see gjallar.needs). Empty on a first send.
+        ctx = replace(ctx, answers=parse_answers(gjallar_meta))
 
         # --- Proof-of-life logging --------------------------------------------
         # Make it visible in the agent's console that the GJALLAR NETWORK is
@@ -471,6 +489,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         client_ip = request.client.host if request.client else "unknown"
         callback = _extract_callback(gjallar_meta)
         cb_reset = _set_callback(callback)
+        # The tool form of need_input records into this; opened before
+        # dispatch because the handler runs in a copied context.
+        needs_reset = _open_recording()
         try:
             # The composed harness pipeline runs the signature gate and routes
             # eval vs task internally before invoking the handler.
@@ -527,6 +548,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 },
             })
         finally:
+            _close_recording(needs_reset)
             _reset_callback(cb_reset)
 
         logger.info(
@@ -534,9 +556,18 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             "GJALLAR NETWORK" if gjallar_meta else "caller",
             ctx.task_id[:8], _intent,
             int((time.perf_counter() - _t0) * 1000),
-            len(response_text),
+            len(str(response_text)),
         )
-        logger.debug("    reply preview: %r", response_text[:140])
+        logger.debug("    reply preview: %r", str(response_text)[:140])
+        if isinstance(response_text, NeedInput):
+            # The handler cannot go on without a detail: the task is left in
+            # input-required with what it needs, and Gjallar decides who
+            # answers (see gjallar.needs).
+            return _rpc_response(rpc_id, a2a_wire.build_input_required_task(
+                task_id=ctx.task_id,
+                question=response_text.question,
+                needs=response_text.as_wire(),
+            ))
         return _rpc_response(rpc_id, a2a_wire.build_task_result(
             task_id=ctx.task_id,
             text=response_text,

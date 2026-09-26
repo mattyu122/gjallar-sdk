@@ -12,6 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from gjallar import needs
+
 _RATE_UNIT_SECONDS = {
     "sec": 1,
     "second": 1,
@@ -72,6 +74,12 @@ class HarnessConfig:
     nonce_cache_ttl_s: int = 300
     public_url: str | None = None  # the agent's public URL; required for signature_mode='strict'
     auto_recall: bool = True  # auto-inject consented cross-session memory (L3) into the message
+    # Let ANY model say what it needs with no tool wired: the instruction is
+    # appended to the customer's message and a GJALLAR_NEED line in the reply
+    # ends the invocation asking for it (see gjallar.needs). Off by default —
+    # it changes what an existing agent's model sees; `gjallar init` turns it
+    # on for new projects.
+    auto_needs: bool = False
 
     def __post_init__(self) -> None:
         # Fail at construction, not first request: a typo'd rate spec would
@@ -185,10 +193,26 @@ def compose(agent, cfg: HarnessConfig):
                 block = history.recall_context(guard_ctx.message)
                 if block:
                     guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
+            # The text protocol: any model, no tool wired. Not on an eval
+            # probe, which is routing-only and must never ask for anything.
+            if cfg.auto_needs and not is_eval:
+                guard_ctx.message = needs.with_instruction(guard_ctx.message)
             if is_eval and agent._eval_handler is not None:
                 reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
             else:
                 reply = agent.handle_invoke(guard_ctx.message, ctx)
+            # A need is not a reply to filter or cap — it was bounded when it
+            # was built — and one recorded through the tool form outranks
+            # whatever the model wrote after calling it.
+            recorded = needs.take_recorded()
+            if recorded is not None:
+                return recorded
+            if isinstance(reply, needs.NeedInput):
+                return reply
+            if cfg.auto_needs and not is_eval:
+                marked = needs.parse_marked(reply)
+                if marked is not None:
+                    return marked
             return out.apply(reply)
 
     return _Pipeline()

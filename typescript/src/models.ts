@@ -30,6 +30,32 @@
 export interface AgentContext {
   contextId: string;
   taskId: string;
+  /**
+   * Answers Gjallar attached on a continuation of a task this agent left in
+   * `input-required` (see `needs.ts`), by field. Absent or empty on a first
+   * send. Also rendered into the message text as an `[ANSWERS …]` block,
+   * which is the copy the invocation proof signs.
+   */
+  answers?: Record<string, Answer>;
+}
+
+/**
+ * One answer to a need, with where Gjallar got it.
+ *
+ * `source` is `user_confirmed` (the user answered, by button or by typing),
+ * `request` (a field on the request: time zone, locale) or `prior_answer`
+ * (the user answered the same field earlier in the conversation). An agent
+ * about to act on the user's behalf — book, pay — may insist on
+ * `user_confirmed`.
+ */
+export interface Answer {
+  value: string;
+  source: string;
+}
+
+/** The value Gjallar sent for `field`, or null. */
+export function answerFor(ctx: AgentContext, field: string): string | null {
+  return ctx.answers?.[field]?.value ?? null;
 }
 
 /**

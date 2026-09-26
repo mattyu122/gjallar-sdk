@@ -60,3 +60,27 @@ def _table_keys_after(path: pathlib.Path, anchor: str) -> list[str]:
 @pytest.mark.parametrize(("path", "anchor"), _DOC_TABLES)
 def test_framework_table_matches_registry(path, anchor):
     assert _table_keys_after(path, anchor) == list(SUPPORTED_FRAMEWORKS)
+
+
+# --- the coding-agent skill ---------------------------------------------------
+# ``skills/gjallar-agent/SKILL.md`` is the website's "hand it to your coding
+# agent" prompt, installable into Claude Code or Codex. It must name the
+# missing-detail contract by the names this package actually exports, or a
+# developer's agent is told to call something that does not exist.
+
+_SKILL = _REPO_ROOT / "skills" / "gjallar-agent" / "SKILL.md"
+
+
+def test_skill_names_the_missing_detail_contract_the_sdk_exports():
+    import gjallar
+    from gjallar.needs import NEED_INPUT_TOOL_NAME, NEED_MARKER
+
+    text = _SKILL.read_text(encoding="utf-8")
+    assert text.startswith("---\nname: gjallar-agent\ndescription: "), "Agent Skills frontmatter"
+    for exported in ("need_input(", "need_input_tool()", "auto_needs=True", 'ctx.answer("city")'):
+        assert exported in text, exported
+    for typescript in ("needInput(", "autoNeeds: true", 'answerFor(ctx, "city")'):
+        assert typescript in text, typescript
+    assert NEED_INPUT_TOOL_NAME in text
+    assert NEED_MARKER.strip() in text
+    assert callable(gjallar.need_input) and callable(gjallar.need_input_tool)

@@ -87,6 +87,14 @@ export interface HarnessConfigInit {
   rootPath?: string | null;
   /** Auto-inject consented cross-session memory (L3) into the message. */
   autoRecall?: boolean;
+  /**
+   * Let ANY model say what it needs with no tool wired: the instruction is
+   * appended to the customer's message and a GJALLAR_NEED line in the reply
+   * ends the invocation asking for it (see needs.ts). Off by default — it
+   * changes what an existing agent's model sees; `gjallar init` turns it on
+   * for new projects.
+   */
+  autoNeeds?: boolean;
 }
 
 /**
@@ -110,6 +118,7 @@ export class HarnessConfig {
   readonly publicUrl: string | null;
   readonly rootPath: string | null;
   readonly autoRecall: boolean;
+  readonly autoNeeds: boolean;
 
   constructor(init: HarnessConfigInit = {}) {
     this.maxBodyBytes = init.maxBodyBytes !== undefined ? init.maxBodyBytes : 1_048_576;
@@ -124,6 +133,7 @@ export class HarnessConfig {
     this.publicUrl = init.publicUrl !== undefined ? init.publicUrl : null;
     this.rootPath = init.rootPath !== undefined ? init.rootPath : null;
     this.autoRecall = init.autoRecall ?? true;
+    this.autoNeeds = init.autoNeeds ?? false;
 
     // Fail at construction, not first request: a typo'd rate spec would
     // otherwise surface as a per-request 500 that never mentions

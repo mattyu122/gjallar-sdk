@@ -28,6 +28,7 @@
 import { createHash } from "node:crypto";
 import { logger } from "./logger.js";
 import type { InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
+import { NeedInput } from "./needs.js";
 
 // Types of the sibling modules this class touches lazily. Type-only imports
 // are erased at compile time, and the value imports are dynamic (see below),
@@ -44,7 +45,10 @@ type GjallarApp = Awaited<ReturnType<ServerModule["createGjallarApp"]>>;
  * The `(message, ctx) -> reply` shape the agent dispatches to. Handlers
  * may be sync or async — callers await the result either way.
  */
-export type InvokeHandler = (message: string, ctx: AgentContext) => string | Promise<string>;
+export type InvokeHandler = (
+  message: string,
+  ctx: AgentContext,
+) => string | NeedInput | Promise<string | NeedInput>;
 
 const DNS_NAMESPACE_BYTES = Buffer.from("6ba7b8109dad11d180b400c04fd430c8", "hex");
 
@@ -235,6 +239,7 @@ export class GjallarAgent {
       if (typeof result === "object" && result !== null && "response" in result) {
         return (result as InvokeResponse).response;
       }
+      if (result instanceof NeedInput) return result; // the SDK ends the invocation asking for it
       // Bare string passes through; any other return type gets coerced so
       // the caller still gets a string instead of crashing.
       return String(result);
@@ -327,7 +332,7 @@ export class GjallarAgent {
    * this method is called, the dispatch has already decided this is a real
    * task.
    */
-  handleInvoke(message: string, ctx: AgentContext): string | Promise<string> {
+  handleInvoke(message: string, ctx: AgentContext): string | NeedInput | Promise<string | NeedInput> {
     if (!this.invokeHandler) {
       return `Agent ${this.name} received: ${message} (no handler registered)`;
     }
@@ -346,7 +351,7 @@ export class GjallarAgent {
    * `handleInvoke` instead — the default behavior. That fallback means
    * agents without `evalLlm` are unaffected by this code path's existence.
    */
-  handleEvalInvoke(message: string, ctx: AgentContext): string | Promise<string> {
+  handleEvalInvoke(message: string, ctx: AgentContext): string | NeedInput | Promise<string | NeedInput> {
     if (!this.evalHandler) {
       // Defensive: the server shouldn't call here without first checking.
       // If it does, fall through to the main handler so the agent still

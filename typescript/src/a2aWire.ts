@@ -222,6 +222,37 @@ export function buildTaskResult(opts: {
 }
 
 /**
+ * The Task an agent returns when it cannot proceed without a detail.
+ *
+ * `status.message` is A2A's home for why a task did not complete; the same
+ * question is repeated in `artifacts` because `gjallar verify` and older
+ * clients read only `artifacts[0]` and would grade the reply "empty"
+ * otherwise. What the agent needs, structured, travels under
+ * `metadata.gjallar.needs` — Gjallar reads it, any other A2A client ignores it.
+ */
+export function buildInputRequiredTask(opts: {
+  taskId: string;
+  question: string;
+  needs: Record<string, unknown>[];
+  contextId?: string | null;
+}): Record<string, unknown> {
+  const result: Record<string, unknown> = {
+    id: opts.taskId,
+    taskId: opts.taskId,
+    status: {
+      state: TASK_STATE_INPUT_REQUIRED,
+      message: { role: ROLE_AGENT, parts: [textPart(opts.question)] },
+    },
+    artifacts: [{ parts: [textPart(opts.question)] }],
+    metadata: { gjallar: { needs: opts.needs } },
+  };
+  if (opts.contextId !== undefined && opts.contextId !== null) {
+    result["contextId"] = opts.contextId;
+  }
+  return result;
+}
+
+/**
  * A failed Task, with the explanation in `status.message`.
  *
  * `status.message` is A2A's canonical home for why a task did not finish; the

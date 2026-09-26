@@ -729,6 +729,10 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
       '  publicUrl: process.env["GJALLAR_PUBLIC_URL"] ?? null,',
       "  actions,",
       "  brain: handler,",
+      "  // Lets your model say what it needs with no tool wired: the SDK adds one",
+      "  // instruction to each message and reads a GJALLAR_NEED line from the reply,",
+      "  // ending the turn asking Gjallar for that detail.",
+      "  autoNeeds: true,",
       "});",
     ],
     [

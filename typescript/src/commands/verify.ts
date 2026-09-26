@@ -166,6 +166,18 @@ function extractReply(body: Record<string, unknown>): string {
         if (text) return text;
       }
     }
+    // An input-required task (the agent needs a detail) carries its question
+    // in `status.message`; that is a reply, not an empty one.
+    const status = result["status"];
+    if (isDict(status) && isDict(status["message"])) {
+      const parts = (status["message"] as Record<string, unknown>)["parts"];
+      if (Array.isArray(parts)) {
+        const text = parts
+          .map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : ""))
+          .join("");
+        if (text) return text;
+      }
+    }
     if (typeof result["response"] === "string") return result["response"];
   }
   if (typeof body["response"] === "string") return body["response"];

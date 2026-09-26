@@ -1,5 +1,81 @@
 # Changelog
 
+## 0.29.0 — An agent can say what it needs (2026-09-25)
+
+An agent that could not go on without a detail had one way to ask: write the
+question in its reply. On the wire that was a completed task like any other,
+so the network's orchestrator had to notice a question in prose and re-ask it
+for you — and when it did not, the question shipped as a sentence, or was
+answered by the orchestrator itself, or was taken for your final answer.
+
+**`need_input` ends the invocation asking for a detail.** Return it from a
+handler instead of a sentence:
+
+    from gjallar import serve, need_input
+
+    def handler(message: str, ctx) -> str:
+        q = parse(message, answers=ctx.answers)
+        if not q.city:
+            return need_input("city", "Which city should I search?",
+                              kind="choice", options=["Tokyo", "Osaka", "Kyoto"])
+        return answer(q)
+
+The SDK returns an A2A task in `input-required` with the question in
+`status.message` (and in `artifacts`, for clients that read only those) and
+the need, structured, under `metadata.gjallar.needs`. The need is addressed
+to your caller, never to the user: Gjallar fills it from a fact it holds for
+certain — the user's time zone, an answer they gave to the same field earlier
+— and calls you again on the same task, or asks the user on your behalf and
+routes the answer back. Either way the answer arrives on `ctx.answers`
+(`ctx.answer("city")`), each with its `source`: `user_confirmed`, `request`
+or `prior_answer`. An agent about to act — book, pay — may insist on
+`user_confirmed`; a `confirm` need (two options, `[affirmative, negative]`)
+is never answered on the user's behalf. Chain needs with `.also(...)`; at
+most five, each bounded at construction, so a malformed need fails in your
+tests rather than on the wire.
+
+**No wiring for the common cases.** The SDK's own brains carry the tool:
+`claude(...)` and `openai(...)` send `ask_for_detail` on every call (off with
+`ask_for_details=False`), and a call ends the invocation asking — the
+operator's system prompt is sent exactly as written. A handler driven by
+another framework's model has two routes. `need_input_tool()` is the same
+primitive as a plain function the model can call (schema from its docstring;
+`need_input_tool_spec("anthropic" | "openai" | "gemini" | "bedrock")` is the
+envelope for a raw API), recorded when called and acted on after the handler
+returns, whatever the model wrote next. And `auto_needs=True` on `serve()`,
+`build_agent()`, `define_agent()` or `HarnessConfig` needs no tool at all: the
+SDK appends one instruction to each customer message and reads a
+`GJALLAR_NEED {...}` line out of the reply. That one is off by default — it
+changes what an existing agent's model sees — and every framework project
+`gjallar init` scaffolds turns it on.
+
+**Also in this release.** `gjallar verify` reads a reply carried in
+`status.message`, so an input-required task is not graded "empty". An
+explicit `"metadata": null` on `message/send` is no metadata rather than a
+500. A str-subclass reply is no longer the way to carry anything past the
+output guard: a `NeedInput` is recognised before it.
+
+### TypeScript
+
+`needInput(...)`, `.also(...)`, `needInputTool()`, `needInputToolSpec()`,
+`needInputFromToolCall()`, `parseMarked()`, `NeedInput`, `Need`,
+`ctx.answers` / `answerFor(ctx, field)`, `buildInputRequiredTask` and
+`autoNeeds` on `defineAgent()` / `HarnessConfig` — the same bounds, the same
+wire members, the same marker. The per-invocation record is an
+`AsyncLocalStorage` opened around dispatch, the port of Python's ContextVar.
+There is no `claude()`/`openai()` brain in this SDK (an accepted deviation
+since 0.24.0), so the always-on tool has no Node twin; scaffolds use
+`autoNeeds`.
+
+**The docs' coding-agent prompt ships as a skill.** `skills/gjallar-agent/SKILL.md`
+is the prompt https://gjallarai.com/docs hands out under "Hand it to your
+coding agent", in the `SKILL.md` form Claude Code and Codex load by
+themselves when a request matches its description. `gjallar skill install`
+writes it into the project (`.claude/skills/`, `.agents/skills/`) or, with
+`--global`, your home directory; `gjallar init` writes it with the project
+files, refreshing only its own earlier copy; `gjallar skill show` prints it.
+Both packages bundle it, so no install fetches anything.
+
 ## 0.28.0 — Filed is not live (2026-09-21)
 
 `gjallar publish` told you the agent was published when it was not, and

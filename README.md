@@ -111,7 +111,8 @@ from gjallar import serve
 
 
 async def handler(message: str) -> str:
-    # Call any LLM, read any database, run any tool. Just return a string.
+    # Call any LLM, read any database, run any tool. Just return a string —
+    # or need_input(...) when a required detail is missing (see below).
     return await my_llm.chat(message)
 
 
@@ -135,11 +136,52 @@ async def handler(message: str, ctx) -> str:
     return f"Turn {_turns[ctx.context_id]}: {message}"
 ```
 
-`AgentContext` carries exactly two things: `context_id`, stable across every
-turn of a conversation, and `task_id`, unique to this one invocation. It has no
-scratch dict — Gjallar bundles the earlier turns into `message` for you, so most
+`AgentContext` carries `context_id`, stable across every turn of a
+conversation, `task_id`, unique to this one invocation, and `answers` — empty
+except on a continuation of a task you left asking for a detail (next
+section). It has no scratch dict — Gjallar bundles the earlier turns into
+`message` for you, so most
 handlers need no state at all. When you do, store it yourself keyed by
 `context_id`, as above.
+
+### Asking for a detail you cannot go on without
+
+Return `need_input` instead of a sentence. The SDK ends the invocation as a
+task in `input-required`; Gjallar fills the detail from what it already holds
+for certain (the user's time zone, an answer they gave earlier) or asks the
+user on your behalf, and the answer arrives on the next call:
+
+```python
+from gjallar import serve, need_input
+
+
+async def handler(message: str, ctx) -> str:
+    city = ctx.answer("city") or parse_city(message)
+    if not city:
+        return need_input("city", "Which city?", kind="choice", options=["Tokyo", "Osaka"])
+    return await search(city)
+```
+
+Each answer names its `source` — `user_confirmed`, `request` or
+`prior_answer`; a `confirm` need (two options, affirmative then negative) is
+never answered on the user's behalf. `claude(...)` and `openai(...)` carry the
+`ask_for_detail` tool automatically; for any other model, `serve(...,
+auto_needs=True)` (which `gjallar init` writes) lets it ask with one reply
+line and no tool wiring, or hand it `need_input_tool()`. Details in
+`docs/guides/03-examples.md`.
+
+### Let your coding agent do all of this
+
+```bash
+pip install gjallar && gjallar skill install --global
+```
+
+writes the Gjallar skill — the prompt https://gjallarai.com/docs hands out
+under "Hand it to your coding agent" — where Claude Code (`~/.claude/skills`)
+and Codex (`~/.agents/skills`) look, so from then on "publish this agent on
+Gjallar" is the whole instruction. `gjallar init` writes it into the project
+too (`.claude/skills/`, `.agents/skills/`), for your teammates; `gjallar
+skill show` prints it for any other tool.
 
 ## Use any OpenAI-compatible provider
 

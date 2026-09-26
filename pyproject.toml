@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gjallar"
-version = "0.28.0"
+version = "0.29.0"
 description = "SDK for building Gjallar Protocol compatible agents"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -67,6 +67,10 @@ packages = ["src/gjallar"]
 # is the canonical doc; we copy it into the SDK package on every release.
 [tool.hatch.build.targets.wheel.force-include]
 "src/gjallar/GJALLAR-spec.md" = "gjallar/GJALLAR-spec.md"
+# The coding-agent skill `gjallar skill install` and `gjallar init` write:
+# skills/gjallar-agent/SKILL.md at the repository root is the single source
+# (typescript/skills/ is its byte-identical copy for npm, pinned by tests).
+"skills/gjallar-agent/SKILL.md" = "gjallar/skills/gjallar-agent/SKILL.md"
 
 [tool.pytest.ini_options]
 # Scope collection to tests/ — src/gjallar/test_client.py is shipped library

@@ -42,6 +42,7 @@ this document has a bug (fix it).
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
+| `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too |
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()` |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
@@ -127,9 +128,23 @@ publicUrl must be absolute http(s) with a hostname.
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-09-09)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25)
 
 These are intentional and do not affect conformant Gjallar traffic:
+
+- **`AgentContext.answers` is optional here, a defaulted field in Python.**
+  Both read as "no answers" on a first send and carry the same
+  `field -> {value, source}` map on a continuation; TypeScript keeps the
+  member optional so an object literal `{contextId, taskId}` still types.
+  `answerFor(ctx, field)` is the port of Python's `ctx.answer(field)`.
+- **The need recorder is an `AsyncLocalStorage`** (`runWithNeedRecording`),
+  the port of Python's ContextVar opened before dispatch, for the same reason
+  the history callback is: the handler runs in its own async scope.
+- **No always-on `ask_for_detail` tool here**, because there is no
+  `claude()`/`openai()` brain here (the LLM helper is out of scope, above).
+  `needInputToolSpec()`, `needInputTool()` and `autoNeeds` are the Node
+  routes; the tool's name, description and schema are pinned to Python's by
+  `tests/test_tool_formats.py` there.
 
 - **No docs routes, in either SDK.** This port's `node:http` server generates
   no OpenAPI document and mounts no `/docs`, `/redoc` or `/openapi.json` — they

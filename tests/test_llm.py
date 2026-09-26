@@ -186,3 +186,82 @@ def test_openai_falls_back_on_missing_content(monkeypatch):
 
     llm = openai(api_key="k")
     assert asyncio.run(llm("x")) == "(no response)"
+
+
+# ---------------------------------------------------------------------------
+# The SDK's own brains carry the ask_for_detail tool — no wiring needed
+# ---------------------------------------------------------------------------
+
+
+def _claude_tool_use_response() -> httpx.Response:
+    return httpx.Response(200, json={
+        "content": [
+            {"type": "text", "text": "Let me check."},
+            {"type": "tool_use", "id": "tu_1", "name": "ask_for_detail",
+             "input": {"field": "city", "question": "Which city?", "options": ["Tokyo", "Osaka"]}},
+        ],
+    })
+
+
+def test_claude_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
+    from gjallar.needs import NeedInput
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return _claude_tool_use_response()
+
+    _install_mock_async_client(monkeypatch, handler)
+    result = asyncio.run(claude(api_key="k", system="SYS")("hotel please"))
+
+    assert captured["body"]["tools"][0]["name"] == "ask_for_detail"
+    assert captured["body"]["system"] == "SYS", "the operator's prompt is sent as written"
+    assert isinstance(result, NeedInput)
+    assert result.needs[0].options == ("Tokyo", "Osaka")
+
+
+def test_claude_without_the_tool_sends_none(monkeypatch):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return _claude_ok_response("hi")
+
+    _install_mock_async_client(monkeypatch, handler)
+    assert asyncio.run(claude(api_key="k", ask_for_details=False)("hi")) == "hi"
+    assert "tools" not in captured["body"]
+
+
+def test_claude_a_malformed_tool_call_leaves_the_text_as_the_reply(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"content": [
+            {"type": "text", "text": "Which city?"},
+            {"type": "tool_use", "id": "tu_1", "name": "ask_for_detail", "input": {"field": "Bad Field"}},
+        ]})
+
+    _install_mock_async_client(monkeypatch, handler)
+    assert asyncio.run(claude(api_key="k")("hotel")) == "Which city?"
+
+
+def test_openai_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
+    from gjallar.needs import NeedInput
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"choices": [{"message": {
+            "content": None,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {
+                "name": "ask_for_detail",
+                "arguments": '{"field": "check_in", "question": "When?"}',
+            }}],
+        }}]})
+
+    _install_mock_async_client(monkeypatch, handler)
+    result = asyncio.run(openai(api_key="k", system="SYS")("hotel please"))
+
+    assert captured["body"]["tools"][0]["function"]["name"] == "ask_for_detail"
+    assert captured["body"]["messages"][0] == {"role": "system", "content": "SYS"}
+    assert isinstance(result, NeedInput) and result.needs[0].field == "check_in"

@@ -107,6 +107,7 @@ from gjallar._verify_cmd import (  # noqa: E402
 )
 # ``spec`` subcommand — prints the Gjallar protocol spec to stdout.
 from gjallar._spec_cmd import cmd_spec  # noqa: E402
+from gjallar._skill_cmd import cmd_skill  # noqa: E402
 
 
 def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> str:
@@ -641,6 +642,31 @@ def main(argv: list[str] | None = None) -> int:
         help="print the Gjallar protocol spec (for implementing Gjallar in any language)",
     )
     spec_p.set_defaults(func=cmd_spec)
+
+    skill_p = sub.add_parser(
+        "skill",
+        help="the Gjallar skill for coding agents: install it where Claude Code "
+             "and Codex look, or print it",
+    )
+    skill_sub = skill_p.add_subparsers(dest="skill_cmd", required=True)
+    install_p = skill_sub.add_parser(
+        "install",
+        help="write SKILL.md into .claude/skills/ and .agents/skills/ of the "
+             "project — or, with --global, of your home directory",
+    )
+    install_p.add_argument(
+        "--global", dest="global_", action="store_true",
+        help="install for every project: ~/.claude/skills and ~/.agents/skills",
+    )
+    install_p.add_argument("--dir", help="project root (default: current directory)")
+    install_p.add_argument(
+        "--only", choices=("claude", "codex"), help="one coding agent instead of both",
+    )
+    install_p.set_defaults(func=cmd_skill)
+    show_p = skill_sub.add_parser(
+        "show", help="print the skill, for a tool that takes a pasted prompt",
+    )
+    show_p.set_defaults(func=cmd_skill)
 
     publish_p = sub.add_parser(
         "publish", help="register the agent on the network with the capabilities it declares"

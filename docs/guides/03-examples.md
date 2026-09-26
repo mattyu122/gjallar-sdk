@@ -927,3 +927,51 @@ attachment's filename becomes the customer's message.
 ---
 
 _Last updated: 2026-08-27_
+
+
+## Asking for a detail you cannot go on without
+
+A handler that is missing something returns `need_input` instead of a
+sentence. The SDK ends the invocation as a task in `input-required`; Gjallar
+either fills the detail from what it already knows (the user's time zone, an
+answer they gave earlier) and calls you again on the same task, or asks the
+user for you. Either way the answer arrives on `ctx.answers`.
+
+```python
+from gjallar import serve, need_input
+
+def handler(message: str, ctx) -> str:
+    city = ctx.answer("city") or parse_city(message)
+    if not city:
+        return need_input("city", "Which city should I search?",
+                          kind="choice", options=["Tokyo", "Osaka", "Kyoto"])
+    check_in = ctx.answer("check_in") or parse_date(message)
+    if not check_in:
+        return need_input("check_in", "What is the check-in date?")
+    return search(city, check_in)
+
+serve(name="HotelBot", description="Finds hotels", handler=handler)
+```
+
+Two details missing? Say so once: `need_input(...).also("check_in", "…")`.
+Before you act on the user's behalf — book, pay — ask a `confirm`:
+`need_input("book", "Book the Tokyo Grand for 2–5 Oct?", kind="confirm",
+options=["Book it", "Leave it"])`. Gjallar never answers a confirm for the
+user, and the answer's `source` on `ctx.answers["book"]` is `user_confirmed`.
+
+For a handler driven by a model with tools, hand it `need_input_tool()`; a
+call records the need and the SDK acts on it after the handler returns.
+
+### Without wiring anything
+
+Three ways the SDK asks on your behalf, from least to most work:
+
+| Your handler is… | What to do | How it works |
+|---|---|---|
+| `claude(...)` or `openai(...)` from `gjallar.llm` | nothing | the brain sends the `ask_for_detail` tool on every call; a call ends the turn asking |
+| another framework's model, scaffolded by `gjallar init` | nothing | the scaffold sets `auto_needs=True`: one instruction is appended to each message and a `GJALLAR_NEED {...}` line in the reply ends the turn asking |
+| another framework's model, hand-written | one line | `serve(..., auto_needs=True)`, or hand the model `need_input_tool()` (or `need_input_tool_spec("gemini")` for a raw API) |
+
+`auto_needs` is off unless you turn it on: it changes what your model sees.
+A real tool call is more exact than the text protocol — a model may not follow
+an instruction — so prefer the tool where your framework takes one.

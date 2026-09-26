@@ -332,3 +332,34 @@ class TestCrossBuildParity:
         # from real drift; this reports the scan itself as the broken thing.
         assert len(ts_registry) > 30, f"extraction found only {len(ts_registry)} entries"
         assert ts_registry == PROVIDER_FORMATS
+
+
+
+class TestTheSecondToolIsPinnedAcrossBuildsToo:
+    """``ask_for_detail`` (gjallar.needs) is the same tool from both SDKs."""
+
+    def _ts_needs(self) -> str:
+        from pathlib import Path
+
+        return (Path(__file__).resolve().parents[1] / "typescript" / "src" / "needs.ts").read_text()
+
+    def test_name(self):
+        from gjallar.needs import NEED_INPUT_TOOL_NAME
+
+        m = re.search(r'export const NEED_INPUT_TOOL_NAME = "([^"]+)"', self._ts_needs())
+        assert m and m.group(1) == NEED_INPUT_TOOL_NAME
+
+    def test_description(self):
+        from gjallar.needs import NEED_INPUT_TOOL_DESCRIPTION
+
+        assert _ts_joined_string(self._ts_needs(), "NEED_INPUT_TOOL_DESCRIPTION") == NEED_INPUT_TOOL_DESCRIPTION
+
+    def test_schema_fields_and_requirements(self):
+        from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA
+
+        ts = self._ts_needs()
+        for prop in NEED_INPUT_PARAMETERS_SCHEMA["properties"]:
+            assert re.search(rf"^\s+{prop}: \{{", ts, re.M), prop
+        for prop, spec in NEED_INPUT_PARAMETERS_SCHEMA["properties"].items():
+            assert spec["description"] in ts, f"{prop} description differs"
+        assert 'required: ["field", "question"]' in ts

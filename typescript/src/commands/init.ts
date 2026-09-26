@@ -54,6 +54,7 @@ import {
   packageJson,
   slugify,
 } from "../templates.js";
+import { describeSkillWrite, installSkill } from "./skill.js";
 import { inspectProject } from "../project-detection.js";
 import type { ProjectProfile } from "../project-detection.js";
 import { installCommand, resolveFramework } from "./scaffold.js";
@@ -477,6 +478,12 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   const envKey = ADAPTER_TEMPLATES[framework].envKey;
   note("Dockerfile", writeIfAbsent(join(target, "Dockerfile"), dockerfile(profile.lang, entryFile)));
   note(".env.example", writeIfAbsent(join(target, ".env.example"), envExample(envKey, entryFile)));
+  // The gjallar-agent skill for Claude Code (.claude/skills) and Codex
+  // (.agents/skills): the prompt the docs hand a coding agent, so "publish
+  // this on Gjallar" is enough from then on. The one file here refreshed
+  // rather than kept — the SDK's own text, versioned with it — and only when
+  // the file on disk is ours; anything else at that path is left alone.
+  for (const write of installSkill(target)) print(describeSkillWrite(write, target));
   // No README. What one would say (what the file is, how to run it, which
   // key to export) is already in the entry file's header and in the next-steps
   // below, and a generated README in someone's repository is one more thing to
@@ -610,6 +617,7 @@ export async function cmdInit(args: InitArgs): Promise<number> {
 
   if (args.dryRun === true) {
     print(`  --dry-run: would scaffold ${framework} into ${target.display}`);
+    print("  --dry-run: would write the gjallar-agent skill under .claude/skills and .agents/skills");
     print("  --dry-run: nothing written. Re-run without --dry-run.\n");
     return 0;
   }

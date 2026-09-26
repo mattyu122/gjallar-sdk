@@ -213,7 +213,8 @@ long comment blocks, which are trimmed here):
 """Gjallar deployment adapter — custom.
 
 Fill in the handler body. Anything works: call an LLM directly, drive a
-framework, hit an internal service, etc. Must return a string.
+framework, hit an internal service, etc. Must return a string — or
+need_input(...) when a required detail is missing.
 """
 # agent: my-agent
 from __future__ import annotations

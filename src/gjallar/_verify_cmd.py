@@ -252,7 +252,18 @@ def _extract_reply(body: dict) -> str:
     """
     try:
         parts = body["result"]["artifacts"][0]["parts"]
-        return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        if text:
+            return text
+    except (KeyError, IndexError, TypeError):
+        pass
+    # An input-required task (the agent needs a detail) carries its question
+    # in ``status.message``; that is a reply, not an empty one.
+    try:
+        parts = body["result"]["status"]["message"]["parts"]
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        if text:
+            return text
     except (KeyError, IndexError, TypeError):
         pass
     result = body.get("result")
