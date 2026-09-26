@@ -168,6 +168,21 @@ describe("on the wire", () => {
     });
   });
 
+  it("the tool form keeps the first question for a field asked twice", async () => {
+    const ask = needInputTool();
+    const agent = agentWith(() => {
+      expect(ask("city", "Which city?")).toMatch(/^Recorded\./);
+      expect(ask("city", "City please?")).toMatch(/first question for that detail stands/);
+      return "ok";
+    });
+    await withServer(agent, async (base) => {
+      const result = (await send(base, "hotel")).json["result"];
+      expect(result["status"]["state"]).toBe(TASK_STATE_INPUT_REQUIRED);
+      const questions = (result["metadata"]["gjallar"]["needs"] as { question: string }[]).map((n) => n.question);
+      expect(questions).toEqual(["Which city?"]);
+    });
+  });
+
   it("the tool form outside an invocation, and a bad call, answer in words", async () => {
     const ask = needInputTool();
     expect(ask("city", "Which city?")).toMatch(/Not inside an invocation/);

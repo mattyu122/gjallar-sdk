@@ -63,21 +63,26 @@ interface Tool {
 }
 
 const RECALL: Tool = { name: TOOL_NAME, description: TOOL_DESCRIPTION, schema: PARAMETERS_SCHEMA };
+const NEED_INPUT: Tool = {
+  name: NEED_INPUT_TOOL_NAME,
+  description: NEED_INPUT_TOOL_DESCRIPTION,
+  schema: NEED_INPUT_PARAMETERS_SCHEMA,
+};
 
-const FAMILIES: Record<EnvelopeFamily, (tool?: Tool) => Record<string, unknown>> = {
-  openai: (tool = RECALL) => ({
+const FAMILIES: Record<EnvelopeFamily, (tool: Tool) => Record<string, unknown>> = {
+  openai: (tool) => ({
     type: "function",
     function: { name: tool.name, description: tool.description, parameters: tool.schema },
   }),
   // OpenAI's Responses API flattens the definition; the nested Chat
   // Completions shape 400s there ("Missing required parameter: 'tools[0].name'").
-  "openai-responses": (tool = RECALL) => ({
+  "openai-responses": (tool) => ({
     type: "function",
     name: tool.name,
     description: tool.description,
     parameters: tool.schema,
   }),
-  anthropic: (tool = RECALL) => ({
+  anthropic: (tool) => ({
     name: tool.name,
     description: tool.description,
     input_schema: tool.schema,
@@ -87,10 +92,10 @@ const FAMILIES: Record<EnvelopeFamily, (tool?: Tool) => Record<string, unknown>>
   // silently dropped and the tool never reaches the model. (The PYTHON
   // google-genai SDK is the one that takes snake_case; its twin module
   // emits that. Raw REST also uses camelCase.)
-  gemini: (tool = RECALL) => ({
+  gemini: (tool) => ({
     functionDeclarations: [{ name: tool.name, description: tool.description, parameters: tool.schema }],
   }),
-  bedrock: (tool = RECALL) => ({
+  bedrock: (tool) => ({
     toolSpec: {
       name: tool.name,
       description: tool.description,
@@ -105,11 +110,7 @@ const FAMILIES: Record<EnvelopeFamily, (tool?: Tool) => Record<string, unknown>>
  * `needInputFromToolCall` turns a raw tool call into the NeedInput to return.
  */
 export function needInputToolSpec(target: string = "openai"): Record<string, unknown> {
-  return FAMILIES[resolveFormat(target)]({
-    name: NEED_INPUT_TOOL_NAME,
-    description: NEED_INPUT_TOOL_DESCRIPTION,
-    schema: NEED_INPUT_PARAMETERS_SCHEMA,
-  });
+  return FAMILIES[resolveFormat(target)](NEED_INPUT);
 }
 
 /**
@@ -238,7 +239,7 @@ export function resolveFormat(target: string): EnvelopeFamily {
  * calls it.
  */
 export function recallTool(target: string = "openai"): Record<string, unknown> {
-  return FAMILIES[resolveFormat(target)]();
+  return FAMILIES[resolveFormat(target)](RECALL);
 }
 
 /**

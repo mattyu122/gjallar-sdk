@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.29.2 — The same detail asked twice no longer fails the request (2026-09-26)
+
+**A model calling `ask_for_detail` twice for one field no longer fails the
+request.** The tool form records each call; a second call for a field already
+recorded used to fail the "each field once" check when the needs were
+assembled, after the model had ended its turn, and the customer got a 500. The
+first question for that field now stands and the tool says so to the model,
+as it already did for a sixth detail. Nothing on the wire changes.
+
+Also: the needs code is tidier in both packages — one `needs_from_tool_calls`
+holds "skip a malformed call, keep the first question per field, at most five"
+for the text protocol and the provider brains alike; the two built-in tools are
+declared side by side in `tool_formats`; the `skill` and `verify` commands each
+handle their one error path once.
+
 ## 0.29.1 — Six details no longer crash the request (2026-09-26)
 
 Four fixes to what 0.29.0 shipped. Nothing on the wire changes.

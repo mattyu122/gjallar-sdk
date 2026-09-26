@@ -25,35 +25,13 @@ from typing import Any
 
 import httpx
 
-from gjallar.needs import MAX_NEEDS, NEED_INPUT_TOOL_NAME, NeedInput, need_input_from_tool_call
+from gjallar.needs import NEED_INPUT_TOOL_NAME, NeedInput, needs_from_tool_calls
 from gjallar.tool_formats import need_input_tool_spec
 
 # The inferred user-handler shape accepted by serve() / GjallarAgent.invoke.
 # A handler may also return a NeedInput: the SDK ends the invocation asking
 # for that detail (see gjallar.needs).
 HandlerFn = Callable[[str], Awaitable[str | NeedInput]]
-
-def _needs_from_tool_calls(calls: list[tuple[str, Any]]) -> NeedInput | None:
-    """The needs a model asked for through the tool, or None. A malformed call
-    is skipped: the model's text then stands as the reply. Past the fifth
-    distinct field the rest are dropped, as the tool form drops them: a model
-    that asks for six details must not turn the request into a 500."""
-    found: NeedInput | None = None
-    for name, arguments in calls:
-        if name != NEED_INPUT_TOOL_NAME:
-            continue
-        try:
-            one = need_input_from_tool_call(arguments)
-        except ValueError:
-            continue
-        need = one.needs[0]
-        if found is None:
-            found = one
-        elif len(found.needs) < MAX_NEEDS and all(n.field != need.field for n in found.needs):
-            found = found.also(
-                need.field, need.question, kind=need.kind, options=need.options,
-            )
-    return found
 
 
 def claude(
@@ -102,10 +80,11 @@ def claude(
             data = resp.json()
             content = data.get("content") or []
             if ask_for_details:
-                needed = _needs_from_tool_calls([
-                    (str(b.get("name") or ""), b.get("input"))
-                    for b in content if b.get("type") == "tool_use"
-                ])
+                needed = needs_from_tool_calls(
+                    b.get("input")
+                    for b in content
+                    if b.get("type") == "tool_use" and b.get("name") == NEED_INPUT_TOOL_NAME
+                )
                 if needed is not None:
                     return needed
             parts = [b.get("text", "") for b in content if b.get("type") == "text"]
@@ -161,10 +140,13 @@ def openai(
             choices = data.get("choices") or [{}]
             reply = choices[0].get("message", {}) or {}
             if ask_for_details:
-                needed = _needs_from_tool_calls([
-                    (str((c.get("function") or {}).get("name") or ""), (c.get("function") or {}).get("arguments"))
+                functions = [
+                    c.get("function") or {}
                     for c in (reply.get("tool_calls") or []) if isinstance(c, dict)
-                ])
+                ]
+                needed = needs_from_tool_calls(
+                    f.get("arguments") for f in functions if f.get("name") == NEED_INPUT_TOOL_NAME
+                )
                 if needed is not None:
                     return needed
             return reply.get("content") or "(no response)"

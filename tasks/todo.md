@@ -248,4 +248,11 @@ first; this round is the SDK primitive, both languages at once.
 - [x] tags `v0.29.1` + `ts-v0.29.1` pushed to gitlab; npm 0.29.1 via the
       pipeline (job npm:publish), PyPI 0.29.1 via `./publish.sh`; both
       registries verified by its poll
-- [ ] simplify pass on the 0.29 code (no wire change; no release needed)
+- [x] simplify pass on the 0.29 code (no wire change): `needs_from_tool_calls`
+      holds "skip a malformed call, first question per field, at most five"
+      for the text protocol and the provider brains; the two built-in tools
+      declared side by side in `tool_formats`; `skill` and `verify` handle
+      their error path once. Found on the way and fixed: the tool form failed
+      the request when a model asked for the same field twice — the first
+      question stands now. Released as 0.29.2 (pytest 830, vitest 633,
+      typecheck, build, cross_check OK, `publish.sh --check` OK)

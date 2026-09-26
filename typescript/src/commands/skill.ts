@@ -121,25 +121,12 @@ export interface SkillArgs {
 }
 
 export async function cmdSkill(args: SkillArgs): Promise<number> {
-  if (args.action === "show") {
-    try {
-      print(skillText());
-    } catch (exc) {
-      if (exc instanceof SkillNotBundled) {
-        print(`  error: ${exc.message}`);
-        return 1;
-      }
-      throw exc;
-    }
-    return 0;
-  }
-  const root = args.global === true
-    ? (args.home ?? homedir())
-    : resolve(args.cwd ?? process.cwd(), args.dir ?? ".");
-  const targets: readonly SkillTarget[] = args.only ? [args.only] : SKILL_TARGETS;
-  let writes: SkillWrite[];
   try {
-    writes = installSkill(root, targets);
+    if (args.action === "show") {
+      print(skillText());
+      return 0;
+    }
+    return cmdInstall(args);
   } catch (exc) {
     if (exc instanceof SkillNotBundled) {
       print(`  error: ${exc.message}`);
@@ -147,6 +134,14 @@ export async function cmdSkill(args: SkillArgs): Promise<number> {
     }
     throw exc;
   }
+}
+
+function cmdInstall(args: SkillArgs): number {
+  const root = args.global === true
+    ? (args.home ?? homedir())
+    : resolve(args.cwd ?? process.cwd(), args.dir ?? ".");
+  const targets: readonly SkillTarget[] = args.only ? [args.only] : SKILL_TARGETS;
+  const writes = installSkill(root, targets);
   const where = args.global === true ? "your home directory" : root;
   print(`\n  gjallar skill — ${SKILL_NAME} for Claude Code and Codex, in ${where}\n`);
   for (const write of writes) print(describeSkillWrite(write, root));

@@ -146,6 +146,13 @@ export function signatureGateVerdict(
   return ["FAIL", `status ${status}`];
 }
 
+/** The text of `parts` run together, taking any part that has a `text`; ""
+ * when `parts` is not a list. */
+function joinedText(parts: unknown): string {
+  if (!Array.isArray(parts)) return "";
+  return parts.map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : "")).join("");
+}
+
 /**
  * Pull the agent's reply text out of an A2A `message/send` result.
  *
@@ -158,25 +165,15 @@ function extractReply(body: Record<string, unknown>): string {
   if (isDict(result)) {
     const artifacts = result["artifacts"];
     if (Array.isArray(artifacts) && isDict(artifacts[0])) {
-      const parts = (artifacts[0] as Record<string, unknown>)["parts"];
-      if (Array.isArray(parts)) {
-        const text = parts
-          .map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : ""))
-          .join("");
-        if (text) return text;
-      }
+      const text = joinedText((artifacts[0] as Record<string, unknown>)["parts"]);
+      if (text) return text;
     }
     // An input-required task (the agent needs a detail) carries its question
     // in `status.message`; that is a reply, not an empty one.
     const status = result["status"];
     if (isDict(status) && isDict(status["message"])) {
-      const parts = (status["message"] as Record<string, unknown>)["parts"];
-      if (Array.isArray(parts)) {
-        const text = parts
-          .map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : ""))
-          .join("");
-        if (text) return text;
-      }
+      const text = joinedText((status["message"] as Record<string, unknown>)["parts"]);
+      if (text) return text;
     }
     if (typeof result["response"] === "string") return result["response"];
   }

@@ -195,7 +195,8 @@ def compose(agent, cfg: HarnessConfig):
                     guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
             # The text protocol: any model, no tool wired. Not on an eval
             # probe, which is routing-only and must never ask for anything.
-            if cfg.auto_needs and not is_eval:
+            text_protocol = cfg.auto_needs and not is_eval
+            if text_protocol:
                 guard_ctx.message = needs.with_instruction(guard_ctx.message)
             if is_eval and agent._eval_handler is not None:
                 reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
@@ -209,7 +210,7 @@ def compose(agent, cfg: HarnessConfig):
                 return recorded
             if isinstance(reply, needs.NeedInput):
                 return reply
-            if cfg.auto_needs and not is_eval:
+            if text_protocol:
                 marked = needs.parse_marked(reply)
                 if marked is not None:
                     return marked

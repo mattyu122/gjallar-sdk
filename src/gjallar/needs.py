@@ -22,7 +22,9 @@ after the handler returns, whatever the model wrote.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -74,7 +76,8 @@ class Need:
         # Counted as given: an oversized list is refused before any of it is cleaned.
         if len(self.options) > MAX_OPTIONS:
             raise ValueError(f"need_input: at most {MAX_OPTIONS} options")
-        options = tuple(o for o in (_clean(x, MAX_OPTION_CHARS) for x in self.options) if o)
+        cleaned = (_clean(x, MAX_OPTION_CHARS) for x in self.options)
+        options = tuple(o for o in cleaned if o)
         if self.kind == "confirm" and len(options) != 2:
             raise ValueError("need_input: a confirm needs exactly two options, [affirmative, negative]")
         object.__setattr__(self, "question", question)
@@ -232,6 +235,11 @@ def need_input_tool():
             ).needs[0]
         except ValueError as exc:
             return str(exc)
+        # The first question for a field stands: a second call for the same
+        # field would fail the "each field once" check when the needs are
+        # assembled, after the model has already ended its turn.
+        if any(n.field == need.field for n in current.needs):
+            return "Recorded already; the first question for that detail stands."
         if len(current.needs) >= MAX_NEEDS:
             return f"Recorded already; at most {MAX_NEEDS} details per turn."
         current.needs = [*current.needs, need]
@@ -284,19 +292,37 @@ def need_input_from_tool_call(arguments: Any) -> NeedInput:
     """The need a model asked for through the tool. Raises ``ValueError`` for
     a malformed call, with the reason in words the model can act on."""
     if isinstance(arguments, str):
-        import json
-
         try:
             arguments = json.loads(arguments)
         except ValueError as exc:
             raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments are not JSON ({exc})") from None
     if not isinstance(arguments, dict):
         raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments must be an object")
-    options = arguments.get("options") or ()
-    if not isinstance(options, list | tuple):
-        options = ()
-    kind = "choice" if options else "value"
-    return need_input(str(arguments.get("field") or ""), str(arguments.get("question") or ""), kind=kind, options=tuple(str(o) for o in options))
+    given = arguments.get("options")
+    options = tuple(str(o) for o in given) if isinstance(given, list | tuple) else ()
+    return need_input(
+        str(arguments.get("field") or ""),
+        str(arguments.get("question") or ""),
+        kind="choice" if options else "value",
+        options=options,
+    )
+
+
+def needs_from_tool_calls(calls: Iterable[Any]) -> NeedInput | None:
+    """The needs a model asked for across several tool calls, or None. A
+    malformed call is skipped: the model's text then stands as the reply. A
+    field asked for twice keeps its first question. Past the fifth distinct
+    field the rest are dropped, as the tool form drops them: a model that
+    asks for six details must not turn the request into a 500."""
+    needs: list[Need] = []
+    for arguments in calls:
+        try:
+            need = need_input_from_tool_call(arguments).needs[0]
+        except ValueError:
+            continue
+        if len(needs) < MAX_NEEDS and all(n.field != need.field for n in needs):
+            needs.append(need)
+    return NeedInput(needs=tuple(needs)) if needs else None
 
 
 # -- the text protocol: any model, any framework, no tool wiring -------------
@@ -328,15 +354,7 @@ def with_instruction(message: str) -> str:
 def parse_marked(reply: str) -> NeedInput | None:
     """The need a reply carries as marker lines, or None. Malformed marker
     lines are ignored; a reply with no well-formed marker is plain text."""
-    needs: list[Need] = []
-    for line in (reply or "").splitlines():
-        stripped = line.strip()
-        if not stripped.startswith(NEED_MARKER):
-            continue
-        try:
-            found = need_input_from_tool_call(stripped[len(NEED_MARKER):])
-        except ValueError:
-            continue
-        if all(n.field != found.needs[0].field for n in needs) and len(needs) < MAX_NEEDS:
-            needs.append(found.needs[0])
-    return NeedInput(needs=tuple(needs)) if needs else None
+    lines = (line.strip() for line in (reply or "").splitlines())
+    return needs_from_tool_calls(
+        line[len(NEED_MARKER):] for line in lines if line.startswith(NEED_MARKER)
+    )

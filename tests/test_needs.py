@@ -149,6 +149,19 @@ class TestOnTheWire:
             "options": ["Tokyo"], "required": True, "allow_free_text": True,
         }]
 
+    def test_the_tool_form_keeps_the_first_question_for_a_field_asked_twice(self):
+        ask = need_input_tool()
+
+        def handler(message: str, ctx) -> str:
+            assert ask("city", "Which city?").startswith("Recorded.")
+            assert "first question for that detail stands" in ask("city", "City please?")
+            return "ok"
+
+        result = _send(TestClient(_agent(handler).create_app()), "hotel").json()["result"]
+
+        assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
+        assert [n["question"] for n in result["metadata"]["gjallar"]["needs"]] == ["Which city?"]
+
     def test_the_tool_form_outside_an_invocation_and_a_bad_call_answer_in_words(self):
         ask = need_input_tool()
 

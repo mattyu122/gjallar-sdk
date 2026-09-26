@@ -219,6 +219,12 @@ export function needInputTool(): (field: string, question: string, options?: str
     } catch (e) {
       return e instanceof Error ? e.message : String(e);
     }
+    // The first question for a field stands: a second call for the same field
+    // would fail the "each field once" check when the needs are assembled,
+    // after the model has already ended its turn.
+    if (current.needs.some((n) => n.field === need.field)) {
+      return "Recorded already; the first question for that detail stands.";
+    }
     if (current.needs.length >= MAX_NEEDS) return `Recorded already; at most ${MAX_NEEDS} details per turn.`;
     current.needs = [...current.needs, need];
     return "Recorded. End your turn now; Gjallar will get the answer.";
@@ -278,6 +284,27 @@ export function needInputFromToolCall(args: unknown): NeedInput {
   });
 }
 
+/**
+ * The needs a model asked for across several tool calls, or null. A
+ * malformed call is skipped: the model's text then stands as the reply. A
+ * field asked for twice keeps its first question. Past the fifth distinct
+ * field the rest are dropped, as the tool form drops them: a model that asks
+ * for six details must not turn the request into a 500.
+ */
+export function needsFromToolCalls(calls: Iterable<unknown>): NeedInput | null {
+  const needs: Need[] = [];
+  for (const args of calls) {
+    let need: Need;
+    try {
+      need = needInputFromToolCall(args).needs[0]!;
+    } catch {
+      continue;
+    }
+    if (needs.length < MAX_NEEDS && needs.every((n) => n.field !== need.field)) needs.push(need);
+  }
+  return needs.length ? new NeedInput(needs) : null;
+}
+
 // -- the text protocol: any model, any framework, no tool wiring -------------
 // A model that has no tool wired can still say what it needs: one line in its
 // reply, a marker followed by the same JSON the tool takes. The harness
@@ -307,20 +334,10 @@ export function withInstruction(message: string): string {
  * are ignored; a reply with no well-formed marker is plain text.
  */
 export function parseMarked(reply: string): NeedInput | null {
-  const needs: Need[] = [];
-  for (const line of (reply ?? "").split(/\r?\n/)) {
-    const stripped = line.trim();
-    if (!stripped.startsWith(NEED_MARKER)) continue;
-    let found: NeedInput;
-    try {
-      found = needInputFromToolCall(stripped.slice(NEED_MARKER.length));
-    } catch {
-      continue;
-    }
-    const need = found.needs[0]!;
-    if (needs.every((n) => n.field !== need.field) && needs.length < MAX_NEEDS) needs.push(need);
-  }
-  return needs.length ? new NeedInput(needs) : null;
+  const lines = (reply ?? "").split(/\r?\n/).map((line) => line.trim());
+  return needsFromToolCalls(
+    lines.filter((line) => line.startsWith(NEED_MARKER)).map((line) => line.slice(NEED_MARKER.length)),
+  );
 }
 
 function clean(value: unknown, limit: number): string {

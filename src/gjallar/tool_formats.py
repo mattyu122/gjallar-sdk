@@ -55,6 +55,12 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, NamedTuple
 
+from gjallar.needs import (
+    NEED_INPUT_PARAMETERS_SCHEMA,
+    NEED_INPUT_TOOL_DESCRIPTION,
+    NEED_INPUT_TOOL_NAME,
+)
+
 # =============================================================================
 # The tool itself — defined once, wrapped many ways
 # =============================================================================
@@ -96,6 +102,7 @@ class _Tool(NamedTuple):
 
 
 _RECALL = _Tool(TOOL_NAME, TOOL_DESCRIPTION, PARAMETERS_SCHEMA)
+_NEED_INPUT = _Tool(NEED_INPUT_TOOL_NAME, NEED_INPUT_TOOL_DESCRIPTION, NEED_INPUT_PARAMETERS_SCHEMA)
 
 
 # =============================================================================
@@ -103,7 +110,7 @@ _RECALL = _Tool(TOOL_NAME, TOOL_DESCRIPTION, PARAMETERS_SCHEMA)
 # =============================================================================
 
 
-def _openai_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
+def _openai_envelope(tool: _Tool) -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
@@ -114,7 +121,7 @@ def _openai_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
     }
 
 
-def _openai_responses_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
+def _openai_responses_envelope(tool: _Tool) -> dict[str, Any]:
     # OpenAI's Responses API flattens the definition — name/description/
     # parameters at top level, no nested "function" key. Passing the Chat
     # Completions shape there 400s with "Missing required parameter:
@@ -127,7 +134,7 @@ def _openai_responses_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
     }
 
 
-def _anthropic_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
+def _anthropic_envelope(tool: _Tool) -> dict[str, Any]:
     return {
         "name": tool.name,
         "description": tool.description,
@@ -135,7 +142,7 @@ def _anthropic_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
     }
 
 
-def _gemini_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
+def _gemini_envelope(tool: _Tool) -> dict[str, Any]:
     # snake_case keys: the google-genai SDK accepts these directly in
     # GenerateContentConfig(tools=[...]). Raw REST callers need camelCase
     # ("functionDeclarations"); that spelling is on them, not baked in here.
@@ -150,7 +157,7 @@ def _gemini_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
     }
 
 
-def _bedrock_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
+def _bedrock_envelope(tool: _Tool) -> dict[str, Any]:
     # Bedrock's Converse API wraps the JSON Schema one level deeper.
     return {
         "toolSpec": {
@@ -161,7 +168,7 @@ def _bedrock_envelope(tool: _Tool = _RECALL) -> dict[str, Any]:
     }
 
 
-_FAMILIES: dict[str, Callable[..., dict[str, Any]]] = {
+_FAMILIES: dict[str, Callable[[_Tool], dict[str, Any]]] = {
     "openai": _openai_envelope,
     "openai-responses": _openai_responses_envelope,
     "anthropic": _anthropic_envelope,
@@ -373,14 +380,7 @@ def need_input_tool_spec(target: str = "openai") -> dict[str, Any]:
     ``target``'s API expects — the schema half; :func:`gjallar.need_input_tool`
     is the execution half, and :func:`gjallar.needs.need_input_from_tool_call`
     turns a raw tool call into the ``NeedInput`` to return."""
-    from gjallar.needs import (
-        NEED_INPUT_PARAMETERS_SCHEMA,
-        NEED_INPUT_TOOL_DESCRIPTION,
-        NEED_INPUT_TOOL_NAME,
-    )
-
-    tool = _Tool(NEED_INPUT_TOOL_NAME, NEED_INPUT_TOOL_DESCRIPTION, NEED_INPUT_PARAMETERS_SCHEMA)
-    return _FAMILIES[resolve_format(target)](tool)
+    return _FAMILIES[resolve_format(target)](_NEED_INPUT)
 
 
 def recall_tool(target: str = "openai") -> dict[str, Any]:
@@ -395,7 +395,7 @@ def recall_tool(target: str = "openai") -> dict[str, Any]:
     with ``history.recall(query)`` (plus ``history.format_recall``), or use
     :func:`recall_tool_function`, which bundles schema and execution.
     """
-    return _FAMILIES[resolve_format(target)]()
+    return _FAMILIES[resolve_format(target)](_RECALL)
 
 
 def recall_tool_function() -> Callable[[str], str]:

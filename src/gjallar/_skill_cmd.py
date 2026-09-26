@@ -113,20 +113,20 @@ def describe(write: SkillWrite, root: Path) -> str:
 
 
 def cmd_skill(args: argparse.Namespace) -> int:
-    if args.skill_cmd == "show":
-        try:
-            print(skill_text())
-        except SkillNotBundled as exc:
-            print(f"  error: {exc}")
-            return 1
-        return 0
-    root = Path.home() if args.global_ else Path(args.dir or ".")
-    targets: tuple[str, ...] = (args.only,) if args.only else SKILL_TARGETS
     try:
-        writes = install_skill(root, targets)
+        if args.skill_cmd == "show":
+            print(skill_text())
+            return 0
+        return _cmd_install(args)
     except SkillNotBundled as exc:
         print(f"  error: {exc}")
         return 1
+
+
+def _cmd_install(args: argparse.Namespace) -> int:
+    root = Path.home() if args.global_ else Path(args.dir or ".")
+    targets: tuple[str, ...] = (args.only,) if args.only else SKILL_TARGETS
+    writes = install_skill(root, targets)
     where = "your home directory" if args.global_ else str(root)
     print(f"\n  gjallar skill — {SKILL_NAME} for Claude Code and Codex, in {where}\n")
     for write in writes:

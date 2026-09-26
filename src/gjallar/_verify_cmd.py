@@ -243,6 +243,11 @@ def signature_gate_verdict(probe, *, card_fetched: bool) -> tuple[str, str]:
     return "FAIL", f"status {status}"
 
 
+def _joined_text(parts: list) -> str:
+    """The text of ``parts`` run together, taking any part that has a ``text``."""
+    return "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+
+
 def _extract_reply(body: dict) -> str:
     """Pull the agent's reply text out of an A2A ``message/send`` result.
 
@@ -251,8 +256,7 @@ def _extract_reply(body: dict) -> str:
     text — which is the case worth reporting, so it must not raise.
     """
     try:
-        parts = body["result"]["artifacts"][0]["parts"]
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        text = _joined_text(body["result"]["artifacts"][0]["parts"])
         if text:
             return text
     except (KeyError, IndexError, TypeError):
@@ -260,8 +264,7 @@ def _extract_reply(body: dict) -> str:
     # An input-required task (the agent needs a detail) carries its question
     # in ``status.message``; that is a reply, not an empty one.
     try:
-        parts = body["result"]["status"]["message"]["parts"]
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict))
+        text = _joined_text(body["result"]["status"]["message"]["parts"])
         if text:
             return text
     except (KeyError, IndexError, TypeError):
