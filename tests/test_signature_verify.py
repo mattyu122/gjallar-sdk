@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib as _contextlib
 import json
 import pathlib
 
@@ -87,7 +88,11 @@ def test_extract_rejects_malformed_base58_z_key():
     raise ValueError, never silently resolve a key."""
     import pytest
 
-    did = {"verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": "z0OIl+/="}]}
+    did = {
+        "verificationMethod": [
+            {"type": "Ed25519VerificationKey2020", "publicKeyMultibase": "z0OIl+/="}
+        ]
+    }
     with pytest.raises(ValueError):
         extract_ed25519_key_from_did(did)
 
@@ -102,24 +107,36 @@ def test_golden_did_resolves_to_issuer_key():
 
 def test_valid_proof_passes():
     res = verify_invocation_proof(
-        VEC["invocationProof"], message=VEC["message"], task_id=VEC["task_id"],
-        agent_did=VEC["agent_did"], resolved_key=_resolved_key(), seen_nonces=set(),
+        VEC["invocationProof"],
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=set(),
     )
     assert res.ok is True
 
 
 def test_wrong_message_fails_on_binding():
     res = verify_invocation_proof(
-        VEC["invocationProof"], message="different message", task_id=VEC["task_id"],
-        agent_did=VEC["agent_did"], resolved_key=_resolved_key(), seen_nonces=set(),
+        VEC["invocationProof"],
+        message="different message",
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=set(),
     )
     assert res.ok is False and "messageHash" in (res.reason or "")
 
 
 def test_wrong_agent_did_fails():
     res = verify_invocation_proof(
-        VEC["invocationProof"], message=VEC["message"], task_id=VEC["task_id"],
-        agent_did="did:web:attacker.example.com", resolved_key=_resolved_key(), seen_nonces=set(),
+        VEC["invocationProof"],
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did="did:web:attacker.example.com",
+        resolved_key=_resolved_key(),
+        seen_nonces=set(),
     )
     assert res.ok is False and "agentDid" in (res.reason or "")
 
@@ -140,8 +157,12 @@ def test_self_signed_foreign_key_is_rejected():
     forged["publicKeyBase64"] = base64.urlsafe_b64encode(raw_pub).rstrip(b"=").decode()
 
     res = verify_invocation_proof(
-        forged, message=VEC["message"], task_id=VEC["task_id"], agent_did=VEC["agent_did"],
-        resolved_key=_resolved_key(), seen_nonces=set(),
+        forged,
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=set(),
     )
     assert res.ok is False
 
@@ -157,8 +178,12 @@ def test_self_signed_without_embedded_key_also_rejected():
     forged = {"claims": claims, "proofValue": base64.urlsafe_b64encode(sig).rstrip(b"=").decode()}
 
     res = verify_invocation_proof(
-        forged, message=VEC["message"], task_id=VEC["task_id"], agent_did=VEC["agent_did"],
-        resolved_key=_resolved_key(), seen_nonces=set(),
+        forged,
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=set(),
     )
     assert res.ok is False and res.reason == "invalid_signature"
 
@@ -166,12 +191,20 @@ def test_self_signed_without_embedded_key_also_rejected():
 def test_replayed_nonce_rejected():
     seen: set = set()
     ok1 = verify_invocation_proof(
-        VEC["invocationProof"], message=VEC["message"], task_id=VEC["task_id"],
-        agent_did=VEC["agent_did"], resolved_key=_resolved_key(), seen_nonces=seen,
+        VEC["invocationProof"],
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=seen,
     )
     ok2 = verify_invocation_proof(
-        VEC["invocationProof"], message=VEC["message"], task_id=VEC["task_id"],
-        agent_did=VEC["agent_did"], resolved_key=_resolved_key(), seen_nonces=seen,
+        VEC["invocationProof"],
+        message=VEC["message"],
+        task_id=VEC["task_id"],
+        agent_did=VEC["agent_did"],
+        resolved_key=_resolved_key(),
+        seen_nonces=seen,
     )
     assert ok1.ok is True
     assert ok2.ok is False and "replay" in (ok2.reason or "")
@@ -182,8 +215,10 @@ def test_replayed_nonce_rejected():
 
 def _resolve_patch(monkeypatch):
     import gjallar.signing as s
+
     monkeypatch.setattr(
-        s, "resolve_issuer_key",
+        s,
+        "resolve_issuer_key",
         lambda did, **k: extract_ed25519_key_from_did(VEC["did_document"]),
     )
 
@@ -195,12 +230,17 @@ def test_strict_mode_rejects_unsigned_call():
     from gjallar.harness import HarnessConfig
 
     agent = build_agent(
-        name="B", handler=lambda m: "ok",
+        name="B",
+        handler=lambda m: "ok",
         harness=HarnessConfig(signature_mode="strict", public_url="https://bella.example.com"),
     )
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}},
+    }
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 401
     assert resp.json()["error"]["data"]["reason"] == "missing_proof"
@@ -213,8 +253,12 @@ def test_open_mode_allows_unsigned():
 
     agent = build_agent(name="B", handler=lambda m: "ok", signature_mode="open")
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}},
+    }
     assert "result" in client.post("/a2a", json=body).json()
 
 
@@ -226,12 +270,15 @@ def test_strict_mode_accepts_valid_signed_call(monkeypatch):
 
     _resolve_patch(monkeypatch)
     agent = build_agent(
-        name="Bella", handler=lambda m: "booked",
+        name="Bella",
+        handler=lambda m: "booked",
         harness=HarnessConfig(signature_mode="strict", public_url="https://bella.example.com"),
     )
     client = TestClient(agent.create_app())
     body = {
-        "jsonrpc": "2.0", "id": "1", "method": "message/send",
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
         "params": {
             "message": {
                 "parts": [{"text": VEC["message"], "mediaType": "text/plain"}],
@@ -253,12 +300,15 @@ def test_strict_mode_rejects_tampered_message(monkeypatch):
 
     _resolve_patch(monkeypatch)
     agent = build_agent(
-        name="Bella", handler=lambda m: "booked",
+        name="Bella",
+        handler=lambda m: "booked",
         harness=HarnessConfig(signature_mode="strict", public_url="https://bella.example.com"),
     )
     client = TestClient(agent.create_app())
     body = {
-        "jsonrpc": "2.0", "id": "1", "method": "message/send",
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
         "params": {
             "message": {
                 "parts": [{"text": "TAMPERED — not the signed message", "mediaType": "text/plain"}],
@@ -284,12 +334,17 @@ def test_auto_with_public_url_rejects_unsigned_regardless_of_caller_ip():
     from gjallar.harness import HarnessConfig
 
     agent = build_agent(
-        name="B", handler=lambda m: "ok",
+        name="B",
+        handler=lambda m: "ok",
         harness=HarnessConfig(signature_mode="auto", public_url="https://bella.example.com"),
     )
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}},
+    }
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 401
     assert resp.json()["error"]["data"]["reason"] == "missing_proof"
@@ -303,8 +358,12 @@ def test_auto_without_public_url_warns_and_allows():
 
     agent = build_agent(name="B", handler=lambda m: "ok")  # auto default, no public_url
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}},
+    }
     assert "result" in client.post("/a2a", json=body).json()
 
 
@@ -314,11 +373,16 @@ def test_strict_without_public_url_is_a_loud_config_error():
     from gjallar import build_agent
     from gjallar.harness import HarnessConfig
 
-    agent = build_agent(name="B", handler=lambda m: "ok",
-                        harness=HarnessConfig(signature_mode="strict"))  # no public_url
+    agent = build_agent(
+        name="B", handler=lambda m: "ok", harness=HarnessConfig(signature_mode="strict")
+    )  # no public_url
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}},
+    }
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 500
     assert resp.json()["error"]["data"]["reason"] == "public_url_required"
@@ -339,8 +403,12 @@ def test_incomplete_claims_rejected_even_with_valid_signature():
     sig = k.sign(jcs_canonical(claims))
     proof = {"claims": claims, "proofValue": base64.urlsafe_b64encode(sig).rstrip(b"=").decode()}
     res = verify_invocation_proof(
-        proof, message="m", task_id="t", agent_did="did:web:x",
-        resolved_key=pub, seen_nonces=set(),
+        proof,
+        message="m",
+        task_id="t",
+        agent_did="did:web:x",
+        resolved_key=pub,
+        seen_nonces=set(),
     )
     assert res.ok is False and "incomplete_claims" in (res.reason or "")
 
@@ -394,9 +462,6 @@ def test_resolve_issuer_key_single_flight_under_concurrency():
     assert results == [raw] * n
 
 
-import contextlib as _contextlib
-
-
 @_contextlib.contextmanager
 def caplog_at(level):
     """Collect gjallar.signing warnings without depending on caplog's
@@ -424,9 +489,7 @@ def caplog_at(level):
 def _did_doc_with_key(raw: bytes, *, doc_id: str | None = None) -> dict:
     u = "u" + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
     doc: dict = {
-        "verificationMethod": [
-            {"type": "Ed25519VerificationKey2020", "publicKeyMultibase": u}
-        ]
+        "verificationMethod": [{"type": "Ed25519VerificationKey2020", "publicKeyMultibase": u}]
     }
     if doc_id is not None:
         doc["id"] = doc_id

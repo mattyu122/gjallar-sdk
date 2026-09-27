@@ -94,7 +94,11 @@ class TestProviderResolution:
     def test_every_registered_provider_resolves(self):
         for provider in PROVIDER_FORMATS:
             assert resolve_format(provider) in (
-                "openai", "openai-responses", "anthropic", "gemini", "bedrock",
+                "openai",
+                "openai-responses",
+                "anthropic",
+                "gemini",
+                "bedrock",
             )
 
     def test_user_named_providers_land_where_expected(self):
@@ -111,7 +115,7 @@ class TestProviderResolution:
             "qwen-max": "openai",
             "moonshot-v1-8k": "openai",
             "kimi-k2": "openai",
-            "abab6.5s-chat": "openai",          # MiniMax's series name
+            "abab6.5s-chat": "openai",  # MiniMax's series name
             "llama-3.3-70b-versatile": "openai",
             "grok-2": "openai",
             "claude-opus-5": "anthropic",
@@ -161,6 +165,7 @@ class TestExecutableFunction:
         assert fn.__name__ == TOOL_NAME
         assert fn.__doc__ and "current conversation" in fn.__doc__
         import inspect
+
         assert list(inspect.signature(fn).parameters) == ["query"]
 
     def test_degrades_to_a_sentence_outside_a_handler(self):
@@ -173,7 +178,10 @@ class TestExecutableFunction:
         from gjallar import history
 
         monkeypatch.setattr(history, "recall_available", lambda: True)
-        def boom(q, **kw): raise RuntimeError("recall endpoint down")
+
+        def boom(q, **kw):
+            raise RuntimeError("recall endpoint down")
+
         monkeypatch.setattr(history, "recall", boom)
         out = recall_tool_function()("anything")
         assert "failed" in out and "current conversation" in out
@@ -182,6 +190,7 @@ class TestExecutableFunction:
 class TestHistoryNamespace:
     def test_reexported_where_developers_already_look(self):
         from gjallar import history
+
         assert history.recall_tool is recall_tool
         assert history.recall_tool_function is recall_tool_function
 
@@ -334,7 +343,6 @@ class TestCrossBuildParity:
         assert ts_registry == PROVIDER_FORMATS
 
 
-
 class TestTheSecondToolIsPinnedAcrossBuildsToo:
     """``ask_for_detail`` (gjallar.needs) is the same tool from both SDKs."""
 
@@ -352,7 +360,10 @@ class TestTheSecondToolIsPinnedAcrossBuildsToo:
     def test_description(self):
         from gjallar.needs import NEED_INPUT_TOOL_DESCRIPTION
 
-        assert _ts_joined_string(self._ts_needs(), "NEED_INPUT_TOOL_DESCRIPTION") == NEED_INPUT_TOOL_DESCRIPTION
+        assert (
+            _ts_joined_string(self._ts_needs(), "NEED_INPUT_TOOL_DESCRIPTION")
+            == NEED_INPUT_TOOL_DESCRIPTION
+        )
 
     def test_schema_fields_and_requirements(self):
         from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA

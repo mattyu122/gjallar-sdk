@@ -14,8 +14,8 @@ Keys match ``SUPPORTED_FRAMEWORKS`` in ``adapters.py``. Public functions
 are re-exported from ``cli`` so existing tests (which import via
 ``gjallar.cli._render_agent_import_block``) keep working.
 """
-from __future__ import annotations
 
+from __future__ import annotations
 
 # Run-anywhere sys.path bootstrap prepended to every rendered import
 # block. Without this, sibling imports (e.g., ``from agent import
@@ -143,7 +143,5 @@ def _render_agent_import_block(framework: str) -> str:
     so the parameter is gone rather than left as an argument no caller can
     fill.
     """
-    body = _AGENT_IMPORT_FALLBACK_BLOCKS.get(
-        framework, _AGENT_IMPORT_FALLBACK_BLOCKS["custom"]
-    )
+    body = _AGENT_IMPORT_FALLBACK_BLOCKS.get(framework, _AGENT_IMPORT_FALLBACK_BLOCKS["custom"])
     return f"{_IMPORT_BOOTSTRAP}\n{body}"

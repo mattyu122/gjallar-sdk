@@ -78,6 +78,7 @@ GITIGNORE = ".env\n__pycache__/\n*.pyc\n.venv/\n"
 # Container + platform manifests
 # ---------------------------------------------------------------------------
 
+
 def dockerfile(entry_file: str) -> str:
     """Generic python:3.12-slim Dockerfile whose CMD runs ``entry_file``.
 
@@ -118,4 +119,3 @@ def env_example(framework: str) -> str:
         lines.append(f"# Read by {framework}'s handler at start-up.")
         lines.extend(f"{key}=" for key in provider_keys)
     return "\n".join(lines) + "\n"
-

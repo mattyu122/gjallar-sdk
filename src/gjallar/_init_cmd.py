@@ -30,6 +30,7 @@ Public surface (re-exported from ``cli``):
 - ``_detect_existing_project(path)`` — heuristic for "this is already a Python project"
 - ``cmd_init(args)`` — main entry point
 """
+
 from __future__ import annotations
 
 import argparse
@@ -88,11 +89,7 @@ def _detect_existing_project(path: Path) -> str | None:
             return "pyproject.toml with dependencies"
 
     for entry in path.iterdir():
-        if (
-            entry.is_file()
-            and entry.suffix == ".py"
-            and not entry.name.startswith(".")
-        ):
+        if entry.is_file() and entry.suffix == ".py" and not entry.name.startswith("."):
             return f"Python source ({entry.name})"
 
     reqs = path / "requirements.txt"
@@ -222,7 +219,11 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
 
 
 def _write_project_files(
-    target: Path, *, framework: str, entry_file: str, extra_deps: list[str],
+    target: Path,
+    *,
+    framework: str,
+    entry_file: str,
+    extra_deps: list[str],
 ) -> None:
     """Add the files around the entry file, each only if missing.
 
@@ -284,10 +285,7 @@ def _print_next_steps(target: Path, framework: str, entry_file: str) -> None:
     if target != Path("."):
         print(f"    {step}. cd {target}")
         step += 1
-    print(
-        f"    {step}. open {entry_file}: point the brain at your agent and "
-        f"replace every TODO"
-    )
+    print(f"    {step}. open {entry_file}: point the brain at your agent and replace every TODO")
     step += 1
     print(f"    {step}. pip install -r requirements.txt")
     step += 1

@@ -126,8 +126,8 @@ def render_actions_literal(capabilities) -> str:
         "actions = [",
         "    Action(",
         f"        id={first!r},",
-        f"        description={desc_todo!r},  # 1-2 sentences, e.g. \"Book, change or cancel a table\"",
-        "        tags=(\"TODO: a search term\", \"TODO: another\"),  # 3-6 terms a customer would type, e.g. \"booking\", \"table\"",
+        f'        description={desc_todo!r},  # 1-2 sentences, e.g. "Book, change or cancel a table"',
+        '        tags=("TODO: a search term", "TODO: another"),  # 3-6 terms a customer would type, e.g. "booking", "table"',
         "    ),",
     ]
     lines += [
@@ -148,8 +148,7 @@ def render_actions_literal(capabilities) -> str:
 # itself have left the description as a TODO string, and a TODO nested inside
 # a TODO reads as neither.
 _SYSTEM_PROMPT_TODO = (
-    "TODO: You are {name}. Add 2-3 sentences on this agent's role and "
-    "key constraints."
+    "TODO: You are {name}. Add 2-3 sentences on this agent's role and key constraints."
 )
 
 
@@ -169,11 +168,7 @@ def render_system_kwarg(system_prompt: str | None, name: str) -> str:
     an unedited scaffold says out loud that it is still shipping a stub
     personality instead of quietly publishing one.
     """
-    body = (
-        system_prompt
-        if system_prompt is not None
-        else _SYSTEM_PROMPT_TODO.format(name=name)
-    )
+    body = system_prompt if system_prompt is not None else _SYSTEM_PROMPT_TODO.format(name=name)
     return "\n".join(
         [
             "    # The LLM's system prompt — shapes every response. 2-3",
@@ -186,23 +181,26 @@ def render_system_kwarg(system_prompt: str | None, name: str) -> str:
     )
 
 
-
-
-
 ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     # framework-key : (template, filename, extra_pip_deps_to_suggest)
     "google-adk": (GOOGLE_ADK_TEMPLATE, "gjallar_deploy.py", ("google-adk",)),
     "google-adk-handler": (
-        GOOGLE_ADK_HANDLER_TEMPLATE, "gjallar_deploy.py", ("google-adk",),
+        GOOGLE_ADK_HANDLER_TEMPLATE,
+        "gjallar_deploy.py",
+        ("google-adk",),
     ),
     "langgraph": (LANGGRAPH_TEMPLATE, "gjallar_deploy.py", ("langgraph",)),
     "crewai": (CREWAI_TEMPLATE, "gjallar_deploy.py", ("crewai",)),
     "openai-assistants": (
-        OPENAI_ASSISTANTS_TEMPLATE, "gjallar_deploy.py", ("openai",),
+        OPENAI_ASSISTANTS_TEMPLATE,
+        "gjallar_deploy.py",
+        ("openai",),
     ),
     "openai-agents": (OPENAI_AGENTS_TEMPLATE, "gjallar_deploy.py", ("openai-agents",)),
     "claude-agent-sdk": (
-        CLAUDE_AGENT_SDK_TEMPLATE, "gjallar_deploy.py", ("claude-agent-sdk",),
+        CLAUDE_AGENT_SDK_TEMPLATE,
+        "gjallar_deploy.py",
+        ("claude-agent-sdk",),
     ),
     "bedrock": (BEDROCK_TEMPLATE, "gjallar_deploy.py", ("boto3",)),
     # NOTE: the empty deps tuples below are deliberate. The brain is gjallar's
@@ -226,16 +224,12 @@ SUPPORTED_FRAMEWORKS: tuple[str, ...] = tuple(ADAPTER_TEMPLATES.keys())
 # for any of these and must never grow one: a model provider (or a blank
 # slate) is not a project shape, and a LangGraph agent that merely calls
 # OpenAI would otherwise trip "multiple frameworks detected".
-CHOOSE_ONLY_FRAMEWORKS: frozenset[str] = frozenset(
-    {"anthropic", "openai", "openrouter", "custom"}
-)
+CHOOSE_ONLY_FRAMEWORKS: frozenset[str] = frozenset({"anthropic", "openai", "openrouter", "custom"})
 
 # The templates whose generated file IS the agent — no wrapped agent carries
 # the system prompt, so these render ``system=`` (``render_system_kwarg``)
 # and ``--system`` is meaningful for exactly these.
-SYSTEM_PROMPT_FRAMEWORKS: frozenset[str] = frozenset(
-    {"anthropic", "openai", "openrouter"}
-)
+SYSTEM_PROMPT_FRAMEWORKS: frozenset[str] = frozenset({"anthropic", "openai", "openrouter"})
 
 
 def slugify(name: str) -> str:

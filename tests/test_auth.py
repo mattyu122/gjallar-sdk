@@ -1,10 +1,11 @@
 """Tests for the SDK device-code auth module."""
+
 from __future__ import annotations
 
 import json
 import os
 import stat
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -34,7 +35,7 @@ def _make_token(*, expires_in_s: int = 30 * 24 * 3600) -> auth.AuthToken:
     return auth.AuthToken(
         access_token="ah_access_fake",
         refresh_token="ahr_refresh_fake",
-        expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in_s),
+        expires_at=datetime.now(UTC) + timedelta(seconds=expires_in_s),
         account_id="00000000-0000-0000-0000-000000000001",
         email="user@example.com",
     )
@@ -73,7 +74,8 @@ def test_save_load_round_trip(tmp_path, monkeypatch):
     assert loaded.email == token.email
     # Compare expires_at via timestamp to side-step microsecond serialization
     assert loaded.expires_at.timestamp() == pytest.approx(
-        token.expires_at.timestamp(), abs=1.0,
+        token.expires_at.timestamp(),
+        abs=1.0,
     )
 
 
@@ -131,25 +133,31 @@ def test_device_login_happy_path(tmp_path, monkeypatch):
 
     calls = []
 
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    expires_at = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
     def fake_post(url, *, json, timeout):
         calls.append((url, json))
         if url.endswith("/api/v1/sdk/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc_fake",
-                "user_code": "AB12-CD34",
-                "verification_uri": "http://localhost:5173/cli-auth",
-                "expires_in_s": 600,
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc_fake",
+                    "user_code": "AB12-CD34",
+                    "verification_uri": "http://localhost:5173/cli-auth",
+                    "expires_in_s": 600,
+                },
+            )
         if url.endswith("/api/v1/sdk/auth/token"):
-            return _make_fake_response(200, {
-                "access_token": "ah_access_fake",
-                "refresh_token": "ahr_refresh_fake",
-                "expires_at": expires_at,
-                "account_id": "00000000-0000-0000-0000-000000000001",
-                "email": "user@example.com",
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "access_token": "ah_access_fake",
+                    "refresh_token": "ahr_refresh_fake",
+                    "expires_at": expires_at,
+                    "account_id": "00000000-0000-0000-0000-000000000001",
+                    "email": "user@example.com",
+                },
+            )
         raise AssertionError(f"unexpected url {url}")
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -165,7 +173,9 @@ def test_device_login_happy_path(tmp_path, monkeypatch):
 
 
 def test_device_login_opens_browser_with_code_prefilled(
-    tmp_path, monkeypatch, _no_real_browser,
+    tmp_path,
+    monkeypatch,
+    _no_real_browser,
 ):
     """``device_login`` should auto-open the browser at the verification
     URI with ``?code=<user_code>`` appended, so the /cli-auth page
@@ -173,21 +183,29 @@ def test_device_login_opens_browser_with_code_prefilled(
     polling loop in the terminal does the rest.
     """
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    expires_at = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
     def fake_post(url, *, json, timeout):
         if url.endswith("/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc_fake",
-                "user_code": "WXYZ-1234",
-                "verification_uri": "https://gjallar.io/cli-auth",
-                "expires_in_s": 600,
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc_fake",
+                    "user_code": "WXYZ-1234",
+                    "verification_uri": "https://gjallar.io/cli-auth",
+                    "expires_in_s": 600,
+                },
+            )
         if url.endswith("/auth/token"):
-            return _make_fake_response(200, {
-                "access_token": "a", "refresh_token": "r",
-                "expires_at": expires_at, "account_id": "uuid",
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "access_token": "a",
+                    "refresh_token": "r",
+                    "expires_at": expires_at,
+                    "account_id": "uuid",
+                },
+            )
         raise AssertionError(url)
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -209,22 +227,31 @@ def test_device_login_survives_browser_open_failure(tmp_path, monkeypatch):
 
     def boom(*_a, **_kw):
         raise OSError("no DISPLAY")
+
     monkeypatch.setattr("webbrowser.open", boom)
 
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    expires_at = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
     def fake_post(url, *, json, timeout):
         if url.endswith("/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc",
-                "user_code": "AAAA-BBBB",
-                "verification_uri": "https://gjallar.io/cli-auth",
-                "expires_in_s": 600,
-            })
-        return _make_fake_response(200, {
-            "access_token": "a", "refresh_token": "r",
-            "expires_at": expires_at, "account_id": "uuid",
-        })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc",
+                    "user_code": "AAAA-BBBB",
+                    "verification_uri": "https://gjallar.io/cli-auth",
+                    "expires_in_s": 600,
+                },
+            )
+        return _make_fake_response(
+            200,
+            {
+                "access_token": "a",
+                "refresh_token": "r",
+                "expires_at": expires_at,
+                "account_id": "uuid",
+            },
+        )
 
     monkeypatch.setattr("httpx.post", fake_post)
     # Must NOT raise — the canonical URL/code is still printed for the
@@ -235,37 +262,53 @@ def test_device_login_survives_browser_open_failure(tmp_path, monkeypatch):
 
 def test_with_code_query_appends_param():
     """Plain URI gets ``?code=``; URI with existing query string gets ``&code=``."""
-    assert auth._with_code_query(
-        "https://gjallar.io/cli-auth", "WXYZ-1234",
-    ) == "https://gjallar.io/cli-auth?code=WXYZ-1234"
-    assert auth._with_code_query(
-        "https://gjallar.io/cli-auth?tenant=acme", "WXYZ-1234",
-    ) == "https://gjallar.io/cli-auth?tenant=acme&code=WXYZ-1234"
+    assert (
+        auth._with_code_query(
+            "https://gjallar.io/cli-auth",
+            "WXYZ-1234",
+        )
+        == "https://gjallar.io/cli-auth?code=WXYZ-1234"
+    )
+    assert (
+        auth._with_code_query(
+            "https://gjallar.io/cli-auth?tenant=acme",
+            "WXYZ-1234",
+        )
+        == "https://gjallar.io/cli-auth?tenant=acme&code=WXYZ-1234"
+    )
 
 
 def test_device_login_polls_until_authorized(tmp_path, monkeypatch):
     """First poll returns 400 (pending), second returns 200."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    expires_at = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    expires_at = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
     poll_count = [0]
 
     def fake_post(url, *, json, timeout):
         if url.endswith("/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc",
-                "user_code": "X",
-                "verification_uri": "x",
-                "expires_in_s": 600,
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc",
+                    "user_code": "X",
+                    "verification_uri": "x",
+                    "expires_in_s": 600,
+                },
+            )
         if url.endswith("/auth/token"):
             poll_count[0] += 1
             if poll_count[0] == 1:
                 return _make_fake_response(400, {"detail": "authorization_pending"})
-            return _make_fake_response(200, {
-                "access_token": "ah_a", "refresh_token": "ah_r",
-                "expires_at": expires_at, "account_id": "uuid",
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "access_token": "ah_a",
+                    "refresh_token": "ah_r",
+                    "expires_at": expires_at,
+                    "account_id": "uuid",
+                },
+            )
         raise AssertionError(url)
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -280,12 +323,15 @@ def test_device_login_handles_expired_code(tmp_path, monkeypatch):
 
     def fake_post(url, *, json, timeout):
         if url.endswith("/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc",
-                "user_code": "X",
-                "verification_uri": "x",
-                "expires_in_s": 600,
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc",
+                    "user_code": "X",
+                    "verification_uri": "x",
+                    "expires_in_s": 600,
+                },
+            )
         return _make_fake_response(410, {"detail": "device_code_expired"})
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -312,12 +358,15 @@ def test_device_login_timeout_when_user_never_authorizes(tmp_path, monkeypatch):
 
     def fake_post(url, *, json, timeout):
         if url.endswith("/auth/device"):
-            return _make_fake_response(200, {
-                "device_code": "dc",
-                "user_code": "X",
-                "verification_uri": "x",
-                "expires_in_s": 0,  # immediate timeout
-            })
+            return _make_fake_response(
+                200,
+                {
+                    "device_code": "dc",
+                    "user_code": "X",
+                    "verification_uri": "x",
+                    "expires_in_s": 0,  # immediate timeout
+                },
+            )
         return _make_fake_response(400, {"detail": "authorization_pending"})
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -351,18 +400,21 @@ def test_refresh_if_needed_rotates_when_near_expiry(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     near_token = _make_token(expires_in_s=60 * 60)  # 1 hour — within lead
 
-    new_expires = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+    new_expires = (datetime.now(UTC) + timedelta(days=30)).isoformat()
 
     def fake_post(url, *, json, timeout):
         assert url.endswith("/auth/refresh")
         assert json["refresh_token"] == near_token.refresh_token
-        return _make_fake_response(200, {
-            "access_token": "ah_new",
-            "refresh_token": "ahr_new",
-            "expires_at": new_expires,
-            "account_id": near_token.account_id,
-            "email": near_token.email,
-        })
+        return _make_fake_response(
+            200,
+            {
+                "access_token": "ah_new",
+                "refresh_token": "ahr_new",
+                "expires_at": new_expires,
+                "account_id": near_token.account_id,
+                "email": near_token.email,
+            },
+        )
 
     monkeypatch.setattr("httpx.post", fake_post)
     rotated = auth.refresh_if_needed(near_token)

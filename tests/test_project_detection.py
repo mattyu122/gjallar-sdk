@@ -39,17 +39,16 @@ def test_detect_google_adk_from_import(tmp_path):
 
 def test_detect_langgraph_from_pyproject_pep621(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "x"\nversion = "0.1"\n'
-        'dependencies = ["langgraph>=0.2", "httpx"]\n'
+        '[project]\nname = "x"\nversion = "0.1"\ndependencies = ["langgraph>=0.2", "httpx"]\n'
     )
     assert detect_frameworks(tmp_path) == ["langgraph"]
 
 
 def test_detect_langgraph_from_pyproject_poetry(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        "[tool.poetry]\nname = \"x\"\n"
+        '[tool.poetry]\nname = "x"\n'
         "[tool.poetry.dependencies]\n"
-        "python = \"^3.11\"\nlanggraph = \"^0.2\"\n"
+        'python = "^3.11"\nlanggraph = "^0.2"\n'
     )
     assert detect_frameworks(tmp_path) == ["langgraph"]
 
@@ -63,9 +62,7 @@ def test_detect_crewai_from_setup_py(tmp_path):
 
 
 def test_detect_crewai_from_pipfile(tmp_path):
-    (tmp_path / "Pipfile").write_text(
-        '[packages]\ncrewai = "*"\nrequests = "*"\n'
-    )
+    (tmp_path / "Pipfile").write_text('[packages]\ncrewai = "*"\nrequests = "*"\n')
     assert detect_frameworks(tmp_path) == ["crewai"]
 
 
@@ -97,17 +94,14 @@ def test_bedrock_requires_agent_runtime_usage(tmp_path):
     """``boto3`` alone is too broad — any AWS code would mis-template. Confirm
     the bedrock-agent-runtime client is used."""
     (tmp_path / "requirements.txt").write_text("boto3>=1.34\n")
-    (tmp_path / "agent.py").write_text(
-        "import boto3\nclient = boto3.client('s3')\n"
-    )
+    (tmp_path / "agent.py").write_text("import boto3\nclient = boto3.client('s3')\n")
     assert detect_frameworks(tmp_path) == []
 
 
 def test_bedrock_detected_when_agent_runtime_client_used(tmp_path):
     (tmp_path / "requirements.txt").write_text("boto3>=1.34\n")
     (tmp_path / "agent.py").write_text(
-        "import boto3\n"
-        "client = boto3.client('bedrock-agent-runtime', region_name='us-east-1')\n"
+        "import boto3\nclient = boto3.client('bedrock-agent-runtime', region_name='us-east-1')\n"
     )
     assert detect_frameworks(tmp_path) == ["bedrock"]
 
@@ -143,8 +137,7 @@ def test_ambiguous_project_returns_all_matches(tmp_path):
 def test_no_detector_targets_a_choose_only_framework():
     detector_names = {name for name, _ in _DETECTORS}
     assert detector_names.isdisjoint(CHOOSE_ONLY_FRAMEWORKS), (
-        f"detectors exist for choose-only keys: "
-        f"{sorted(detector_names & CHOOSE_ONLY_FRAMEWORKS)}"
+        f"detectors exist for choose-only keys: {sorted(detector_names & CHOOSE_ONLY_FRAMEWORKS)}"
     )
     assert set(SUPPORTED_FRAMEWORKS) >= CHOOSE_ONLY_FRAMEWORKS
     assert {"anthropic", "openai", "openrouter", "custom"} <= CHOOSE_ONLY_FRAMEWORKS
@@ -153,13 +146,9 @@ def test_no_detector_targets_a_choose_only_framework():
 def test_openai_and_anthropic_deps_do_not_make_a_langgraph_project_ambiguous(tmp_path):
     """The ``openai`` table key must not turn a plain ``openai`` dependency
     into a second detected framework."""
-    (tmp_path / "requirements.txt").write_text(
-        "langgraph>=0.2\nopenai>=1.50\nanthropic>=0.40\n"
-    )
+    (tmp_path / "requirements.txt").write_text("langgraph>=0.2\nopenai>=1.50\nanthropic>=0.40\n")
     (tmp_path / "graph.py").write_text(
-        "from langgraph.graph import StateGraph\n"
-        "from openai import OpenAI\n"
-        "import anthropic\n"
+        "from langgraph.graph import StateGraph\nfrom openai import OpenAI\nimport anthropic\n"
     )
     assert detect_frameworks(tmp_path) == ["langgraph"]
 
@@ -241,17 +230,14 @@ def test_detect_from_nested_manifest_one_level_deep(tmp_path):
     """A monorepo with apps/voyager/requirements.txt invoked from the root
     should still find the dep — depth-1 manifest scanning."""
     (tmp_path / "apps" / "voyager").mkdir(parents=True)
-    (tmp_path / "apps" / "voyager" / "requirements.txt").write_text(
-        "google-adk>=0.2.0\n"
-    )
+    (tmp_path / "apps" / "voyager" / "requirements.txt").write_text("google-adk>=0.2.0\n")
     assert detect_frameworks(tmp_path) == ["google-adk"]
 
 
 def test_detect_from_nested_manifest_two_levels_deep(tmp_path):
     (tmp_path / "services" / "agents" / "voyager").mkdir(parents=True)
     (tmp_path / "services" / "agents" / "voyager" / "pyproject.toml").write_text(
-        '[project]\nname = "voyager"\nversion = "0.1"\n'
-        'dependencies = ["langgraph>=0.2"]\n'
+        '[project]\nname = "voyager"\nversion = "0.1"\ndependencies = ["langgraph>=0.2"]\n'
     )
     assert detect_frameworks(tmp_path) == ["langgraph"]
 
@@ -263,8 +249,7 @@ def test_does_not_descend_into_skip_dirs_for_manifests(tmp_path):
     vendored = tmp_path / ".venv" / "lib" / "site-packages" / "some_pkg"
     vendored.mkdir(parents=True)
     (vendored / "pyproject.toml").write_text(
-        '[project]\nname = "spurious"\n'
-        'dependencies = ["crewai>=0.30", "langgraph>=0.2"]\n'
+        '[project]\nname = "spurious"\ndependencies = ["crewai>=0.30", "langgraph>=0.2"]\n'
     )
     # No user-level manifest mentions any framework.
     assert detect_frameworks(tmp_path) == []
@@ -316,11 +301,7 @@ def test_detect_from_poetry_lock(tmp_path):
 
 def test_detect_from_uv_lock(tmp_path):
     """uv.lock uses the same [[package]] schema as poetry.lock."""
-    (tmp_path / "uv.lock").write_text(
-        "[[package]]\n"
-        'name = "langgraph"\n'
-        'version = "0.2.0"\n'
-    )
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "langgraph"\nversion = "0.2.0"\n')
     assert detect_frameworks(tmp_path) == ["langgraph"]
 
 
@@ -354,18 +335,14 @@ def test_does_not_false_positive_on_prose_in_docstring(tmp_path):
 
 
 def test_does_not_false_positive_on_string_error_message(tmp_path):
-    (tmp_path / "errors.py").write_text(
-        'ERROR_MSG = "import crewai not allowed in this layer"\n'
-    )
+    (tmp_path / "errors.py").write_text('ERROR_MSG = "import crewai not allowed in this layer"\n')
     assert detect_frameworks(tmp_path) == []
 
 
 def test_detects_indented_import(tmp_path):
     """Imports inside functions / conditional blocks must still be detected."""
     (tmp_path / "agent.py").write_text(
-        "def make_agent():\n"
-        "    from google.adk.agents import LlmAgent\n"
-        "    return LlmAgent()\n"
+        "def make_agent():\n    from google.adk.agents import LlmAgent\n    return LlmAgent()\n"
     )
     assert detect_frameworks(tmp_path) == ["google-adk"]
 
@@ -391,19 +368,21 @@ def test_deps_only_detection_skips_source_pass(tmp_path):
     a detector if it were read — and asserting we get only the deps-based
     detections."""
     (tmp_path / "requirements.txt").write_text(
-        "google-adk>=0.2\nlanggraph>=0.2\ncrewai>=0.30\n"
-        "openai>=1.50\nboto3>=1.34\n"
+        "google-adk>=0.2\nlanggraph>=0.2\ncrewai>=0.30\nopenai>=1.50\nboto3>=1.34\n"
     )
     # Source has assistants + bedrock-agent-runtime usage. Should still
     # contribute to detection since deps alone won't satisfy the openai-
     # assistants + bedrock detectors (they require src signal too).
     (tmp_path / "extra.py").write_text(
-        "client.beta.threads.create()\n"
-        "boto3.client('bedrock-agent-runtime')\n"
+        "client.beta.threads.create()\nboto3.client('bedrock-agent-runtime')\n"
     )
     result = detect_frameworks(tmp_path)
     assert set(result) == {
-        "google-adk", "langgraph", "crewai", "openai-assistants", "bedrock",
+        "google-adk",
+        "langgraph",
+        "crewai",
+        "openai-assistants",
+        "bedrock",
     }
 
 
@@ -414,8 +393,7 @@ def test_streaming_stops_early_once_all_detectors_fired(tmp_path):
     (tmp_path / "first.py").write_text("from google.adk.agents import LlmAgent\n")
     for i in range(50):
         (tmp_path / f"filler_{i}.py").write_text(
-            f"# placeholder file {i} with no framework imports\n"
-            "x = 1\n"
+            f"# placeholder file {i} with no framework imports\nx = 1\n"
         )
     assert detect_frameworks(tmp_path) == ["google-adk"]
 
@@ -434,7 +412,9 @@ def _args(**kw):
         capabilities="things",
         out=None,
         force=False,
-        dir=None, force_new=False, provider=None,
+        dir=None,
+        force_new=False,
+        provider=None,
     )
     defaults.update(kw)
 
@@ -472,9 +452,7 @@ def test_cmd_init_auto_detects_crewai(tmp_path, monkeypatch, capsys):
     assert "detected: crewai" in capsys.readouterr().out
 
 
-def test_scaffold_asks_for_the_framework_when_nothing_is_detected(
-    tmp_path, monkeypatch, capsys
-):
+def test_scaffold_asks_for_the_framework_when_nothing_is_detected(tmp_path, monkeypatch, capsys):
     """Behaviour change: the second scaffolder printed "no framework
     auto-detected, using 'custom'" and wrote the blank-slate template. The
     merged command asks,
@@ -503,9 +481,7 @@ def test_scaffold_asks_for_the_framework_when_nothing_is_detected(
     assert "TODO: replace with your agent invocation" in text
 
 
-def test_cmd_init_refuses_to_guess_on_ambiguous_detection(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_init_refuses_to_guess_on_ambiguous_detection(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2\nlanggraph>=0.2\n")
     assert cli.cmd_init(_args()) == 1
@@ -545,15 +521,12 @@ def test_cmd_init_explicit_flag_overrides_detection(tmp_path, monkeypatch, capsy
     # And we should NOT print a "detected" line when the flag was explicit
     out = capsys.readouterr().out
     framework_lines = [
-        ln for ln in out.splitlines()
-        if "detected:" in ln and "Python project detected" not in ln
+        ln for ln in out.splitlines() if "detected:" in ln and "Python project detected" not in ln
     ]
     assert framework_lines == [], framework_lines
 
 
-def test_cmd_init_explicit_flag_still_rejects_unknown_framework(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_init_explicit_flag_still_rejects_unknown_framework(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_init(_args(framework="bogus")) == 1
     assert "unknown framework" in capsys.readouterr().out
@@ -807,9 +780,7 @@ def test_adk_shape_unknown_when_non_adk_class_ends_in_agent(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_cmd_init_auto_detects_google_adk_handler_for_voyager_shape(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_init_auto_detects_google_adk_handler_for_voyager_shape(tmp_path, monkeypatch, capsys):
     """End-to-end Voyager regression: auto-detection picks
     google-adk-handler when the project exports a callable but no
     module-level Agent. The generated file should NOT contain
@@ -830,18 +801,14 @@ def test_cmd_init_auto_detects_google_adk_handler_for_voyager_shape(
     assert cli.cmd_init(_args()) == 0
     text = (tmp_path / "gjallar_deploy.py").read_text()
     # The Voyager-breaking line: should NOT be present.
-    assert "Runner(" not in text, (
-        "google-adk-handler template must not build a second Runner"
-    )
+    assert "Runner(" not in text, "google-adk-handler template must not build a second Runner"
     # The passthrough should be there.
     assert "brain=my_agent" in text
     out = capsys.readouterr().out
     assert "detected: google-adk-handler" in out
 
 
-def test_cmd_init_auto_detects_google_adk_for_standard_shape(
-    tmp_path, monkeypatch, capsys
-):
+def test_cmd_init_auto_detects_google_adk_for_standard_shape(tmp_path, monkeypatch, capsys):
     """When the project HAS a module-level Agent, auto-detection picks
     plain google-adk (Runner-wrap template), not the handler variant."""
     monkeypatch.chdir(tmp_path)
@@ -859,17 +826,18 @@ def test_cmd_init_auto_detects_google_adk_for_standard_shape(
     # Look at the specific "detected:" line, not the override-hint
     # line (which always lists every supported framework).
     detection_line = next(
-        (line for line in out.splitlines()
-         if "detected:" in line and "Python project detected" not in line),
+        (
+            line
+            for line in out.splitlines()
+            if "detected:" in line and "Python project detected" not in line
+        ),
         "",
     )
     assert "detected: google-adk" in detection_line
     assert "google-adk-handler" not in detection_line
 
 
-def test_cmd_init_explicit_google_adk_handler_flag_works(
-    tmp_path, monkeypatch
-):
+def test_cmd_init_explicit_google_adk_handler_flag_works(tmp_path, monkeypatch):
     """Explicit --framework google-adk-handler works even with no source code."""
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_init(_args(framework="google-adk-handler")) == 0

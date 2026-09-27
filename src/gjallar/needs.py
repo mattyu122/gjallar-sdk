@@ -39,9 +39,7 @@ KINDS = ("value", "choice", "confirm")
 SOURCES = ("user_confirmed", "request", "prior_answer")
 
 _FIELD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_CONTROL_RE = re.compile(
-    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩﻿]"
-)
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩﻿]")
 
 
 @dataclass(frozen=True)
@@ -79,7 +77,9 @@ class Need:
         cleaned = (_clean(x, MAX_OPTION_CHARS) for x in self.options)
         options = tuple(o for o in cleaned if o)
         if self.kind == "confirm" and len(options) != 2:
-            raise ValueError("need_input: a confirm needs exactly two options, [affirmative, negative]")
+            raise ValueError(
+                "need_input: a confirm needs exactly two options, [affirmative, negative]"
+            )
         object.__setattr__(self, "question", question)
         object.__setattr__(self, "options", options)
 
@@ -156,7 +156,9 @@ def need_input(
     the wire: ``field`` is a slug, ``question`` one line of at most 200
     characters, at most 6 options of 60, a ``confirm`` exactly two.
     """
-    return NeedInput(needs=(Need(field_name, question, kind, tuple(options), required, allow_free_text),))
+    return NeedInput(
+        needs=(Need(field_name, question, kind, tuple(options), required, allow_free_text),)
+    )
 
 
 # -- what Gjallar sends back ------------------------------------------------
@@ -356,5 +358,5 @@ def parse_marked(reply: str) -> NeedInput | None:
     lines are ignored; a reply with no well-formed marker is plain text."""
     lines = (line.strip() for line in (reply or "").splitlines())
     return needs_from_tool_calls(
-        line[len(NEED_MARKER):] for line in lines if line.startswith(NEED_MARKER)
+        line[len(NEED_MARKER) :] for line in lines if line.startswith(NEED_MARKER)
     )

@@ -98,7 +98,9 @@ def check_agent(
             context_id=None,
         )
         resp = httpx.post(
-            f"{base}/a2a", json=a2a_req, timeout=30,
+            f"{base}/a2a",
+            json=a2a_req,
+            timeout=30,
             headers=a2a_wire.version_headers(),
         )
         assert resp.status_code == 200, f"HTTP {resp.status_code}"

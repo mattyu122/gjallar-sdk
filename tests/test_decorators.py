@@ -33,7 +33,7 @@ def test_at_agent_on_invoke_legacy_shape_still_works():
     """@agent.on_invoke supports the (InvokeRequest) -> InvokeResponse
     signature for older agents. Still alive in 0.8.0 because it's a
     distinct shape, not a deprecation of a server-side concept."""
-    from gjallar.models import InvokeRequest, InvokeResponse, AgentContext
+    from gjallar.models import AgentContext, InvokeRequest, InvokeResponse
 
     agent = GjallarAgent(name="Test")
 
@@ -45,7 +45,9 @@ def test_at_agent_on_invoke_legacy_shape_still_works():
     assert result == "got: hello"
 
 
-@pytest.mark.parametrize("removed_attr", ["signal", "evaluate", "report", "on_signal", "on_evaluate", "on_report"])
+@pytest.mark.parametrize(
+    "removed_attr", ["signal", "evaluate", "report", "on_signal", "on_evaluate", "on_report"]
+)
 def test_removed_decorators_no_longer_exist(removed_attr):
     """Regression: these were deprecated in 0.4.0 and removed in 0.8.0.
     Accessing them on a fresh GjallarAgent must raise AttributeError so users

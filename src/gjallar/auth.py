@@ -11,8 +11,10 @@ Public API:
   - logout(token) -> LogoutResult           — call server revoke + delete file
   - AuthToken dataclass                     — frozen, holds the 5 fields
 """
+
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -20,7 +22,7 @@ import socket
 import time
 import webbrowser
 from dataclasses import dataclass
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlencode
@@ -30,8 +32,8 @@ import httpx
 from gjallar._api_base import _api_base as _resolve_api_base
 
 DEFAULT_POLL_INTERVAL_S: Final = 2.0
-DEFAULT_DEVICE_TTL_S: Final = 600       # server gives 10 min
-REFRESH_LEAD_S: Final = 24 * 3600       # refresh if <1 day from expiry
+DEFAULT_DEVICE_TTL_S: Final = 600  # server gives 10 min
+REFRESH_LEAD_S: Final = 24 * 3600  # refresh if <1 day from expiry
 HTTP_TIMEOUT_S: Final = 10.0
 
 
@@ -205,10 +207,8 @@ def delete_token() -> None:
     """Remove the local credentials file (used by logout). No-op if absent."""
     path = _credentials_path()
     if path.is_file():
-        try:
+        with contextlib.suppress(OSError):
             path.unlink()
-        except OSError:
-            pass
 
 
 # ---------------------------------------------------------------------------
@@ -219,12 +219,12 @@ def delete_token() -> None:
 def _parse_expires_at(raw: object) -> datetime:
     """Coerce a server-returned expires_at value (string or datetime) into UTC dt."""
     if isinstance(raw, datetime):
-        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+        return raw if raw.tzinfo else raw.replace(tzinfo=UTC)
     if isinstance(raw, str):
         # Accept ISO-8601 with or without trailing Z
         normalized = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
         dt = datetime.fromisoformat(normalized)
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
     raise AuthError(
         "malformed-response",
         f"expires_at has unexpected type {type(raw).__name__}",

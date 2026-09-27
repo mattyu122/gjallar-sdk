@@ -11,6 +11,7 @@ Each template is a plain ``str`` with ``{placeholder}`` slots filled by
 ``adapters.render_adapter_source``. None is an f-string: the generated code
 is full of braces, and interpolating at definition time would fight them.
 """
+
 from __future__ import annotations
 
 # Design note (0.8.0a4, amended when the two scaffolders merged): these

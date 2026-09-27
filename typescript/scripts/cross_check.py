@@ -31,7 +31,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 
@@ -121,7 +120,9 @@ def main() -> int:
         print("strict signature gate (api signer → node agent)")
         task_id = str(uuid.uuid4())
         proof = svc.sign_invocation_for_message(
-            endpoint_url=PUBLIC_URL, message=TEXT, task_id=task_id,
+            endpoint_url=PUBLIC_URL,
+            message=TEXT,
+            task_id=task_id,
         )
         signed = build_a2a_message_send_body(
             message=TEXT,
@@ -131,8 +132,11 @@ def main() -> int:
             gjallar_meta={"invocationProof": proof},
         )
         r = httpx.post(f"{base}/a2a", json=signed, timeout=10)
-        check("signed envelope accepted (200)", r.status_code == 200,
-              f"HTTP {r.status_code}: {r.text[:200]}")
+        check(
+            "signed envelope accepted (200)",
+            r.status_code == 200,
+            f"HTTP {r.status_code}: {r.text[:200]}",
+        )
         if r.status_code == 200:
             rpc = r.json()
             text = "".join(
@@ -146,8 +150,9 @@ def main() -> int:
             check("result.taskId echoed", rpc["result"].get("taskId") == task_id)
 
         replay = httpx.post(f"{base}/a2a", json=signed, timeout=10)
-        check("replayed proof rejected (401)", replay.status_code == 401,
-              f"HTTP {replay.status_code}")
+        check(
+            "replayed proof rejected (401)", replay.status_code == 401, f"HTTP {replay.status_code}"
+        )
 
         unsigned = build_a2a_message_send_body(
             message=TEXT,
@@ -157,17 +162,24 @@ def main() -> int:
             gjallar_meta={},
         )
         ru = httpx.post(f"{base}/a2a", json=unsigned, timeout=10)
-        reason = (ru.json().get("error", {}).get("data", {}) or {}).get("reason") \
-            if ru.headers.get("content-type", "").startswith("application/json") else None
-        check("unsigned rejected (401, missing_proof)",
-              ru.status_code == 401 and reason == "missing_proof",
-              f"HTTP {ru.status_code}, reason={reason!r}")
+        reason = (
+            (ru.json().get("error", {}).get("data", {}) or {}).get("reason")
+            if ru.headers.get("content-type", "").startswith("application/json")
+            else None
+        )
+        check(
+            "unsigned rejected (401, missing_proof)",
+            ru.status_code == 401 and reason == "missing_proof",
+            f"HTTP {ru.status_code}, reason={reason!r}",
+        )
 
         # ── 3. self-eval routing ──────────────────────────────────────────
         print("self-eval routing")
         eval_task = str(uuid.uuid4())
         eval_proof = svc.sign_invocation_for_message(
-            endpoint_url=PUBLIC_URL, message="<<<eval prompt>>>", task_id=eval_task,
+            endpoint_url=PUBLIC_URL,
+            message="<<<eval prompt>>>",
+            task_id=eval_task,
         )
         eval_body = build_a2a_message_send_body(
             message="<<<eval prompt>>>",
@@ -177,20 +189,29 @@ def main() -> int:
             gjallar_meta={"intent": "self_evaluate", "invocationProof": eval_proof},
         )
         re_ = httpx.post(f"{base}/a2a", json=eval_body, timeout=10)
-        eval_text = "".join(
-            p.get("text", "")
-            for a in re_.json().get("result", {}).get("artifacts", [])
-            for p in a.get("parts", [])
-        ) if re_.status_code == 200 else ""
-        check("intent=self_evaluate routed to eval handler",
-              eval_text == "EVAL_HANDLER", f"HTTP {re_.status_code}: {eval_text[:100]}")
+        eval_text = (
+            "".join(
+                p.get("text", "")
+                for a in re_.json().get("result", {}).get("artifacts", [])
+                for p in a.get("parts", [])
+            )
+            if re_.status_code == 200
+            else ""
+        )
+        check(
+            "intent=self_evaluate routed to eval handler",
+            eval_text == "EVAL_HANDLER",
+            f"HTTP {re_.status_code}: {eval_text[:100]}",
+        )
 
         # ── 4. direct shape guarded ───────────────────────────────────────
         print("direct shape")
         rd = httpx.post(f"{base}/a2a", json={"message": "hi"}, timeout=10)
-        check("unsigned direct form rejected (401, missing_proof)",
-              rd.status_code == 401 and rd.json().get("reason") == "missing_proof",
-              f"HTTP {rd.status_code}: {rd.text[:150]}")
+        check(
+            "unsigned direct form rejected (401, missing_proof)",
+            rd.status_code == 401 and rd.json().get("reason") == "missing_proof",
+            f"HTTP {rd.status_code}: {rd.text[:150]}",
+        )
     finally:
         proc.kill()
         err = proc.stderr.read() if proc.stderr else ""

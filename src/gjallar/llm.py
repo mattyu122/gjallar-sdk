@@ -142,7 +142,8 @@ def openai(
             if ask_for_details:
                 functions = [
                     c.get("function") or {}
-                    for c in (reply.get("tool_calls") or []) if isinstance(c, dict)
+                    for c in (reply.get("tool_calls") or [])
+                    if isinstance(c, dict)
                 ]
                 needed = needs_from_tool_calls(
                     f.get("arguments") for f in functions if f.get("name") == NEED_INPUT_TOOL_NAME

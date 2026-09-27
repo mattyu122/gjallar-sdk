@@ -156,7 +156,6 @@ def normalize_capabilities(items) -> list[dict]:
             card.append(entry)
             continue
         raise TypeError(
-            f"capability must be str/dict/CapabilitySpec/Capability, "
-            f"got {type(c).__name__}"
+            f"capability must be str/dict/CapabilitySpec/Capability, got {type(c).__name__}"
         )
     return card

@@ -506,8 +506,11 @@ def test_build_agent_accepts_security_kwargs():
     from gjallar import build_agent
 
     agent = build_agent(
-        name="B", handler=lambda m: "ok",
-        signature_mode="open", rate_limit="10/min", max_message_bytes=1000,
+        name="B",
+        handler=lambda m: "ok",
+        signature_mode="open",
+        rate_limit="10/min",
+        max_message_bytes=1000,
     )
     assert agent._harness_config.signature_mode == "open"
     assert agent._harness_config.rate_limit == "10/min"
@@ -540,9 +543,7 @@ def test_build_agent_public_url_flows_into_harness_config():
     """public_url is how signature_mode='auto' reaches strict; without this
     kwarg the flagship serve()/build_agent() path could never enable
     enforcement, and guide 05's serve(public_url=...) snippet raised TypeError."""
-    agent = build_agent(
-        name="P", handler=_sync_handler, public_url="https://p.example.com"
-    )
+    agent = build_agent(name="P", handler=_sync_handler, public_url="https://p.example.com")
     assert agent._harness_config.public_url == "https://p.example.com"
 
 
@@ -625,9 +626,7 @@ def test_public_url_env_empty_string_counts_as_unset(monkeypatch):
 def test_explicit_public_url_kwarg_beats_env(monkeypatch):
     monkeypatch.setenv("GJALLAR_PUBLIC_URL", "https://env.example.com")
     with _gjallar_log_records() as records:
-        agent = build_agent(
-            name="E", handler=_sync_handler, public_url="https://kwarg.example.com"
-        )
+        agent = build_agent(name="E", handler=_sync_handler, public_url="https://kwarg.example.com")
     assert agent._harness_config.public_url == "https://kwarg.example.com"
     assert not any("GJALLAR_PUBLIC_URL" in r.getMessage() for r in records), (
         "the env must not be consulted, let alone logged, when a kwarg is given"

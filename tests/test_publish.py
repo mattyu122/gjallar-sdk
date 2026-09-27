@@ -25,7 +25,9 @@ class _Resp:
         # "pending", a status the API never emits, and publish() treated
         # every status as success so nothing caught it.
         self._body = body or {
-            "id": "reg-1", "status": "active", "agent_id": "agent-1",
+            "id": "reg-1",
+            "status": "active",
+            "agent_id": "agent-1",
         }
 
     def json(self):
@@ -248,9 +250,13 @@ def test_a_409_with_no_readable_body_is_still_a_duplicate(monkeypatch, capsys):
 
 
 def test_a_genuine_success_still_reports_the_registration(monkeypatch, capsys):
-    rc = _publish_against(monkeypatch, _Resp(
-        201, {"id": "reg-new-1", "status": "active", "agent_id": "agent-new-1"},
-    ))
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(
+            201,
+            {"id": "reg-new-1", "status": "active", "agent_id": "agent-new-1"},
+        ),
+    )
     assert rc == 0
     assert "published — registration reg-new-1 is LIVE" in capsys.readouterr().out
 
@@ -265,9 +271,17 @@ def test_a_genuine_success_still_reports_the_registration(monkeypatch, capsys):
 
 def test_a_stalled_submission_is_not_reported_as_published(monkeypatch, capsys):
     """pending_review means the inline activation failed, not "queued"."""
-    rc = _publish_against(monkeypatch, _Resp(200, {
-        "id": "reg-stuck", "status": "pending_review", "agent_id": None,
-    }))
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(
+            200,
+            {
+                "id": "reg-stuck",
+                "status": "pending_review",
+                "agent_id": None,
+            },
+        ),
+    )
     out = capsys.readouterr().out
 
     assert rc == 1, "a script must not read a stalled submission as a deploy"
@@ -281,16 +295,22 @@ def test_a_stalled_submission_is_not_reported_as_published(monkeypatch, capsys):
 
 def test_a_failed_check_submission_lists_what_failed(monkeypatch, capsys):
     """needs_fixes without the failing checks leaves the operator guessing."""
-    rc = _publish_against(monkeypatch, _Resp(200, {
-        "id": "reg-bad",
-        "status": "needs_fixes",
-        "agent_id": None,
-        "verification_checks": [
-            {"check": "card_fetch", "passed": True, "detail": ""},
-            {"check": "invoke", "passed": False, "detail": "HTTP 502 from /a2a"},
-            {"check": "endpoint_trust", "passed": False, "detail": "origin mismatch"},
-        ],
-    }))
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(
+            200,
+            {
+                "id": "reg-bad",
+                "status": "needs_fixes",
+                "agent_id": None,
+                "verification_checks": [
+                    {"check": "card_fetch", "passed": True, "detail": ""},
+                    {"check": "invoke", "passed": False, "detail": "HTTP 502 from /a2a"},
+                    {"check": "endpoint_trust", "passed": False, "detail": "origin mismatch"},
+                ],
+            },
+        ),
+    )
     out = capsys.readouterr().out
 
     assert rc == 1
@@ -309,9 +329,17 @@ def test_active_without_an_agent_id_is_still_not_live(monkeypatch, capsys):
     claiming 'active' with agent_id=None is self-contradictory and must be
     read the safe way round.
     """
-    rc = _publish_against(monkeypatch, _Resp(200, {
-        "id": "reg-odd", "status": "active", "agent_id": None,
-    }))
+    rc = _publish_against(
+        monkeypatch,
+        _Resp(
+            200,
+            {
+                "id": "reg-odd",
+                "status": "active",
+                "agent_id": None,
+            },
+        ),
+    )
 
     assert rc == 1
     assert "NOT live" in capsys.readouterr().out
@@ -325,9 +353,15 @@ def test_an_empty_error_key_is_not_an_error(monkeypatch, capsys):
     """
     rc = _publish_against(
         monkeypatch,
-        _Resp(200, {
-            "id": "reg-2", "status": "active", "agent_id": "a-2", "error": None,
-        }),
+        _Resp(
+            200,
+            {
+                "id": "reg-2",
+                "status": "active",
+                "agent_id": "a-2",
+                "error": None,
+            },
+        ),
     )
     assert rc == 0
     assert "published — registration reg-2" in capsys.readouterr().out
@@ -632,7 +666,9 @@ def test_republish_submits_anyway_and_lets_the_registry_answer(monkeypatch):
 
     monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
-    monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: {"id": "reg-1"})
+    monkeypatch.setattr(
+        _publish_cmd, "existing_registration", lambda base, email, **kw: {"id": "reg-1"}
+    )
     sent = {}
     monkeypatch.setattr(_publish_cmd, "publish", lambda **kw: sent.update(kw) or 0)
     assert _publish_cmd.cmd_publish(_args(republish=True)) == 0
@@ -662,7 +698,8 @@ def test_the_already_registered_notice_does_not_promise_a_second_listing(monkeyp
 
 
 def test_a_stalled_slot_holder_is_not_described_as_on_the_network(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     """The slot is held by pending_review and needs_fixes too.
 
@@ -784,9 +821,12 @@ def test_one_email_may_hold_several_different_agents(monkeypatch):
             }
         ]
     )
-    assert _publish_cmd.existing_registration(
-        "https://hotel.example.com", "me@co.com", agent_name="HotelAgent", http_get=get
-    ) is None
+    assert (
+        _publish_cmd.existing_registration(
+            "https://hotel.example.com", "me@co.com", agent_name="HotelAgent", http_get=get
+        )
+        is None
+    )
 
 
 def test_the_same_agent_at_a_new_url_is_still_the_same_agent(monkeypatch):
@@ -830,9 +870,12 @@ def test_an_unreadable_card_does_not_match_by_name(monkeypatch):
             }
         ]
     )
-    assert _publish_cmd.existing_registration(
-        "https://new.example.com", "me@co.com", agent_name="", http_get=get
-    ) is None
+    assert (
+        _publish_cmd.existing_registration(
+            "https://new.example.com", "me@co.com", agent_name="", http_get=get
+        )
+        is None
+    )
 
 
 def test_the_declared_version_matches_the_packaged_one():

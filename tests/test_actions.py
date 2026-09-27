@@ -40,10 +40,12 @@ def test_action_has_no_price_or_probe_attribute():
 
 
 def test_action_emits_scopes_into_card():
-    card = normalize_capabilities([
-        Action(id="book", scopes=("calendar:write",)),
-        "menu",  # plain capability: no scopes
-    ])
+    card = normalize_capabilities(
+        [
+            Action(id="book", scopes=("calendar:write",)),
+            "menu",  # plain capability: no scopes
+        ]
+    )
     book = next(c for c in card if c["id"] == "book")
     assert book["scopes"] == ["calendar:write"]
     assert "probe" not in book

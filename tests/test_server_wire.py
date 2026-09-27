@@ -148,11 +148,11 @@ def test_a2a_handles_eval_prompt_through_invoke_handler():
 # computed centrally; evaluate as a separate route is gone; reports are
 # recorded silently. The 404 regression below pins each removed route.
 _LEGACY_ROUTES_404 = [
-    pytest.param("post", "/gjallar/signal",   {"task_id": "t"},                          id="signal"),
-    pytest.param("post", "/gjallar/evaluate", {"task_id": "t", "message": "hi"},         id="evaluate"),
-    pytest.param("get",  "/gjallar/health",   None,                                      id="gjallar_health"),
-    pytest.param("get",  "/health",            None,                                      id="bare_health"),
-    pytest.param("post", "/gjallar/report",   {"task_id": "t", "outcome": "success"},    id="report"),
+    pytest.param("post", "/gjallar/signal", {"task_id": "t"}, id="signal"),
+    pytest.param("post", "/gjallar/evaluate", {"task_id": "t", "message": "hi"}, id="evaluate"),
+    pytest.param("get", "/gjallar/health", None, id="gjallar_health"),
+    pytest.param("get", "/health", None, id="bare_health"),
+    pytest.param("post", "/gjallar/report", {"task_id": "t", "outcome": "success"}, id="report"),
 ]
 
 
@@ -160,10 +160,7 @@ _LEGACY_ROUTES_404 = [
 def test_legacy_route_returns_404(method: str, path: str, body):
     agent = _build_test_agent()
     client = _client(agent)
-    if method == "get":
-        r = client.get(path)
-    else:
-        r = client.post(path, json=body or {})
+    r = client.get(path) if method == "get" else client.post(path, json=body or {})
     assert r.status_code == 404
 
 
@@ -532,11 +529,16 @@ def test_oversized_message_returns_guard_envelope():
 
     from gjallar import build_agent
 
-    agent = build_agent(name="B", signature_mode="open", max_message_bytes=8,
-                        handler=lambda m: "ok")
+    agent = build_agent(
+        name="B", signature_mode="open", max_message_bytes=8, handler=lambda m: "ok"
+    )
     client = TestClient(agent.create_app())
-    body = {"jsonrpc": "2.0", "id": "1", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "x" * 50, "mediaType": "text/plain"}]}}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "message/send",
+        "params": {"message": {"parts": [{"text": "x" * 50, "mediaType": "text/plain"}]}},
+    }
     resp = client.post("/a2a", json=body)
     assert resp.status_code == 413
     j = resp.json()
@@ -551,8 +553,9 @@ def test_direct_shape_oversized_returns_guard_error():
 
     from gjallar import build_agent
 
-    agent = build_agent(name="B", signature_mode="open", max_message_bytes=8,
-                        handler=lambda m: "ok")
+    agent = build_agent(
+        name="B", signature_mode="open", max_message_bytes=8, handler=lambda m: "ok"
+    )
     client = TestClient(agent.create_app())
     resp = client.post("/a2a", json={"message": "x" * 50})
     assert resp.status_code == 413
@@ -565,8 +568,11 @@ def test_body_too_large_returns_413_before_parse():
     from gjallar import build_agent
     from gjallar.harness import HarnessConfig
 
-    agent = build_agent(name="B", handler=lambda m: "ok",
-                        harness=HarnessConfig(signature_mode="open", max_body_bytes=100))
+    agent = build_agent(
+        name="B",
+        handler=lambda m: "ok",
+        harness=HarnessConfig(signature_mode="open", max_body_bytes=100),
+    )
     client = TestClient(agent.create_app())
     resp = client.post("/a2a", json={"message": "x" * 500})
     assert resp.status_code == 413
@@ -588,19 +594,26 @@ def test_body_too_large_returns_413_before_parse():
 class TestPartDiscriminatorIsHonoured:
     """``kind`` (A2A 1.0) and its legacy spelling ``type`` both decide."""
 
-    @pytest.mark.parametrize("part", [
-        {"text": "訂枱", "mediaType": "text/plain"},          # A2A 1.0
-        {"type": "text", "text": "訂枱"},          # pre-1.0 spelling, still in the wild
-        {"text": "訂枱"},                          # no discriminator — assume text
-        "訂枱",                                    # bare string
-    ])
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"text": "訂枱", "mediaType": "text/plain"},  # A2A 1.0
+            {"type": "text", "text": "訂枱"},  # pre-1.0 spelling, still in the wild
+            {"text": "訂枱"},  # no discriminator — assume text
+            "訂枱",  # bare string
+        ],
+    )
     def test_text_parts_reach_the_handler(self, part):
         agent = _build_test_agent()
-        r = _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"messageId": "m", "role": "ROLE_USER",
-                                   "parts": [part]}},
-        })
+        r = _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [part]}},
+            },
+        )
         assert r.status_code == 200
         assert "echo: 訂枱" in r.text
 
@@ -611,26 +624,48 @@ class TestPartDiscriminatorIsHonoured:
         caption of an attachment to the handler as the customer's request.
         """
         agent = _build_test_agent()
-        r = _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
-                {"kind": "file", "text": "receipt.pdf", "uri": "s3://x"},
-                {"text": "呢張單幫我睇下", "mediaType": "text/plain"},
-            ]}},
-        })
+        r = _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {"kind": "file", "text": "receipt.pdf", "uri": "s3://x"},
+                            {"text": "呢張單幫我睇下", "mediaType": "text/plain"},
+                        ],
+                    }
+                },
+            },
+        )
         assert r.status_code == 200
         assert "呢張單幫我睇下" in r.text
         assert "receipt.pdf" not in r.text
 
     def test_the_first_text_part_wins_when_several_are_present(self):
         agent = _build_test_agent()
-        r = _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
-                {"text": "first", "mediaType": "text/plain"},
-                {"text": "second", "mediaType": "text/plain"},
-            ]}},
-        })
+        r = _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {"text": "first", "mediaType": "text/plain"},
+                            {"text": "second", "mediaType": "text/plain"},
+                        ],
+                    }
+                },
+            },
+        )
         assert "echo: first" in r.text
 
 
@@ -639,12 +674,23 @@ class TestNoTextPartIsAnError:
 
     def test_no_text_part_returns_an_rpc_error(self):
         agent = _build_test_agent()
-        r = _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": [
-                {"kind": "file", "uri": "s3://x"},
-            ]}},
-        })
+        r = _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m",
+                        "role": "ROLE_USER",
+                        "parts": [
+                            {"kind": "file", "uri": "s3://x"},
+                        ],
+                    }
+                },
+            },
+        )
         body = r.json()
         assert "error" in body, "a request with no text part must not look like a success"
         assert body["error"]["code"] == -32602, "invalid params is the JSON-RPC code for this"
@@ -664,13 +710,18 @@ class TestNoTextPartIsAnError:
             seen.append(message)
             return "ok"
 
-        _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {
-                "message": {"messageId": "m", "role": "ROLE_USER", "parts": []},
-                "metadata": {"gjallar": {"invocationProof": {"proofValue": "SECRET"}}},
+        _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {
+                    "message": {"messageId": "m", "role": "ROLE_USER", "parts": []},
+                    "metadata": {"gjallar": {"invocationProof": {"proofValue": "SECRET"}}},
+                },
             },
-        })
+        )
         assert not any("SECRET" in s for s in seen), (
             "the invocation proof must never reach the handler as user text"
         )
@@ -680,11 +731,15 @@ class TestNoTextPartIsAnError:
 
     def test_an_empty_parts_list_is_an_error_not_a_greeting(self):
         agent = _build_test_agent()
-        r = _client(agent).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"messageId": "m", "role": "ROLE_USER",
-                                   "parts": []}},
-        })
+        r = _client(agent).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {"message": {"messageId": "m", "role": "ROLE_USER", "parts": []}},
+            },
+        )
         assert "error" in r.json()
 
 
@@ -705,16 +760,21 @@ class TestTheReplyIsA2A1_0:
 
     @staticmethod
     def _reply(client: TestClient) -> dict:
-        r = client.post("/a2a", json={
-            "jsonrpc": "2.0",
-            "id": "t1",
-            "method": "message/send",
-            "params": {"message": {
-                "messageId": "m1",
-                "role": "ROLE_USER",
-                "parts": [{"text": "hello", "mediaType": "text/plain"}],
-            }},
-        })
+        r = client.post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t1",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m1",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "hello", "mediaType": "text/plain"}],
+                    }
+                },
+            },
+        )
         assert r.status_code == 200, r.text
         return r
 
@@ -751,18 +811,29 @@ class TestTheReplyIsA2A1_0:
     def test_an_error_reply_declares_it_too(self) -> None:
         """A version header present on success and missing on failure is worse
         than none: the failure looks like it came from a different agent."""
-        r = _client(_build_test_agent()).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t1", "method": "nope/nope", "params": {},
-        })
+        r = _client(_build_test_agent()).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t1",
+                "method": "nope/nope",
+                "params": {},
+            },
+        )
         assert r.headers["A2A-Version"] == "1.0"
 
     def test_tasks_get_reports_a_task_state_not_a_bare_string(self) -> None:
         """0.3 answered ``{"status": "completed"}`` — a string where 1.0 has a
         TaskStatus object, which a conformant client cannot parse at all."""
-        r = _client(_build_test_agent()).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t1", "method": "tasks/get",
-            "params": {"id": "t-1"},
-        })
+        r = _client(_build_test_agent()).post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t1",
+                "method": "tasks/get",
+                "params": {"id": "t-1"},
+            },
+        )
         assert r.json()["result"]["status"] == {"state": "TASK_STATE_COMPLETED"}
 
 
@@ -776,10 +847,19 @@ class TestInboundToleranceIsDeliberate:
 
     @staticmethod
     def _send(parts: list) -> dict:
-        return _client(_build_test_agent()).post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t1", "method": "message/send",
-            "params": {"message": {"messageId": "m1", "parts": parts}},
-        }).json()
+        return (
+            _client(_build_test_agent())
+            .post(
+                "/a2a",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": "t1",
+                    "method": "message/send",
+                    "params": {"message": {"messageId": "m1", "parts": parts}},
+                },
+            )
+            .json()
+        )
 
     def test_a_0_3_part_is_still_accepted(self) -> None:
         body = self._send([{"kind": "text", "text": "hello"}])

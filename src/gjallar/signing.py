@@ -46,6 +46,7 @@ from typing import Any
 try:
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
     _HAS_CRYPTO = True
 except ImportError:  # pragma: no cover — SDK may be used without crypto extras
     _HAS_CRYPTO = False
@@ -105,9 +106,7 @@ def _decode_base58btc_ed25519(body: str) -> bytes:
     if len(decoded) == 34 and decoded[:2] == _ED25519_MULTICODEC_PREFIX:
         decoded = decoded[2:]
     if len(decoded) != 32:
-        raise ValueError(
-            f"base58btc Ed25519 key decoded to {len(decoded)} bytes, expected 32"
-        )
+        raise ValueError(f"base58btc Ed25519 key decoded to {len(decoded)} bytes, expected 32")
     return decoded
 
 
@@ -127,11 +126,7 @@ def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
         type_str = str(method.get("type", ""))
         jwk = method.get("publicKeyJwk") or {}
         is_ed25519_type = "Ed25519" in type_str
-        is_ed25519_jwk = (
-            jwk.get("kty") == "OKP"
-            and jwk.get("crv") == "Ed25519"
-            and "x" in jwk
-        )
+        is_ed25519_jwk = jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519" and "x" in jwk
         if not (is_ed25519_type or is_ed25519_jwk):
             continue
         # publicKeyMultibase. Gjallar's own did.json (credential_service.
@@ -280,6 +275,7 @@ def _warn_on_did_id_mismatch(issuer_did: str, doc: dict) -> None:
             declared,
         )
 
+
 def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> bytes:
     """Resolve Gjallar's canonical Ed25519 public key from its DID document.
 
@@ -336,7 +332,9 @@ def verify_invocation_proof(
     nonces are rejected.
     """
     if not _HAS_CRYPTO or Ed25519PublicKey is None:
-        return SignatureVerificationResult(False, "cryptography package not installed on this agent")
+        return SignatureVerificationResult(
+            False, "cryptography package not installed on this agent"
+        )
 
     claims = proof.get("claims")
     sig_b64 = proof.get("proofValue")

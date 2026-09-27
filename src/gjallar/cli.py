@@ -43,9 +43,30 @@ from gjallar import __version__
 from gjallar import telemetry as _telemetry
 from gjallar._api_base import _api_base as _resolve_api_base
 
-# Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
-# (the value carried in events is the SDK version, not "the version of gjallar").
-_SDK_VERSION = __version__
+# ---------------------------------------------------------------------------
+# Terminal color helpers — re-exported from ``_term`` so tests that
+# import ``gjallar.cli._ok``, ``cli._BOLD`` etc. keep working.
+# Lives in its own module so any CLI submodule can share the ANSI codes
+# without depending on ``cli`` itself. The F401 suppressions are the point:
+# those names are re-exports this file does not use itself, not leftovers.
+# ---------------------------------------------------------------------------
+from gjallar._term import (
+    _BLUE,  # noqa: F401
+    _BOLD,
+    _CYAN,  # noqa: F401
+    _DIM,
+    _GREEN,  # noqa: F401
+    _MAGENTA,  # noqa: F401
+    _RED,  # noqa: F401
+    _RESET,
+    _USE_COLOR,  # noqa: F401
+    _YELLOW,  # noqa: F401
+    _err,
+    _hint,
+    _ok,
+    _strip_ansi,  # noqa: F401
+    _warn,
+)
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     SUPPORTED_FRAMEWORKS,
@@ -58,31 +79,9 @@ from gjallar.project_detection import (
     detect_workspace_subprojects,
 )
 
-
-# ---------------------------------------------------------------------------
-# Terminal color helpers — re-exported from ``_term`` so tests that
-# import ``gjallar.cli._ok``, ``cli._BOLD`` etc. keep working.
-# Lives in its own module so any CLI submodule can share the ANSI codes
-# without depending on ``cli`` itself.
-# ---------------------------------------------------------------------------
-from gjallar._term import (
-    _BLUE,
-    _BOLD,
-    _CYAN,
-    _DIM,
-    _err,
-    _GREEN,
-    _hint,
-    _MAGENTA,
-    _ok,
-    _RED,
-    _RESET,
-    _strip_ansi,
-    _USE_COLOR,
-    _warn,
-    _YELLOW,
-)
-
+# Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
+# (the value carried in events is the SDK version, not "the version of gjallar").
+_SDK_VERSION = __version__
 
 # Slugging lives next to the templates that consume it; the underscore name
 # is kept because tests and ``_init_cmd`` import it from here.
@@ -95,19 +94,21 @@ _slug = slugify
 from gjallar._init_cmd import (  # noqa: E402  (cluster import — see header)
     DEFAULT_INIT_FRAMEWORK,
     PROVIDER_ALIASES,
-    _detect_existing_project,
+    _detect_existing_project,  # noqa: F401
     cmd_init,
 )
-# ``dev`` subcommand.
-# ``verify`` subcommand + its url helpers.
-from gjallar._verify_cmd import (  # noqa: E402
-    _is_localhost,
-    _origin,
-    cmd_verify,
-)
+from gjallar._skill_cmd import cmd_skill  # noqa: E402
+
 # ``spec`` subcommand — prints the Gjallar protocol spec to stdout.
 from gjallar._spec_cmd import cmd_spec  # noqa: E402
-from gjallar._skill_cmd import cmd_skill  # noqa: E402
+
+# ``dev`` subcommand.
+# ``verify`` subcommand + its url helpers (re-exported for the same reason).
+from gjallar._verify_cmd import (  # noqa: E402
+    _is_localhost,  # noqa: F401
+    _origin,  # noqa: F401
+    cmd_verify,
+)
 
 
 def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> str:
@@ -174,8 +175,8 @@ def _atomic_write(path: Path, content: str) -> None:
 # Per-framework adapter-template fallback blocks + import-line renderer
 # live in their own module. Re-export keeps test imports stable.
 from gjallar._adapter_blocks import (  # noqa: E402
-    _AGENT_IMPORT_FALLBACK_BLOCKS,
-    _render_agent_import_block,
+    _AGENT_IMPORT_FALLBACK_BLOCKS,  # noqa: F401
+    _render_agent_import_block,  # noqa: F401
 )
 
 
@@ -207,7 +208,7 @@ def _print_workspace_error(
     print()
     example = subprojects[0][0]
     print(f"    cd {example}")
-    print( "    gjallar init")
+    print("    gjallar init")
     print()
 
 
@@ -238,10 +239,7 @@ def _print_http_framework_removed_error() -> None:
     print("          docs/protocols/GJALLAR-spec.md")
     print()
     print("     3. Use a framework-native template:")
-    print(
-        f"          gjallar init --framework "
-        f"<{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>"
-    )
+    print(f"          gjallar init --framework <{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>")
     print()
     print("     Full migration guide: docs/protocols/Gjallar-migration-http-shim.md")
     print()
@@ -307,16 +305,10 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
     # detect_frameworks; no extra latency in the common case.
     if framework == "google-adk" and detect_adk_handler_shape(root) == "callable":
         framework = "google-adk-handler"
-        print(
-            f"  detected: {framework} "
-            f"(top-level def handler, no module-level Agent)"
-        )
+        print(f"  detected: {framework} (top-level def handler, no module-level Agent)")
     else:
         print(f"  detected: {framework}")
-    print(
-        f"  (override with: {command} --framework "
-        f"{'|'.join(sorted(SUPPORTED_FRAMEWORKS))})"
-    )
+    print(f"  (override with: {command} --framework {'|'.join(sorted(SUPPORTED_FRAMEWORKS))})")
     return framework
 
 
@@ -340,17 +332,11 @@ def _print_network_error_hint(reason_suffix: str) -> None:
     #     service is down or they are offline, and the only local knob worth
     #     mentioning is the one that would point them somewhere else.
     if "localhost" in tried and "GJALLAR_API_BASE" not in os.environ:
-        print(
-            f"     {_DIM}is your local API running? from the gjallar-api "
-            f"repo:{_RESET}"
-        )
-        print(
-            f"     {_DIM}  {_BOLD}uvicorn app.main:app --reload{_RESET}"
-        )
+        print(f"     {_DIM}is your local API running? from the gjallar-api repo:{_RESET}")
+        print(f"     {_DIM}  {_BOLD}uvicorn app.main:app --reload{_RESET}")
     elif "GJALLAR_API_BASE" not in os.environ:
         print(
-            f"     {_DIM}check your connection, or retry shortly — this is "
-            f"the hosted API.{_RESET}"
+            f"     {_DIM}check your connection, or retry shortly — this is the hosted API.{_RESET}"
         )
         print(
             f"     {_DIM}running the backend yourself? "
@@ -470,26 +456,31 @@ def cmd_logout(args: argparse.Namespace) -> int:
         # The env var supplied the token, so the saved file is a different
         # credential and was left alone rather than destroyed unrevoked.
         state = "revoked" if result.revoked else f"NOT revoked — {result.detail}"
-        print(_warn(
-            f"{_auth.TOKEN_ENV} is set, so that token was used: {state}. "
-            "Your saved credentials file was left untouched — unset the "
-            "variable and run logout again to clear it."
-        ))
+        print(
+            _warn(
+                f"{_auth.TOKEN_ENV} is set, so that token was used: {state}. "
+                "Your saved credentials file was left untouched — unset the "
+                "variable and run logout again to clear it."
+            )
+        )
         return 0 if result.revoked else 1
     if not result.revoked:
-        print(_warn(
-            "local credentials cleared, but the server token was NOT revoked "
-            f"— {result.detail}. It stays valid until it expires; revoke it "
-            "from the dashboard if this machine is not yours."
-        ))
+        print(
+            _warn(
+                "local credentials cleared, but the server token was NOT revoked "
+                f"— {result.detail}. It stays valid until it expires; revoke it "
+                "from the dashboard if this machine is not yours."
+            )
+        )
         return 1
     print(_ok("logged out (token revoked, local credentials cleared)."))
     return 0
 
 
-
 def _warn_if_system_prompt_is_unused(
-    framework: str, system_prompt: str | None, entry_name: str,
+    framework: str,
+    system_prompt: str | None,
+    entry_name: str,
 ) -> None:
     """Say so when ``--system`` was given for a template that ignores it.
 
@@ -501,11 +492,13 @@ def _warn_if_system_prompt_is_unused(
     """
     if system_prompt is None or framework in SYSTEM_PROMPT_FRAMEWORKS:
         return
-    print(_warn(
-        f"--system is not used for {framework}: this adapter calls the "
-        f"agent you already configured, so its system prompt lives in "
-        f"that agent's own configuration, not in {entry_name}."
-    ))
+    print(
+        _warn(
+            f"--system is not used for {framework}: this adapter calls the "
+            f"agent you already configured, so its system prompt lives in "
+            f"that agent's own configuration, not in {entry_name}."
+        )
+    )
 
 
 def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
@@ -533,15 +526,11 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     req.write_text(existing + trailing_nl + f"{pkg}\n")
 
 
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="gjallar", description="Gjallar CLI — scaffold, verify, publish."
     )
-    parser.add_argument(
-        "--version", action="version", version=f"gjallar {__version__}"
-    )
+    parser.add_argument("--version", action="version", version=f"gjallar {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # `wrap` was removed in 0.23.0. argparse would answer a script that still
@@ -558,15 +547,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     login_p = sub.add_parser(
-        "login", help="authenticate the CLI against the Gjallar API "
-                      "(default: https://api.gjallarai.com; set "
-                      "GJALLAR_ENV=development for http://localhost:8000, "
-                      "or override with $GJALLAR_API_BASE)",
+        "login",
+        help="authenticate the CLI against the Gjallar API "
+        "(default: https://api.gjallarai.com; set "
+        "GJALLAR_ENV=development for http://localhost:8000, "
+        "or override with $GJALLAR_API_BASE)",
     )
     login_p.set_defaults(func=cmd_login)
 
     logout_p = sub.add_parser(
-        "logout", help="revoke this CLI's auth token and clear local credentials",
+        "logout",
+        help="revoke this CLI's auth token and clear local credentials",
     )
     logout_p.set_defaults(func=cmd_logout)
 
@@ -594,34 +585,37 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(
             "--framework",
             choices=sorted(SUPPORTED_FRAMEWORKS),
-            help="which template to write (default: auto-detect, else "
-                 f"'{DEFAULT_INIT_FRAMEWORK}')",
+            help=f"which template to write (default: auto-detect, else '{DEFAULT_INIT_FRAMEWORK}')",
         )
         p.add_argument(
-            "--provider", choices=sorted(PROVIDER_ALIASES),
+            "--provider",
+            choices=sorted(PROVIDER_ALIASES),
             help="deprecated alias for --framework (claude -> anthropic); "
-                 "removed in the next release",
+            "removed in the next release",
         )
         p.add_argument(
             "--system",
             help="system prompt for the generated agent "
-                 f"({' / '.join(sorted(SYSTEM_PROMPT_FRAMEWORKS))} only — every "
-                 "other framework takes its system prompt from the agent it "
-                 "forwards to)",
+            f"({' / '.join(sorted(SYSTEM_PROMPT_FRAMEWORKS))} only — every "
+            "other framework takes its system prompt from the agent it "
+            "forwards to)",
         )
         p.add_argument("--dir", help="target directory (default: current directory)")
         p.add_argument(
-            "--force-new", action="store_true",
+            "--force-new",
+            action="store_true",
             help="scaffold into a new subdirectory named after the agent instead "
-                 "of the current directory",
+            "of the current directory",
         )
         p.add_argument("--out", help="entry file path (default: gjallar_deploy.py)")
         p.add_argument(
-            "--force", action="store_true",
+            "--force",
+            action="store_true",
             help="overwrite the entry file if it already exists",
         )
         p.add_argument(
-            "--dry-run", action="store_true",
+            "--dry-run",
+            action="store_true",
             help="report what would be written, without writing it",
         )
         # Accepted and ignored. It used to mean "don't call the hosted
@@ -631,9 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--no-llm", action="store_true", help=argparse.SUPPRESS)
         p.set_defaults(func=cmd_init)
 
-    verify_p = sub.add_parser(
-        "verify", help="check a running agent for Gjallar compliance"
-    )
+    verify_p = sub.add_parser("verify", help="check a running agent for Gjallar compliance")
     verify_p.add_argument("url", help="base URL of the running agent (e.g. http://localhost:8080)")
     verify_p.set_defaults(func=cmd_verify)
 
@@ -646,25 +638,30 @@ def main(argv: list[str] | None = None) -> int:
     skill_p = sub.add_parser(
         "skill",
         help="the Gjallar skill for coding agents: install it where Claude Code "
-             "and Codex look, or print it",
+        "and Codex look, or print it",
     )
     skill_sub = skill_p.add_subparsers(dest="skill_cmd", required=True)
     install_p = skill_sub.add_parser(
         "install",
         help="write SKILL.md into .claude/skills/ and .agents/skills/ of the "
-             "project — or, with --global, of your home directory",
+        "project — or, with --global, of your home directory",
     )
     install_p.add_argument(
-        "--global", dest="global_", action="store_true",
+        "--global",
+        dest="global_",
+        action="store_true",
         help="install for every project: ~/.claude/skills and ~/.agents/skills",
     )
     install_p.add_argument("--dir", help="project root (default: current directory)")
     install_p.add_argument(
-        "--only", choices=("claude", "codex"), help="one coding agent instead of both",
+        "--only",
+        choices=("claude", "codex"),
+        help="one coding agent instead of both",
     )
     install_p.set_defaults(func=cmd_skill)
     show_p = skill_sub.add_parser(
-        "show", help="print the skill, for a tool that takes a pasted prompt",
+        "show",
+        help="print the skill, for a tool that takes a pasted prompt",
     )
     show_p.set_defaults(func=cmd_skill)
 
@@ -685,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     from gjallar._publish_cmd import cmd_publish
+
     publish_p.set_defaults(func=cmd_publish)
 
     args = parser.parse_args(argv)

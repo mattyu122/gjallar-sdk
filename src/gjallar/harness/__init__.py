@@ -137,7 +137,13 @@ def compose(agent, cfg: HarnessConfig):
 
     class _Pipeline:
         def check_cheap(
-            self, *, message, ctx, client_ip, gjallar_meta, request_id,
+            self,
+            *,
+            message,
+            ctx,
+            client_ip,
+            gjallar_meta,
+            request_id,
         ) -> None:
             """Size + rate guards only — microsecond-cheap, lock-based, and
             safe to call on the event loop.
@@ -158,8 +164,15 @@ def compose(agent, cfg: HarnessConfig):
             rate.check(guard_ctx)
 
         def run(
-            self, *, message, ctx, client_ip, gjallar_meta, request_id,
-            is_eval, skip_cheap_guards=False,
+            self,
+            *,
+            message,
+            ctx,
+            client_ip,
+            gjallar_meta,
+            request_id,
+            is_eval,
+            skip_cheap_guards=False,
         ):
             guard_ctx = GuardContext(
                 message=message,

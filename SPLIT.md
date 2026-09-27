@@ -36,8 +36,9 @@ One thing the split dropped and has since been restored:
   on `v*` tags. Restored as `.github/workflows/ci.yml`.
 
 ## Known follow-ups
-- **Lint is not yet a CI gate.** Unpinned `ruff>=0.8.0` has drifted, leaving ~75 pre-existing
-  errors. Pin ruff, run `ruff check --fix`, then add the step. `gjallar-api` carries the same debt.
+- **Lint gate** — done: ruff is pinned exactly in the `dev` extra, the drifted findings are
+  cleared, and `ruff check` + `ruff format --check` gate both `.gitlab-ci.yml` (`python:lint`)
+  and `.github/workflows/ci.yml`. `gjallar-api` still carries the same debt.
 - Two tests (`test_auth`, `test_telemetry` 0600-mode assertions) fail on Windows — `os.chmod`
   only toggles the read-only bit on NTFS. They pass on the Linux CI runner.
 - `[project.urls] Repository` still points at `github.com/mattyu122/agentstore`, which was

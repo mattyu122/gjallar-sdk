@@ -97,7 +97,9 @@ def test_the_entry_file_is_valid_python(tmp_path, monkeypatch, framework):
 
 @pytest.mark.parametrize("framework", ["custom", "openrouter", "anthropic", "openai"])
 def test_the_default_path_writes_the_placeholder_action(
-    tmp_path, monkeypatch, framework,
+    tmp_path,
+    monkeypatch,
+    framework,
 ):
     """The path operators actually take: no --capabilities, no --system.
 
@@ -112,7 +114,6 @@ def test_the_default_path_writes_the_placeholder_action(
     body = (target / entry).read_bytes()
     assert b"id='your_capability_id'" in body
     ast.parse(body.decode())
-
 
 
 @pytest.mark.parametrize("framework", ["custom", "openrouter"])
@@ -131,13 +132,15 @@ def test_it_adds_the_project_files(tmp_path, monkeypatch, framework):
 
 @pytest.mark.parametrize("framework", ["custom", "openrouter"])
 def test_dockerfile_names_the_entry_file_actually_written(
-    tmp_path, monkeypatch, framework,
+    tmp_path,
+    monkeypatch,
+    framework,
 ):
     init_dir = _run_init(tmp_path, monkeypatch, framework)
     entry = ADAPTER_TEMPLATES[framework][1]
 
     dockerfile = (init_dir / "Dockerfile").read_text()
-    cmd = re.search(r'^CMD\s+\[(.*)\]\s*$', dockerfile, re.MULTILINE)
+    cmd = re.search(r"^CMD\s+\[(.*)\]\s*$", dockerfile, re.MULTILINE)
     assert cmd is not None, "Dockerfile has no CMD line"
     assert f'"{entry}"' in cmd.group(1), f"Dockerfile CMD does not run {entry}: {cmd.group(0)}"
     assert "main.py" not in dockerfile

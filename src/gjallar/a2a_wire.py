@@ -145,9 +145,7 @@ def describe_parts(parts: Any) -> list[str]:
             labels.append(f"{type(part).__name__} (not a Part)")
             continue
         present = sorted(_PART_CONTENT_MEMBERS.intersection(part))
-        legacy = [
-            f"{key}={part[key]!r}" for key in _LEGACY_DISCRIMINATORS if key in part
-        ]
+        legacy = [f"{key}={part[key]!r}" for key in _LEGACY_DISCRIMINATORS if key in part]
         labels.append("+".join(present + legacy) or "no-content-member")
     return labels
 

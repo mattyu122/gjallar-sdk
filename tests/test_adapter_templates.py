@@ -145,8 +145,12 @@ def test_provider_backed_full_render_is_runnable_as_generated(framework):
     from gjallar.adapters import render_adapter_source
 
     src = render_adapter_source(
-        framework, name="Bella", description="An agent",
-        capabilities=["reservations"], industry="restaurant", system_prompt=None,
+        framework,
+        name="Bella",
+        description="An agent",
+        capabilities=["reservations"],
+        industry="restaurant",
+        system_prompt=None,
     )
     ast.parse(src)
     assert "YOUR_MODULE" not in src

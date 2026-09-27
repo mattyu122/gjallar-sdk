@@ -70,12 +70,12 @@ def test_emitted_card_does_not_include_legacy_keys():
 @pytest.mark.parametrize(
     ("base_url", "expected_invoke"),
     [
-        ("http://localhost:8080",       "http://localhost:8080/a2a"),
-        ("http://localhost:8080/",      "http://localhost:8080/a2a"),
-        ("http://[::1]:8080",           "http://[::1]:8080/a2a"),
-        ("http://[::1]:8080/",          "http://[::1]:8080/a2a"),
-        ("https://example.com:9443",    "https://example.com:9443/a2a"),
-        ("https://example.com/agents",  "https://example.com/agents/a2a"),
+        ("http://localhost:8080", "http://localhost:8080/a2a"),
+        ("http://localhost:8080/", "http://localhost:8080/a2a"),
+        ("http://[::1]:8080", "http://[::1]:8080/a2a"),
+        ("http://[::1]:8080/", "http://[::1]:8080/a2a"),
+        ("https://example.com:9443", "https://example.com:9443/a2a"),
+        ("https://example.com/agents", "https://example.com/agents/a2a"),
         ("https://example.com/agents/", "https://example.com/agents/a2a"),
     ],
     ids=[
@@ -88,9 +88,7 @@ def test_emitted_card_does_not_include_legacy_keys():
         "path_prefix_with_trailing_slash",
     ],
 )
-def test_emitted_card_invoke_url_for_various_base_urls(
-    base_url: str, expected_invoke: str
-) -> None:
+def test_emitted_card_invoke_url_for_various_base_urls(base_url: str, expected_invoke: str) -> None:
     agent = GjallarAgent(name="Test")
     card = agent.get_card(base_url)
     assert card["endpoints"]["invoke"] == expected_invoke
@@ -103,7 +101,8 @@ def test_card_carries_action_scopes():
     from gjallar.capabilities import Action
 
     agent = build_agent(
-        name="Bella", handler=lambda m: "ok",
+        name="Bella",
+        handler=lambda m: "ok",
         capabilities=[Action(id="book", scopes=("calendar:write",))],
     )
     cap = agent.get_card("https://x.com")["capabilities"][0]
@@ -114,9 +113,12 @@ def test_card_carries_action_scopes():
 def test_spec_only_agent_card_unchanged():
     from gjallar.capabilities import Action
 
-    plain = build_agent(name="B", capabilities=["menu"], handler=lambda m: "ok").get_card("https://x.com")
+    plain = build_agent(name="B", capabilities=["menu"], handler=lambda m: "ok").get_card(
+        "https://x.com"
+    )
     spec_only = build_agent(
-        name="B", handler=lambda m: "ok",
+        name="B",
+        handler=lambda m: "ok",
         capabilities=[Action(id="menu")],
     ).get_card("https://x.com")
     assert json.dumps(spec_only, sort_keys=True) == json.dumps(plain, sort_keys=True)

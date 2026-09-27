@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from gjallar import HarnessConfig, AgentContext, build_agent, history
+from gjallar import AgentContext, HarnessConfig, build_agent, history
 from gjallar.history import Callback, _reset_callback, _set_callback
 
 
@@ -111,7 +111,9 @@ def test_fetch_omits_cursor_when_none(monkeypatch):
 
     def fake_post(url, headers=None, json=None, timeout=None):  # noqa: A002
         captured["json"] = json
-        return _FakeResponse(200, {"context_id": "c", "messages": [], "has_more": False, "total_in_conversation": 0})
+        return _FakeResponse(
+            200, {"context_id": "c", "messages": [], "has_more": False, "total_in_conversation": 0}
+        )
 
     monkeypatch.setattr(history.httpx, "post", fake_post)
     token = _set_callback(Callback(url="http://h/history", token="t"))
@@ -125,7 +127,8 @@ def test_fetch_omits_cursor_when_none(monkeypatch):
 @pytest.mark.parametrize("status", [401, 403])
 def test_fetch_maps_auth_errors_to_permission_error(monkeypatch, status):
     monkeypatch.setattr(
-        history.httpx, "post",
+        history.httpx,
+        "post",
         lambda *a, **k: _FakeResponse(status),
     )
     token = _set_callback(Callback(url="http://h/history", token="t"))
@@ -171,15 +174,18 @@ def test_server_sets_callback_contextvar_from_metadata():
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
 
-    _post_message(client, metadata={
-        "gjallar": {
-            "callback": {
-                "url": "http://hub/api/v1/agent-callback/history",
-                "token": "tok-123",
-                "expires_at": "2026-05-29T00:00:00Z",
+    _post_message(
+        client,
+        metadata={
+            "gjallar": {
+                "callback": {
+                    "url": "http://hub/api/v1/agent-callback/history",
+                    "token": "tok-123",
+                    "expires_at": "2026-05-29T00:00:00Z",
+                }
             }
-        }
-    })
+        },
+    )
     assert seen["available"] is True
     assert seen["token"] == "tok-123"
 
@@ -199,9 +205,10 @@ def test_server_callback_visible_to_async_handler():
 
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
-    _post_message(client, metadata={
-        "gjallar": {"callback": {"url": "http://h/history", "token": "tok-async"}}
-    })
+    _post_message(
+        client,
+        metadata={"gjallar": {"callback": {"url": "http://h/history", "token": "tok-async"}}},
+    )
     assert seen["available"] is True
     assert seen["token"] == "tok-async"
 
@@ -221,14 +228,15 @@ def test_server_no_callback_when_metadata_absent():
 
 def test_server_resets_callback_after_handler():
     """The ContextVar must not leak past the request that set it."""
+
     def handler(message: str) -> str:
         return "ok"
 
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
-    _post_message(client, metadata={
-        "gjallar": {"callback": {"url": "http://h/history", "token": "t"}}
-    })
+    _post_message(
+        client, metadata={"gjallar": {"callback": {"url": "http://h/history", "token": "t"}}}
+    )
     # Outside the request, no callback should be active.
     assert history.callback_available() is False
 
@@ -274,8 +282,8 @@ def test_recall_available_requires_recall_url():
     recall_url (consent on). A plain fetch callback does not unlock it."""
     fetch_only = _set_callback(Callback(url="http://h/history", token="t"))
     try:
-        assert history.callback_available() is True   # fetch works
-        assert history.recall_available() is False    # recall does not
+        assert history.callback_available() is True  # fetch works
+        assert history.recall_available() is False  # recall does not
     finally:
         _reset_callback(fetch_only)
 
@@ -373,9 +381,7 @@ def test_recall_defaults_k(monkeypatch):
         return _FakeResponse(200, {"summary": "", "snippets": []})
 
     monkeypatch.setattr(history.httpx, "post", fake_post)
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         history.recall("q")
     finally:
@@ -386,9 +392,7 @@ def test_recall_defaults_k(monkeypatch):
 @pytest.mark.parametrize("status", [401, 403])
 def test_recall_maps_auth_errors_to_permission_error(monkeypatch, status):
     monkeypatch.setattr(history.httpx, "post", lambda *a, **k: _FakeResponse(status))
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         with pytest.raises(PermissionError, match=str(status)):
             history.recall("q")
@@ -399,9 +403,7 @@ def test_recall_maps_auth_errors_to_permission_error(monkeypatch, status):
 def test_recall_empty_response_defaults(monkeypatch):
     """An empty body yields an empty Recollection, not a crash."""
     monkeypatch.setattr(history.httpx, "post", lambda *a, **k: _FakeResponse(200, {}))
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         mem = history.recall("q")
     finally:
@@ -425,13 +427,18 @@ def test_server_sets_recall_url_from_metadata():
 
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
-    _post_message(client, metadata={
-        "gjallar": {"callback": {
-            "url": "http://hub/api/v1/agent-callback/history",
-            "token": "tok-123",
-            "recall_url": "http://hub/api/v1/agent-callback/recall",
-        }}
-    })
+    _post_message(
+        client,
+        metadata={
+            "gjallar": {
+                "callback": {
+                    "url": "http://hub/api/v1/agent-callback/history",
+                    "token": "tok-123",
+                    "recall_url": "http://hub/api/v1/agent-callback/recall",
+                }
+            }
+        },
+    )
     assert seen["fetch"] is True
     assert seen["recall"] is True
 
@@ -448,9 +455,9 @@ def test_server_recall_unavailable_without_recall_url():
 
     agent = build_agent(name="T", capabilities=["x"], handler=handler)
     client = TestClient(agent.create_app())
-    _post_message(client, metadata={
-        "gjallar": {"callback": {"url": "http://h/history", "token": "t"}}
-    })
+    _post_message(
+        client, metadata={"gjallar": {"callback": {"url": "http://h/history", "token": "t"}}}
+    )
     assert seen["fetch"] is True
     assert seen["recall"] is False
 
@@ -488,9 +495,7 @@ def test_recall_url_whitespace_keeps_gate_closed(monkeypatch):
         return _FakeResponse(200, {})
 
     monkeypatch.setattr(history.httpx, "post", fake_post)
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="   ")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="   "))
     try:
         assert history.recall_available() is False
         with pytest.raises(RuntimeError, match="not available"):
@@ -504,12 +509,11 @@ def test_recall_null_summary_becomes_empty_string(monkeypatch):
     """A server returning ``summary: null`` must yield "" — never the literal
     string 'None' injected into the agent's prompt."""
     monkeypatch.setattr(
-        history.httpx, "post",
+        history.httpx,
+        "post",
         lambda *a, **k: _FakeResponse(200, {"summary": None, "snippets": []}),
     )
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         mem = history.recall("q")
     finally:
@@ -520,9 +524,7 @@ def test_recall_null_summary_becomes_empty_string(monkeypatch):
 @pytest.mark.parametrize("bad_k", [0, -1])
 def test_recall_rejects_nonpositive_k(bad_k):
     """k < 1 is a caller bug — fail fast with ValueError, don't ship it to the network."""
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         with pytest.raises(ValueError, match="k must be"):
             history.recall("q", k=bad_k)
@@ -533,9 +535,7 @@ def test_recall_rejects_nonpositive_k(bad_k):
 def test_recall_propagates_http_error(monkeypatch):
     """A non-2xx (non-401/403) from the recall endpoint surfaces, not swallowed."""
     monkeypatch.setattr(history.httpx, "post", lambda *a, **k: _FakeResponse(500))
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         with pytest.raises(RuntimeError, match="HTTP 500"):
             history.recall("q")
@@ -546,18 +546,24 @@ def test_recall_propagates_http_error(monkeypatch):
 def test_recall_tolerates_malformed_sequence_num(monkeypatch):
     """One malformed snippet field must not crash the whole turn — default to 0."""
     monkeypatch.setattr(
-        history.httpx, "post",
-        lambda *a, **k: _FakeResponse(200, {
-            "summary": "s",
-            "snippets": [
-                {"message_id": "m1", "role": "user", "content": "x",
-                 "sequence_num": "not-an-int"},
-            ],
-        }),
+        history.httpx,
+        "post",
+        lambda *a, **k: _FakeResponse(
+            200,
+            {
+                "summary": "s",
+                "snippets": [
+                    {
+                        "message_id": "m1",
+                        "role": "user",
+                        "content": "x",
+                        "sequence_num": "not-an-int",
+                    },
+                ],
+            },
+        ),
     )
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         mem = history.recall("q")
     finally:
@@ -575,12 +581,8 @@ def test_recall_tolerates_malformed_sequence_num(monkeypatch):
 def _grant_recall(monkeypatch, payload):
     """Grant recall (recall_url present) and stub the endpoint to return
     ``payload``. Returns the contextvar reset token (pass to _reset_callback)."""
-    monkeypatch.setattr(
-        history.httpx, "post", lambda *a, **k: _FakeResponse(200, payload)
-    )
-    return _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    monkeypatch.setattr(history.httpx, "post", lambda *a, **k: _FakeResponse(200, payload))
+    return _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
 
 
 def test_format_recall_empty_is_blank():
@@ -609,9 +611,7 @@ def test_recall_context_best_effort_on_failure(monkeypatch):
         raise RuntimeError("recall endpoint down")
 
     monkeypatch.setattr(history.httpx, "post", boom)
-    token = _set_callback(
-        Callback(url="http://h/history", token="t", recall_url="http://h/recall")
-    )
+    token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         assert history.recall_context("q") == ""  # failure swallowed → blank
     finally:
@@ -628,15 +628,28 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
         return "done"
 
     agent = build_agent(name="B", handler=handler, signature_mode="open")
-    token = _grant_recall(monkeypatch, {
-        "summary": "Prefers a window seat.",
-        "snippets": [{"message_id": "m1", "role": "user",
-                      "content": "window seat please", "sequence_num": 1}],
-    })
+    token = _grant_recall(
+        monkeypatch,
+        {
+            "summary": "Prefers a window seat.",
+            "snippets": [
+                {
+                    "message_id": "m1",
+                    "role": "user",
+                    "content": "window seat please",
+                    "sequence_num": 1,
+                }
+            ],
+        },
+    )
     try:
         reply = agent._pipeline().run(
-            message="book a table", ctx=AgentContext(context_id="c", task_id="t"),
-            client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
+            message="book a table",
+            ctx=AgentContext(context_id="c", task_id="t"),
+            client_ip="127.0.0.1",
+            gjallar_meta={},
+            request_id="r",
+            is_eval=False,
         )
     finally:
         _reset_callback(token)
@@ -654,14 +667,19 @@ def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
         return "done"
 
     agent = build_agent(
-        name="B", handler=handler,
+        name="B",
+        handler=handler,
         harness=HarnessConfig(signature_mode="open", auto_recall=False),
     )
     token = _grant_recall(monkeypatch, {"summary": "must not appear", "snippets": []})
     try:
         agent._pipeline().run(
-            message="hello", ctx=AgentContext(context_id="c", task_id="t"),
-            client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
+            message="hello",
+            ctx=AgentContext(context_id="c", task_id="t"),
+            client_ip="127.0.0.1",
+            gjallar_meta={},
+            request_id="r",
+            is_eval=False,
         )
     finally:
         _reset_callback(token)
@@ -679,8 +697,12 @@ def test_pipeline_eval_probe_skips_recall(monkeypatch):
     token = _grant_recall(monkeypatch, {"summary": "must not appear on a probe", "snippets": []})
     try:
         agent._pipeline().run(
-            message="rate yourself", ctx=AgentContext(context_id="c", task_id="t"),
-            client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=True,
+            message="rate yourself",
+            ctx=AgentContext(context_id="c", task_id="t"),
+            client_ip="127.0.0.1",
+            gjallar_meta={},
+            request_id="r",
+            is_eval=True,
         )
     finally:
         _reset_callback(token)
@@ -706,8 +728,12 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
     token = _set_callback(Callback(url="http://h/history", token="t"))  # no recall_url
     try:
         agent._pipeline().run(
-            message="hi", ctx=AgentContext(context_id="c", task_id="t"),
-            client_ip="127.0.0.1", gjallar_meta={}, request_id="r", is_eval=False,
+            message="hi",
+            ctx=AgentContext(context_id="c", task_id="t"),
+            client_ip="127.0.0.1",
+            gjallar_meta={},
+            request_id="r",
+            is_eval=False,
         )
     finally:
         _reset_callback(token)

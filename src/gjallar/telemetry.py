@@ -19,6 +19,7 @@ so renaming them here alone turns every posted event into a 422. Nothing in
 this SDK emits any of them today; if they are ever wired up again, rename
 both sides in one change.
 """
+
 from __future__ import annotations
 
 import json

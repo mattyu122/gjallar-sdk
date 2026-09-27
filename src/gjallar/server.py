@@ -54,7 +54,8 @@ def _get_handler_limiter() -> anyio.CapacityLimiter:
                 logger.warning(
                     "[gjallar] GJALLAR_HANDLER_CONCURRENCY=%r is not an "
                     "integer; using the default of %d concurrent handlers",
-                    raw, _HANDLER_CONCURRENCY_DEFAULT,
+                    raw,
+                    _HANDLER_CONCURRENCY_DEFAULT,
                 )
             tokens = _HANDLER_CONCURRENCY_DEFAULT
         _handler_limiter = anyio.CapacityLimiter(tokens)
@@ -109,6 +110,7 @@ async def _dispatch_through_pipeline(
         ),
         limiter=_get_handler_limiter(),
     )
+
 
 if TYPE_CHECKING:
     from gjallar.agent import GjallarAgent
@@ -260,9 +262,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # stream and stop reading the instant we exceed the cap. The in-handler
         # SizeLimitGuard is a secondary check on the extracted message field.
         max_body = (
-            agent._harness_config.max_body_bytes
-            if agent._harness_config is not None
-            else 1_048_576
+            agent._harness_config.max_body_bytes if agent._harness_config is not None else 1_048_576
         )
         raw = b""
         async for chunk in request.stream():
@@ -279,9 +279,13 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         try:
             body = json.loads(raw) if raw else {}
         except (ValueError, TypeError):
-            return JSONResponse({"error": "invalid JSON body", "reason": "bad_json"}, status_code=400)
+            return JSONResponse(
+                {"error": "invalid JSON body", "reason": "bad_json"}, status_code=400
+            )
         if not isinstance(body, dict):
-            return JSONResponse({"error": "JSON body must be an object", "reason": "bad_json"}, status_code=400)
+            return JSONResponse(
+                {"error": "JSON body must be an object", "reason": "bad_json"}, status_code=400
+            )
 
         # Direct-invoke form: ``{"message": "..."}`` → ``{"response": "..."}``.
         # Clients that don't want to wrangle a JSON-RPC envelope (scripts,
@@ -289,11 +293,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # directly and receive a flat response. JSON-RPC callers are detected
         # by the presence of either ``jsonrpc`` or ``method`` and get the
         # full envelope back.
-        if (
-            "message" in body
-            and "method" not in body
-            and "jsonrpc" not in body
-        ):
+        if "message" in body and "method" not in body and "jsonrpc" not in body:
             return await _handle_direct_message(request, body)
 
         method = body.get("method", "")
@@ -304,18 +304,23 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             return await _handle_message_send(request, rpc_id, params)
 
         if method == "tasks/get":
-            return _rpc_response(rpc_id, {
-                "status": {"state": a2a_wire.TASK_STATE_COMPLETED},
-            })
+            return _rpc_response(
+                rpc_id,
+                {
+                    "status": {"state": a2a_wire.TASK_STATE_COMPLETED},
+                },
+            )
 
         if method == "tasks/cancel":
             return _rpc_response(rpc_id, {"cancelled": True})
 
-        return JSONResponse({
-            "jsonrpc": "2.0",
-            "id": rpc_id,
-            "error": {"code": -32601, "message": f"Method not found: {method}"},
-        })
+        return JSONResponse(
+            {
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        )
 
     async def _handle_direct_message(request: Request, body: dict) -> JSONResponse:
         """Flat ``{"message": ...}`` → flat ``{"response": ...}`` invoke.
@@ -324,7 +329,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         tests, and simple integrations that don't speak A2A.
         """
         message = str(body.get("message") or "")
-        ctx = AgentContext(context_id=str(body.get("context_id") or body.get("sessionId") or uuid4()),
+        ctx = AgentContext(
+            context_id=str(body.get("context_id") or body.get("sessionId") or uuid4()),
             task_id=str(body.get("task_id") or body.get("taskId") or uuid4()),
         )
         request_id = str(uuid4())
@@ -367,16 +373,20 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             _close_recording(needs_reset)
 
         if isinstance(response_text, NeedInput):
-            return JSONResponse({
-                "response": response_text.question,
+            return JSONResponse(
+                {
+                    "response": response_text.question,
+                    "taskId": ctx.task_id,
+                    "state": a2a_wire.TASK_STATE_INPUT_REQUIRED,
+                    "needs": response_text.as_wire(),
+                }
+            )
+        return JSONResponse(
+            {
+                "response": response_text,
                 "taskId": ctx.task_id,
-                "state": a2a_wire.TASK_STATE_INPUT_REQUIRED,
-                "needs": response_text.as_wire(),
-            })
-        return JSONResponse({
-            "response": response_text,
-            "taskId": ctx.task_id,
-        })
+            }
+        )
 
     async def _handle_message_send(request: Request, rpc_id: Any, params: dict) -> JSONResponse:
         """Handle A2A message/send — the main agent invocation."""
@@ -399,35 +409,30 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 a2a_wire.describe_parts(parts),
                 rpc_id,
             )
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "error": {
-                    "code": -32602,
-                    "message": (
-                        "Invalid params: message.parts carries no text part. "
-                        "Send at least one part shaped "
-                        '{"text": "...", "mediaType": "text/plain"} '
-                        "(A2A 1.0 parts are member-based; there is no 'kind')."
-                    ),
-                },
-            })
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": -32602,
+                        "message": (
+                            "Invalid params: message.parts carries no text part. "
+                            "Send at least one part shaped "
+                            '{"text": "...", "mediaType": "text/plain"} '
+                            "(A2A 1.0 parts are member-based; there is no 'kind')."
+                        ),
+                    },
+                }
+            )
 
         # A2A 1.0 puts the stable conversation identity on the message
         # itself (``params.message.contextId``), not on the params envelope.
         # Gjallar's invoker.py sets it there; older / direct callers may
         # use ``params.sessionId``; if neither is present we mint a UUID.
         # taskId is per-invocation and lives in the same place.
-        ctx = AgentContext(context_id=str(
-                message_data.get("contextId")
-                or params.get("sessionId")
-                or uuid4()
-            ),
-            task_id=str(
-                message_data.get("taskId")
-                or params.get("taskId")
-                or uuid4()
-            ),
+        ctx = AgentContext(
+            context_id=str(message_data.get("contextId") or params.get("sessionId") or uuid4()),
+            task_id=str(message_data.get("taskId") or params.get("taskId") or uuid4()),
         )
 
         # Intent-based dispatch (added 0.8.0a2):
@@ -467,7 +472,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             logger.info(
                 "<== GJALLAR NETWORK invoked this agent | intent=%s | context=%s task=%s "
                 "| invocationProof=%s | msglen=%d",
-                _intent, ctx.context_id[:8], ctx.task_id[:8],
+                _intent,
+                ctx.context_id[:8],
+                ctx.task_id[:8],
                 "present(signed)" if gjallar_meta.get("invocationProof") else "absent",
                 len(text),
             )
@@ -475,7 +482,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             logger.info(
                 "<== A2A invoke (no gjallar metadata; direct/non-network caller) "
                 "| task=%s | msglen=%d",
-                ctx.task_id[:8], len(text),
+                ctx.task_id[:8],
+                len(text),
             )
         logger.debug("    inbound msg preview: %r", text[:140])
         _t0 = time.perf_counter()
@@ -510,7 +518,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # Exception so it isn't mislabeled as an internal handler error.
             logger.warning(
                 "guard rejected message/send | req=%s reason=%s intent=%s",
-                request_id, hr.reason, _intent,
+                request_id,
+                hr.reason,
+                _intent,
             )
             return JSONResponse(
                 {
@@ -539,14 +549,16 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 "self_evaluate" if is_eval else "task",
                 request_id,
             )
-            return JSONResponse({
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "error": {
-                    "code": -32000,
-                    "message": f"Internal handler error ({type(e).__name__})",
-                },
-            })
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": -32000,
+                        "message": f"Internal handler error ({type(e).__name__})",
+                    },
+                }
+            )
         finally:
             _close_recording(needs_reset)
             _reset_callback(cb_reset)
@@ -554,7 +566,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         logger.info(
             "==> replied to %s | task=%s intent=%s elapsed=%dms len=%d",
             "GJALLAR NETWORK" if gjallar_meta else "caller",
-            ctx.task_id[:8], _intent,
+            ctx.task_id[:8],
+            _intent,
             int((time.perf_counter() - _t0) * 1000),
             len(str(response_text)),
         )
@@ -563,15 +576,21 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # The handler cannot go on without a detail: the task is left in
             # input-required with what it needs, and Gjallar decides who
             # answers (see gjallar.needs).
-            return _rpc_response(rpc_id, a2a_wire.build_input_required_task(
+            return _rpc_response(
+                rpc_id,
+                a2a_wire.build_input_required_task(
+                    task_id=ctx.task_id,
+                    question=response_text.question,
+                    needs=response_text.as_wire(),
+                ),
+            )
+        return _rpc_response(
+            rpc_id,
+            a2a_wire.build_task_result(
                 task_id=ctx.task_id,
-                question=response_text.question,
-                needs=response_text.as_wire(),
-            ))
-        return _rpc_response(rpc_id, a2a_wire.build_task_result(
-            task_id=ctx.task_id,
-            text=response_text,
-        ))
+                text=response_text,
+            ),
+        )
 
     # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
     # separate JSON-RPC method. Gjallar now sends self-evaluation

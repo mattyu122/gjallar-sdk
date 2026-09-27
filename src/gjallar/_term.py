@@ -17,6 +17,7 @@ Public API (re-exported from ``cli`` for tests that import from
   ``_BLUE``, ``_MAGENTA``, ``_CYAN``, ``_BOLD``, ``_DIM``, ``_RESET``
 - Formatters: ``_ok``, ``_warn``, ``_err``, ``_hint``, ``_strip_ansi``
 """
+
 from __future__ import annotations
 
 import os
@@ -30,16 +31,16 @@ _USE_COLOR: bool = (
 )
 
 # Foreground colors
-_RED     = "\033[31m" if _USE_COLOR else ""
-_GREEN   = "\033[32m" if _USE_COLOR else ""
-_YELLOW  = "\033[33m" if _USE_COLOR else ""
-_BLUE    = "\033[34m" if _USE_COLOR else ""
+_RED = "\033[31m" if _USE_COLOR else ""
+_GREEN = "\033[32m" if _USE_COLOR else ""
+_YELLOW = "\033[33m" if _USE_COLOR else ""
+_BLUE = "\033[34m" if _USE_COLOR else ""
 _MAGENTA = "\033[35m" if _USE_COLOR else ""
-_CYAN    = "\033[36m" if _USE_COLOR else ""
+_CYAN = "\033[36m" if _USE_COLOR else ""
 # Styles
-_BOLD    = "\033[1m" if _USE_COLOR else ""
-_DIM     = "\033[2m" if _USE_COLOR else ""
-_RESET   = "\033[0m" if _USE_COLOR else ""
+_BOLD = "\033[1m" if _USE_COLOR else ""
+_DIM = "\033[2m" if _USE_COLOR else ""
+_RESET = "\033[0m" if _USE_COLOR else ""
 
 
 def _ok(msg: str) -> str:

@@ -61,7 +61,9 @@ def test_reference_agent_card_declares_its_capabilities(monkeypatch):
     card = agent.get_card("https://bella.example.com")
 
     assert {c["id"] for c in card["capabilities"]} == {
-        "menu", "reservations", "operating_hours",
+        "menu",
+        "reservations",
+        "operating_hours",
     }
     # Every capability carries the copy the registry embeds — a capability with
     # no description is one nobody is routed to.

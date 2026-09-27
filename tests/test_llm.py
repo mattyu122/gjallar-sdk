@@ -143,11 +143,7 @@ def test_openai_sends_chat_completions_request(monkeypatch):
         captured["body"] = json.loads(request.content)
         return httpx.Response(
             200,
-            json={
-                "choices": [
-                    {"message": {"role": "assistant", "content": "yo from gpt"}}
-                ]
-            },
+            json={"choices": [{"message": {"role": "assistant", "content": "yo from gpt"}}]},
         )
 
     _install_mock_async_client(monkeypatch, handler)
@@ -194,13 +190,24 @@ def test_openai_falls_back_on_missing_content(monkeypatch):
 
 
 def _claude_tool_use_response() -> httpx.Response:
-    return httpx.Response(200, json={
-        "content": [
-            {"type": "text", "text": "Let me check."},
-            {"type": "tool_use", "id": "tu_1", "name": "ask_for_detail",
-             "input": {"field": "city", "question": "Which city?", "options": ["Tokyo", "Osaka"]}},
-        ],
-    })
+    return httpx.Response(
+        200,
+        json={
+            "content": [
+                {"type": "text", "text": "Let me check."},
+                {
+                    "type": "tool_use",
+                    "id": "tu_1",
+                    "name": "ask_for_detail",
+                    "input": {
+                        "field": "city",
+                        "question": "Which city?",
+                        "options": ["Tokyo", "Osaka"],
+                    },
+                },
+            ],
+        },
+    )
 
 
 def test_claude_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
@@ -235,10 +242,20 @@ def test_claude_without_the_tool_sends_none(monkeypatch):
 
 def test_claude_a_malformed_tool_call_leaves_the_text_as_the_reply(monkeypatch):
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"content": [
-            {"type": "text", "text": "Which city?"},
-            {"type": "tool_use", "id": "tu_1", "name": "ask_for_detail", "input": {"field": "Bad Field"}},
-        ]})
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {"type": "text", "text": "Which city?"},
+                    {
+                        "type": "tool_use",
+                        "id": "tu_1",
+                        "name": "ask_for_detail",
+                        "input": {"field": "Bad Field"},
+                    },
+                ]
+            },
+        )
 
     _install_mock_async_client(monkeypatch, handler)
     assert asyncio.run(claude(api_key="k")("hotel")) == "Which city?"
@@ -280,13 +297,28 @@ def test_openai_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"choices": [{"message": {
-            "content": None,
-            "tool_calls": [{"id": "c1", "type": "function", "function": {
-                "name": "ask_for_detail",
-                "arguments": '{"field": "check_in", "question": "When?"}',
-            }}],
-        }}]})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "c1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "ask_for_detail",
+                                        "arguments": '{"field": "check_in", "question": "When?"}',
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
 
     _install_mock_async_client(monkeypatch, handler)
     result = asyncio.run(openai(api_key="k", system="SYS")("hotel please"))

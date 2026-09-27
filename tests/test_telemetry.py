@@ -1,11 +1,8 @@
 """Tests for the SDK telemetry module (Phase 0a)."""
+
 from __future__ import annotations
 
 import json
-import os
-import stat
-from pathlib import Path
-from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -94,9 +91,12 @@ def test_post_event_swallows_network_errors(fake_home, monkeypatch):
     """Network failure must NEVER raise to the caller."""
     cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=1))
     telemetry.save_config(cfg)
+
     def raise_connection(*a, **kw):
         import httpx
+
         raise httpx.ConnectError("simulated network failure")
+
     monkeypatch.setattr("httpx.post", raise_connection)
     # Should not raise
     telemetry.post_event("wrap_started", sdk_version="0.5.0")
@@ -106,13 +106,16 @@ def test_post_event_sends_correct_payload(fake_home, monkeypatch):
     cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=99))
     telemetry.save_config(cfg)
     captured = {}
+
     class FakeResp:
         status_code = 204
+
     def fake_post(url, *, json, timeout):
         captured["url"] = url
         captured["json"] = json
         captured["timeout"] = timeout
         return FakeResp()
+
     monkeypatch.setattr("httpx.post", fake_post)
     telemetry.post_event(
         "wrap_file_written",
@@ -170,16 +173,12 @@ def test_endpoint_follows_gjallar_api_base(clean_endpoint_env, monkeypatch):
 def test_endpoint_strips_trailing_slash_from_api_base(clean_endpoint_env, monkeypatch):
     """No double slash — ``_api_base()`` normalises, telemetry inherits that."""
     monkeypatch.setenv("GJALLAR_API_BASE", "http://localhost:9000/")
-    assert telemetry._resolve_telemetry_endpoint() == (
-        "http://localhost:9000/api/v1/sdk/telemetry"
-    )
+    assert telemetry._resolve_telemetry_endpoint() == ("http://localhost:9000/api/v1/sdk/telemetry")
 
 
 def test_endpoint_honours_gjallar_env_development(clean_endpoint_env, monkeypatch):
     monkeypatch.setenv("GJALLAR_ENV", "development")
-    assert telemetry._resolve_telemetry_endpoint() == (
-        telemetry._DEVELOPMENT_TELEMETRY_ENDPOINT
-    )
+    assert telemetry._resolve_telemetry_endpoint() == (telemetry._DEVELOPMENT_TELEMETRY_ENDPOINT)
     assert telemetry._DEVELOPMENT_TELEMETRY_ENDPOINT == (
         "http://localhost:8000/api/v1/sdk/telemetry"
     )
@@ -206,9 +205,7 @@ def test_explicit_telemetry_endpoint_beats_api_base(clean_endpoint_env, monkeypa
     assert telemetry._resolve_telemetry_endpoint() == "https://collector.example/ingest"
 
 
-def test_post_event_posts_to_the_configured_backend(
-    fake_home, clean_endpoint_env, monkeypatch
-):
+def test_post_event_posts_to_the_configured_backend(fake_home, clean_endpoint_env, monkeypatch):
     """End to end: a self-hosted backend must not leak events to production."""
     cfg = telemetry.Config(telemetry="on", installation_id=UUID(int=7))
     telemetry.save_config(cfg)

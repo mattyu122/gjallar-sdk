@@ -19,19 +19,22 @@ from gjallar.capabilities import Action, CapabilitySpec, normalize_capabilities
 
 
 def test_action_description_reaches_the_card():
-    card = normalize_capabilities([
-        Action(
-            id="payment_reminder",
-            description="Generate professional payment reminder emails",
-        )
-    ])
+    card = normalize_capabilities(
+        [
+            Action(
+                id="payment_reminder",
+                description="Generate professional payment reminder emails",
+            )
+        ]
+    )
 
-    assert card == [{
-        "id": "payment_reminder",
-        "name": "Payment Reminder",
-        "description": "Generate professional payment reminder emails",
-    }]
-
+    assert card == [
+        {
+            "id": "payment_reminder",
+            "name": "Payment Reminder",
+            "description": "Generate professional payment reminder emails",
+        }
+    ]
 
 
 def test_action_without_description_is_unchanged():
@@ -40,27 +43,22 @@ def test_action_without_description_is_unchanged():
     assert card == [{"id": "menu", "name": "Menu"}]
 
 
-
 def test_action_card_matches_the_equivalent_dict_form():
     """Switching a dict capability to an Action must not alter the wire card."""
-    as_dict = normalize_capabilities([
-        {"id": "demand_letter", "name": "Demand Letter", "description": "Formal demands"}
-    ])
-    as_action = normalize_capabilities([
-        Action(id="demand_letter", description="Formal demands")
-    ])
+    as_dict = normalize_capabilities(
+        [{"id": "demand_letter", "name": "Demand Letter", "description": "Formal demands"}]
+    )
+    as_action = normalize_capabilities([Action(id="demand_letter", description="Formal demands")])
 
     assert as_action == as_dict
 
 
-
 def test_capability_spec_description_also_reaches_the_card():
-    card = normalize_capabilities([
-        CapabilitySpec(id="dispute_resolution", description="Handles disputes")
-    ])
+    card = normalize_capabilities(
+        [CapabilitySpec(id="dispute_resolution", description="Handles disputes")]
+    )
 
     assert card[0]["description"] == "Handles disputes"
-
 
 
 def test_card_carries_only_wire_fields():
@@ -84,11 +82,13 @@ def test_normalize_mixes_str_dict_and_spec():
     Moved here from ``test_capability_probes.py`` when that file went with the
     probe runner; the mixed-input case it covered is not probe-specific.
     """
-    card = normalize_capabilities([
-        "menu",
-        {"id": "hours", "name": "Hours"},
-        CapabilitySpec(id="reservations"),
-    ])
+    card = normalize_capabilities(
+        [
+            "menu",
+            {"id": "hours", "name": "Hours"},
+            CapabilitySpec(id="reservations"),
+        ]
+    )
     assert card == [
         {"id": "menu", "name": "Menu"},
         {"id": "hours", "name": "Hours"},
@@ -130,19 +130,23 @@ def _embed_text(cap: dict) -> str:
 
 
 def test_action_tags_reach_the_card():
-    card = normalize_capabilities([
-        Action(
-            id="reservations",
-            description="Book, change or cancel a table.",
-            tags=("restaurant", "booking"),
-        )
-    ])
-    assert card == [{
-        "id": "reservations",
-        "name": "Reservations",
-        "description": "Book, change or cancel a table.",
-        "tags": ["restaurant", "booking"],
-    }]
+    card = normalize_capabilities(
+        [
+            Action(
+                id="reservations",
+                description="Book, change or cancel a table.",
+                tags=("restaurant", "booking"),
+            )
+        ]
+    )
+    assert card == [
+        {
+            "id": "reservations",
+            "name": "Reservations",
+            "description": "Book, change or cancel a table.",
+            "tags": ["restaurant", "booking"],
+        }
+    ]
 
 
 def test_tags_reach_the_card_from_every_input_form():
@@ -171,10 +175,15 @@ def test_tags_are_omitted_when_absent():
 def test_tags_change_what_the_registry_embeds():
     """The point of the fix, stated as the behaviour the network sees."""
     bare = normalize_capabilities(["reservations"])
-    rich = normalize_capabilities([
-        Action(id="reservations", description="Book, change or cancel a table.",
-               tags=("restaurant", "omakase"))
-    ])
+    rich = normalize_capabilities(
+        [
+            Action(
+                id="reservations",
+                description="Book, change or cancel a table.",
+                tags=("restaurant", "omakase"),
+            )
+        ]
+    )
     assert _embed_text(bare[0]) == "Reservations"
     assert _embed_text(rich[0]) == (
         "Reservations. Book, change or cancel a table.. restaurant, omakase"

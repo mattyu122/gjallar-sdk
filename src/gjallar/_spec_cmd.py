@@ -9,6 +9,7 @@ The spec content is bundled inside the SDK package at
 version lives at ``docs/protocols/GJALLAR-spec.md`` in the gjallar-sdk
 repo and is copied into the SDK package on every release).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -30,9 +31,13 @@ def cmd_spec(_args: argparse.Namespace) -> int:
     CLI; operators get something actionable either way.
     """
     try:
-        spec_text = resources.files("gjallar").joinpath(
-            "GJALLAR-spec.md",
-        ).read_text(encoding="utf-8")
+        spec_text = (
+            resources.files("gjallar")
+            .joinpath(
+                "GJALLAR-spec.md",
+            )
+            .read_text(encoding="utf-8")
+        )
     except (FileNotFoundError, ModuleNotFoundError, AttributeError):
         # Belt-and-suspenders: if the resource lookup fails for any
         # reason, point at the canonical online copy. Better to surface

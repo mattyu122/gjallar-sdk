@@ -277,7 +277,8 @@ class GjallarAgent:
             "languages": self.languages,
             "pricing_model": self.pricing_model,
             "version": self.version,
-            "provider": self.provider or {
+            "provider": self.provider
+            or {
                 "organization": self.name,
             },
             "endpoints": {

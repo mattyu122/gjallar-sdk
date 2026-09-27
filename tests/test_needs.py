@@ -16,10 +16,16 @@ class TestBuildingANeed:
         need = need_input("city", "Which city?", kind="choice", options=["Tokyo", "Osaka"])
 
         assert need.question == "Which city?"
-        assert need.as_wire() == [{
-            "field": "city", "question": "Which city?", "kind": "choice",
-            "options": ["Tokyo", "Osaka"], "required": True, "allow_free_text": True,
-        }]
+        assert need.as_wire() == [
+            {
+                "field": "city",
+                "question": "Which city?",
+                "kind": "choice",
+                "options": ["Tokyo", "Osaka"],
+                "required": True,
+                "allow_free_text": True,
+            }
+        ]
         assert str(need) == "Which city?"
 
     def test_also_adds_without_mutating(self):
@@ -30,15 +36,18 @@ class TestBuildingANeed:
         assert [n.field for n in two.needs] == ["city", "check_in"]
         assert two.question == "Which city?", "the first required need is the question"
 
-    @pytest.mark.parametrize("bad", [
-        dict(field_name="Bad Field", question="?"),
-        dict(field_name="city", question="   "),
-        dict(field_name="city", question="?", kind="guess"),
-        dict(field_name="ok", question="Book?", kind="confirm", options=["Yes"]),
-        dict(field_name="ok", question="?", options=[str(i) for i in range(7)]),
-        # Seven as given, one of them blank: refused as given, never trimmed to six.
-        dict(field_name="ok", question="?", options=[str(i) for i in range(6)] + [""]),
-    ])
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            dict(field_name="Bad Field", question="?"),
+            dict(field_name="city", question="   "),
+            dict(field_name="city", question="?", kind="guess"),
+            dict(field_name="ok", question="Book?", kind="confirm", options=["Yes"]),
+            dict(field_name="ok", question="?", options=[str(i) for i in range(7)]),
+            # Seven as given, one of them blank: refused as given, never trimmed to six.
+            dict(field_name="ok", question="?", options=[str(i) for i in range(6)] + [""]),
+        ],
+    )
     def test_a_malformed_need_fails_in_the_agents_tests_not_on_the_wire(self, bad):
         with pytest.raises(ValueError):
             need_input(**bad)
@@ -46,7 +55,10 @@ class TestBuildingANeed:
     def test_text_is_cleaned_and_bounded(self):
         need = need_input("city", "Which\x00 city?​ " + "x" * 300, options=["A\x07", "b" * 100, ""])
 
-        assert need.needs[0].question.startswith("Which city? x") and len(need.needs[0].question) == 200
+        assert (
+            need.needs[0].question.startswith("Which city? x")
+            and len(need.needs[0].question) == 200
+        )
         assert need.needs[0].options == ("A", "b" * 60)
 
     def test_the_cut_is_by_code_point_so_a_question_never_ends_inside_an_emoji(self):
@@ -66,13 +78,15 @@ class TestBuildingANeed:
 
 class TestAnswersComingBack:
     def test_parsed_bounded_and_read_from_the_context(self):
-        meta = {"answers": {
-            "city": {"value": "Tokyo", "source": "user_confirmed"},
-            "timezone": {"value": "Asia/Hong_Kong", "source": "request"},
-            "Bad Key": {"value": "x", "source": "request"},
-            "guess": {"value": "x", "source": "model"},
-            "empty": {"value": "", "source": "request"},
-        }}
+        meta = {
+            "answers": {
+                "city": {"value": "Tokyo", "source": "user_confirmed"},
+                "timezone": {"value": "Asia/Hong_Kong", "source": "request"},
+                "Bad Key": {"value": "x", "source": "request"},
+                "guess": {"value": "x", "source": "model"},
+                "empty": {"value": "", "source": "request"},
+            }
+        }
         answers = parse_answers(meta)
 
         assert answers == {
@@ -93,14 +107,22 @@ def _agent(handler) -> GjallarAgent:
     return agent
 
 
-def _send(client: TestClient, text: str, *, task_id: str | None = None, gjallar: dict | None = None):
-    message = {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": text, "mediaType": "text/plain"}]}
+def _send(
+    client: TestClient, text: str, *, task_id: str | None = None, gjallar: dict | None = None
+):
+    message = {
+        "messageId": "m1",
+        "role": "ROLE_USER",
+        "parts": [{"text": text, "mediaType": "text/plain"}],
+    }
     if task_id:
         message["taskId"] = task_id
     params = {"message": message}
     if gjallar is not None:
         params["metadata"] = {"gjallar": gjallar}
-    return client.post("/a2a", json={"jsonrpc": "2.0", "id": "t1", "method": "message/send", "params": params})
+    return client.post(
+        "/a2a", json={"jsonrpc": "2.0", "id": "t1", "method": "message/send", "params": params}
+    )
 
 
 class TestOnTheWire:
@@ -127,8 +149,10 @@ class TestOnTheWire:
             return f"Hotels in {ctx.answer('city')}"
 
         r = _send(
-            TestClient(_agent(handler).create_app()), "[ANSWERS]\ncity: Tokyo\n[END]\n\nhotel",
-            task_id="task-1", gjallar={"answers": {"city": {"value": "Tokyo", "source": "user_confirmed"}}},
+            TestClient(_agent(handler).create_app()),
+            "[ANSWERS]\ncity: Tokyo\n[END]\n\nhotel",
+            task_id="task-1",
+            gjallar={"answers": {"city": {"value": "Tokyo", "source": "user_confirmed"}}},
         )
 
         assert r.json()["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
@@ -144,10 +168,16 @@ class TestOnTheWire:
         result = _send(TestClient(_agent(handler).create_app()), "hotel").json()["result"]
 
         assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
-        assert result["metadata"]["gjallar"]["needs"] == [{
-            "field": "city", "question": "Which city?", "kind": "choice",
-            "options": ["Tokyo"], "required": True, "allow_free_text": True,
-        }]
+        assert result["metadata"]["gjallar"]["needs"] == [
+            {
+                "field": "city",
+                "question": "Which city?",
+                "kind": "choice",
+                "options": ["Tokyo"],
+                "required": True,
+                "allow_free_text": True,
+            }
+        ]
 
     def test_the_tool_form_keeps_the_first_question_for_a_field_asked_twice(self):
         ask = need_input_tool()
@@ -179,7 +209,9 @@ class TestOnTheWire:
         def handler(message: str, ctx) -> str:
             return need_input("city", "Which city?")
 
-        r = TestClient(_agent(handler).create_app()).post("/a2a", json={"message": "hotel", "task_id": "task-9"})
+        r = TestClient(_agent(handler).create_app()).post(
+            "/a2a", json={"message": "hotel", "task_id": "task-9"}
+        )
 
         body = r.json()
         assert body["response"] == "Which city?" and body["state"] == TASK_STATE_INPUT_REQUIRED
@@ -190,12 +222,22 @@ class TestOnTheWire:
             return "ok"
 
         client = TestClient(_agent(handler).create_app())
-        r = client.post("/a2a", json={
-            "jsonrpc": "2.0", "id": "t", "method": "message/send",
-            "params": {"message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]}, "metadata": None},
-        })
+        r = client.post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": "t",
+                "method": "message/send",
+                "params": {
+                    "message": {"parts": [{"text": "hi", "mediaType": "text/plain"}]},
+                    "metadata": None,
+                },
+            },
+        )
 
-        assert r.status_code == 200 and r.json()["result"]["artifacts"][0]["parts"][0]["text"] == "ok"
+        assert (
+            r.status_code == 200 and r.json()["result"]["artifacts"][0]["parts"][0]["text"] == "ok"
+        )
 
     def test_a_plain_reply_is_untouched(self):
         def handler(message: str, ctx) -> str:
@@ -213,12 +255,23 @@ class TestTheToolDefinedOnce:
     def test_a_tool_call_becomes_a_need(self):
         from gjallar.needs import need_input_from_tool_call
 
-        need = need_input_from_tool_call('{"field": "city", "question": "Which city?", "options": ["Tokyo"]}')
-        assert need.as_wire() == [{
-            "field": "city", "question": "Which city?", "kind": "choice",
-            "options": ["Tokyo"], "required": True, "allow_free_text": True,
-        }]
-        assert need_input_from_tool_call({"field": "when", "question": "When?"}).needs[0].kind == "value"
+        need = need_input_from_tool_call(
+            '{"field": "city", "question": "Which city?", "options": ["Tokyo"]}'
+        )
+        assert need.as_wire() == [
+            {
+                "field": "city",
+                "question": "Which city?",
+                "kind": "choice",
+                "options": ["Tokyo"],
+                "required": True,
+                "allow_free_text": True,
+            }
+        ]
+        assert (
+            need_input_from_tool_call({"field": "when", "question": "When?"}).needs[0].kind
+            == "value"
+        )
         for bad in ("not json", "[]", {"field": "Bad", "question": "?"}, {"field": "city"}):
             with pytest.raises(ValueError):
                 need_input_from_tool_call(bad)
@@ -228,13 +281,22 @@ class TestTheToolDefinedOnce:
         from gjallar.tool_formats import need_input_tool_spec, recall_tool
 
         assert need_input_tool_spec("anthropic") == {
-            "name": NEED_INPUT_TOOL_NAME, "description": need_input_tool_spec("anthropic")["description"],
+            "name": NEED_INPUT_TOOL_NAME,
+            "description": need_input_tool_spec("anthropic")["description"],
             "input_schema": NEED_INPUT_PARAMETERS_SCHEMA,
         }
         assert need_input_tool_spec("deepseek")["function"]["name"] == NEED_INPUT_TOOL_NAME
-        assert need_input_tool_spec("bedrock")["toolSpec"]["inputSchema"]["json"] is NEED_INPUT_PARAMETERS_SCHEMA
-        assert need_input_tool_spec("gemini")["function_declarations"][0]["name"] == NEED_INPUT_TOOL_NAME
-        assert recall_tool("anthropic")["name"] == "recall_past_conversations", "the recall tool is untouched"
+        assert (
+            need_input_tool_spec("bedrock")["toolSpec"]["inputSchema"]["json"]
+            is NEED_INPUT_PARAMETERS_SCHEMA
+        )
+        assert (
+            need_input_tool_spec("gemini")["function_declarations"][0]["name"]
+            == NEED_INPUT_TOOL_NAME
+        )
+        assert recall_tool("anthropic")["name"] == "recall_past_conversations", (
+            "the recall tool is untouched"
+        )
 
 
 class TestTheTextProtocol:
@@ -286,7 +348,9 @@ class TestTheTextProtocol:
             seen["message"] = message
             return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}'
 
-        result = _send(TestClient(build_agent(name="T", handler=handler).create_app()), "hotel").json()["result"]
+        result = _send(
+            TestClient(build_agent(name="T", handler=handler).create_app()), "hotel"
+        ).json()["result"]
 
         assert seen["message"] == "hotel"
         assert result["status"]["state"] == "TASK_STATE_COMPLETED"
@@ -301,7 +365,9 @@ class TestTheTextProtocol:
             return '{"confidence": 0.5}'
 
         agent = build_agent(name="T", handler=handler, auto_needs=True)
-        r = _send(TestClient(agent.create_app()), "rate your fit", gjallar={"intent": "self_evaluate"})
+        r = _send(
+            TestClient(agent.create_app()), "rate your fit", gjallar={"intent": "self_evaluate"}
+        )
 
         assert "[GJALLAR]" not in seen["message"]
         assert r.json()["result"]["status"]["state"] == "TASK_STATE_COMPLETED"

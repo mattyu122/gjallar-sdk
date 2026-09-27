@@ -122,8 +122,7 @@ def test_python_dash_m_gjallar_runs_cli():
         timeout=30,
     )
     assert result.returncode == 0, (
-        f"`python -m gjallar --help` failed "
-        f"(stderr: {result.stderr.strip()})"
+        f"`python -m gjallar --help` failed (stderr: {result.stderr.strip()})"
     )
     # Same surface as the ``gjallar`` shim — the help text should list
     # the subcommands an operator expects.
@@ -155,11 +154,18 @@ def test_slug_normalizes_name():
 # additive/idempotent file handling, detection reuse, and the TODO
 # placeholders.
 
-_PROJECT_FILES = ("requirements.txt", "Dockerfile", ".env.example", ".gitignore",)
+_PROJECT_FILES = (
+    "requirements.txt",
+    "Dockerfile",
+    ".env.example",
+    ".gitignore",
+)
 
 
 def test_cmd_init_scaffolds_anthropic_via_the_deprecated_provider_alias(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     monkeypatch.chdir(tmp_path)
     args = _args(
@@ -244,7 +250,11 @@ def test_cmd_init_marks_the_system_prompt_as_a_todo(tmp_path, monkeypatch, frame
 def test_cmd_init_system_flag_lands_on_the_provider_backed_brain(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     args = _args(
-        name="Bella", description="Y", capabilities="", framework="anthropic", dir="x",
+        name="Bella",
+        description="Y",
+        capabilities="",
+        framework="anthropic",
+        dir="x",
         system="You book tables. Never quote prices.",
     )
     assert cli.cmd_init(args) == 0
@@ -279,7 +289,12 @@ def test_cmd_init_rejects_unknown_framework(tmp_path, monkeypatch, capsys):
 def test_cmd_init_rejects_provider_and_framework_together(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     args = _args(
-        name="X", description="Y", capabilities="", framework="custom", provider="claude", dir="x",
+        name="X",
+        description="Y",
+        capabilities="",
+        framework="custom",
+        provider="claude",
+        dir="x",
     )
     assert cli.cmd_init(args) == 1
     assert "--provider is a deprecated alias" in capsys.readouterr().out
@@ -292,7 +307,9 @@ def test_cmd_init_accepts_any_table_key_as_framework(tmp_path, monkeypatch):
 
     monkeypatch.chdir(tmp_path)
     for framework in SUPPORTED_FRAMEWORKS:
-        args = _args(name="X", description="Y", capabilities="a", framework=framework, dir=framework)
+        args = _args(
+            name="X", description="Y", capabilities="a", framework=framework, dir=framework
+        )
         assert cli.cmd_init(args) == 0, framework
         ast.parse((tmp_path / framework / "gjallar_deploy.py").read_text())
 
@@ -408,7 +425,9 @@ def test_cmd_init_creates_requirements_with_the_extra_deps_of_the_framework(tmp_
 def test_cmd_init_auto_detects_the_framework(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("langgraph>=0.2\n")
-    args = _args(name="X", description="Y", capabilities="", framework=None, provider=None, dir=None)
+    args = _args(
+        name="X", description="Y", capabilities="", framework=None, provider=None, dir=None
+    )
     assert cli.cmd_init(args) == 0
     out = capsys.readouterr().out
     assert "detected: langgraph" in out
@@ -421,14 +440,17 @@ def test_cmd_init_auto_detects_the_framework(tmp_path, monkeypatch, capsys):
 def test_cmd_init_refuses_to_guess_on_ambiguous_detection(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("google-adk>=0.2\nlanggraph>=0.2\n")
-    args = _args(name="X", description="Y", capabilities="", framework=None, provider=None, dir=None)
+    args = _args(
+        name="X", description="Y", capabilities="", framework=None, provider=None, dir=None
+    )
     assert cli.cmd_init(args) == 1
     assert "multiple frameworks detected" in capsys.readouterr().out
     assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_cmd_init_prompts_for_framework_with_the_old_default_when_nothing_detected(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     """Empty directory, no flags: the operator is asked which template to
     write, and Enter gives what ``--provider claude`` used to give."""
@@ -440,7 +462,9 @@ def test_cmd_init_prompts_for_framework_with_the_old_default_when_nothing_detect
         return default
 
     monkeypatch.setattr(cli, "_prompt", fake_prompt)
-    args = _args(name="X", description="Y", capabilities="", framework=None, provider=None, dir=None)
+    args = _args(
+        name="X", description="Y", capabilities="", framework=None, provider=None, dir=None
+    )
     assert cli.cmd_init(args) == 0
     framework_prompts = [(m, d) for m, d in prompts if m.startswith("Framework")]
     assert len(framework_prompts) == 1
@@ -450,7 +474,9 @@ def test_cmd_init_prompts_for_framework_with_the_old_default_when_nothing_detect
 
 
 def test_cmd_init_in_an_existing_project_adds_alongside_instead_of_refusing(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     """Until 0.22.0 init refused here and pointed at a second command. It now
     writes the entry file and adds the missing project files."""
@@ -532,25 +558,22 @@ def test_cmd_init_does_not_prompt_for_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_prompt", fake_prompt)
 
     args = _args(
-        name=None,         # forces prompt for name
+        name=None,  # forces prompt for name
         description=None,
         capabilities=None,
         industry=None,
-        framework=None,    # forces prompt for framework
+        framework=None,  # forces prompt for framework
         provider=None,
         dir="any-agent",
     )
     assert cli.cmd_init(args) == 0
 
     metadata_prompts = [
-        msg for msg in prompt_calls
-        if "solve" in msg.lower()
-        or "capabilities" in msg.lower()
-        or "industry" in msg.lower()
+        msg
+        for msg in prompt_calls
+        if "solve" in msg.lower() or "capabilities" in msg.lower() or "industry" in msg.lower()
     ]
-    assert not metadata_prompts, (
-        f"init should not prompt for metadata; got: {metadata_prompts}"
-    )
+    assert not metadata_prompts, f"init should not prompt for metadata; got: {metadata_prompts}"
 
 
 def test_cmd_init_industry_flag_overrides_todo(tmp_path, monkeypatch):
@@ -608,25 +631,37 @@ def _make_handler(
     unknown_method_body=None,
 ):
     card_body = card_body if card_body is not None else _good_card_body()
-    self_eval_body = self_eval_body if self_eval_body is not None else {
-        "jsonrpc": "2.0",
-        "id": "_",
-        "result": {"confidence": 0.7, "can_handle": True},
-    }
-    message_send_body = message_send_body if message_send_body is not None else {
-        "jsonrpc": "2.0",
-        "id": "_",
-        "result": {
-            "taskId": "t",
-            "status": {"state": "completed"},
-            "artifacts": [{"parts": [{"type": "text", "text": "OK"}]}],
-        },
-    }
-    unknown_method_body = unknown_method_body if unknown_method_body is not None else {
-        "jsonrpc": "2.0",
-        "id": "_",
-        "error": {"code": -32601, "message": "Method not found: nonexistent/foo"},
-    }
+    self_eval_body = (
+        self_eval_body
+        if self_eval_body is not None
+        else {
+            "jsonrpc": "2.0",
+            "id": "_",
+            "result": {"confidence": 0.7, "can_handle": True},
+        }
+    )
+    message_send_body = (
+        message_send_body
+        if message_send_body is not None
+        else {
+            "jsonrpc": "2.0",
+            "id": "_",
+            "result": {
+                "taskId": "t",
+                "status": {"state": "completed"},
+                "artifacts": [{"parts": [{"type": "text", "text": "OK"}]}],
+            },
+        }
+    )
+    unknown_method_body = (
+        unknown_method_body
+        if unknown_method_body is not None
+        else {
+            "jsonrpc": "2.0",
+            "id": "_",
+            "error": {"code": -32601, "message": "Method not found: nonexistent/foo"},
+        }
+    )
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/gjallar.json":
@@ -772,6 +807,7 @@ def test_verify_does_not_crash_on_html_404_responses(capsys):
     The unknown-method probe (formerly line 147) called ``r.json()``
     without try/except — a 200/404 with HTML body crashed the CLI.
     """
+
     def html_404_handler(request: httpx.Request) -> httpx.Response:
         # All routes return HTML 404 — the most common symptom when the
         # operator's agent process isn't running but something else
@@ -806,12 +842,15 @@ def test_verify_hint_distinguishes_no_server_from_wrong_server(capsys):
     running? start it in another terminal" variant, NOT the squatter
     variant. The two cases need different fixes.
     """
+
     def connect_refused_handler(request: httpx.Request) -> httpx.Response:
         # MockTransport doesn't have a direct "raise ConnectError" hook
         # — but a 500 with empty body is a close-enough proxy for "no
         # Gjallar server here", and importantly, it's NOT an HTML 404 so
         # the wrong-server hint should NOT trigger.
-        return httpx.Response(500, content=b"", headers={"content-type": "application/octet-stream"})
+        return httpx.Response(
+            500, content=b"", headers={"content-type": "application/octet-stream"}
+        )
 
     rc, out = _run_verify("http://localhost:8080", connect_refused_handler, capsys)
     assert rc == 1
@@ -831,6 +870,7 @@ def test_verify_does_not_crash_on_message_send_html_200(capsys):
     body (e.g., operator put a static-file server on the port). The
     JSON parse must fail gracefully, not crash the CLI.
     """
+
     def html_200_handler(request: httpx.Request) -> httpx.Response:
         # Card fetch returns a valid card so probes 2+3 run.
         if request.url.path == "/.well-known/gjallar.json":
@@ -866,8 +906,10 @@ def _forbid_input(monkeypatch, *, reason: str) -> None:
     making input() raise mid-call lives in one named place rather than
     being inlined as ``(_ for _ in ()).throw(...)`` in each test).
     """
+
     def _boom(*_a, **_kw):
         raise AssertionError(f"manual input prompt fired: {reason}")
+
     monkeypatch.setattr("builtins.input", _boom)
 
 
@@ -935,9 +977,7 @@ def test_cmd_init_openrouter_renders_system_prompt_todo(tmp_path, monkeypatch):
     ast.parse(text)
 
 
-def test_cmd_init_openrouter_renders_the_supplied_system_prompt(
-    tmp_path, monkeypatch
-):
+def test_cmd_init_openrouter_renders_the_supplied_system_prompt(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     args = _init_args(framework="openrouter", system="Book tables. Never guess.")
     assert cli.cmd_init(args) == 0
@@ -1048,15 +1088,43 @@ def test_init_parser_accepts_every_framework_and_the_provider_alias(tmp_path, mo
     from gjallar.adapters import SUPPORTED_FRAMEWORKS
 
     monkeypatch.chdir(tmp_path)
-    assert cli.main([
-        "init", "--name", "X", "--description", "d", "--capabilities", "a",
-        "--framework", "bedrock", "--dir", "b",
-    ]) == 0
+    assert (
+        cli.main(
+            [
+                "init",
+                "--name",
+                "X",
+                "--description",
+                "d",
+                "--capabilities",
+                "a",
+                "--framework",
+                "bedrock",
+                "--dir",
+                "b",
+            ]
+        )
+        == 0
+    )
     assert "boto3" in (tmp_path / "b" / "gjallar_deploy.py").read_text()
-    assert cli.main([
-        "init", "--name", "X", "--description", "d", "--capabilities", "a",
-        "--provider", "claude", "--dir", "c",
-    ]) == 0
+    assert (
+        cli.main(
+            [
+                "init",
+                "--name",
+                "X",
+                "--description",
+                "d",
+                "--capabilities",
+                "a",
+                "--provider",
+                "claude",
+                "--dir",
+                "c",
+            ]
+        )
+        == 0
+    )
     assert 'os.environ["ANTHROPIC_API_KEY"]' in (tmp_path / "c" / "gjallar_deploy.py").read_text()
     assert "--provider is deprecated" in capsys.readouterr().out
     # --help lists everything, choose-only keys included.
@@ -1088,9 +1156,7 @@ def _args(**kw) -> object:
 
 
 def test_detect_existing_project_flags_pyproject_with_deps(tmp_path):
-    (tmp_path / "pyproject.toml").write_text(
-        "[project]\nname = 'x'\ndependencies = ['requests']\n"
-    )
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\ndependencies = ['requests']\n")
     assert cli._detect_existing_project(tmp_path) == "pyproject.toml with dependencies"
 
 
@@ -1109,9 +1175,7 @@ def test_detect_existing_project_ignores_empty_dir(tmp_path):
 
 
 def test_detect_existing_project_ignores_pyproject_without_deps(tmp_path):
-    (tmp_path / "pyproject.toml").write_text(
-        "[build-system]\nrequires = ['hatchling']\n"
-    )
+    (tmp_path / "pyproject.toml").write_text("[build-system]\nrequires = ['hatchling']\n")
     assert cli._detect_existing_project(tmp_path) is None
 
 
@@ -1138,7 +1202,9 @@ def test_cmd_init_force_new_uses_a_subdir_even_when_cwd_is_empty(tmp_path, monke
 
 
 def test_cmd_init_force_new_detects_the_framework_of_the_target_not_the_cwd(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     """Detection runs against the directory the files land in. A LangGraph
     project in cwd must not turn a fresh --force-new subproject into a
@@ -1147,8 +1213,13 @@ def test_cmd_init_force_new_detects_the_framework_of_the_target_not_the_cwd(
     (tmp_path / "requirements.txt").write_text("langgraph>=0.2\n")
     monkeypatch.setattr(cli, "_prompt", lambda msg, default="", **kw: default)
     args = _args(
-        name="Side Agent", description="d", capabilities="a",
-        framework=None, provider=None, dir=None, force_new=True,
+        name="Side Agent",
+        description="d",
+        capabilities="a",
+        framework=None,
+        provider=None,
+        dir=None,
+        force_new=True,
     )
     assert cli.cmd_init(args) == 0
     assert "detected: langgraph" not in capsys.readouterr().out
@@ -1194,13 +1265,18 @@ def _capture_posts(monkeypatch):
 
 def test_cmd_init_does_not_emit_telemetry(tmp_path, monkeypatch):
     from gjallar.cli import cmd_init
+
     monkeypatch.chdir(tmp_path)
     _telemetry_on_in_tmpdir(tmp_path, monkeypatch)
     posted = _capture_posts(monkeypatch)
 
     args = argparse.Namespace(
-        name="TestAgent", description="d", capabilities="a,b",
-        provider="custom", dir=None, force_new=False,
+        name="TestAgent",
+        description="d",
+        capabilities="a,b",
+        provider="custom",
+        dir=None,
+        force_new=False,
     )
     cmd_init(args)
     assert posted == []
@@ -1218,10 +1294,19 @@ def _make_init_namespace(**overrides) -> argparse.Namespace:
     account gate and telemetry, where every metadata flag defaults to None.
     """
     defaults = dict(
-        framework="custom", name=None, description=None,
-        capabilities=None, out=None, force=False,
-        industry=None, system=None, no_llm=False,
-        dry_run=False, dir=None, force_new=False, provider=None,
+        framework="custom",
+        name=None,
+        description=None,
+        capabilities=None,
+        out=None,
+        force=False,
+        industry=None,
+        system=None,
+        no_llm=False,
+        dry_run=False,
+        dir=None,
+        force_new=False,
+        provider=None,
     )
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
@@ -1230,6 +1315,7 @@ def _make_init_namespace(**overrides) -> argparse.Namespace:
 def _fake_token() -> object:
     """Build a fake AuthToken that's far from expiry."""
     from gjallar import auth
+
     return auth.AuthToken(
         access_token="ah_access_fake",
         refresh_token="ahr_refresh_fake",
@@ -1249,9 +1335,14 @@ def test_cmd_init_dry_run_does_not_write(tmp_path, monkeypatch):
     assert rc == 0 and (tmp_path / "gjallar_deploy.py").exists()
     (tmp_path / "gjallar_deploy.py").unlink()
 
-    rc = cmd_init(_make_init_namespace(
-        name="Dry", description="d", capabilities="c", dry_run=True,
-    ))
+    rc = cmd_init(
+        _make_init_namespace(
+            name="Dry",
+            description="d",
+            capabilities="c",
+            dry_run=True,
+        )
+    )
     assert rc == 0
     assert not (tmp_path / "gjallar_deploy.py").exists()
 
@@ -1279,6 +1370,7 @@ def test_cmd_init_never_uploads_project_files(tmp_path, monkeypatch):
 
             def json(self):
                 return {}
+
         return R()
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -1289,9 +1381,13 @@ def test_cmd_init_never_uploads_project_files(tmp_path, monkeypatch):
     (tmp_path / ".netrc").write_text("machine x login y password hunter2hunter2")
     (tmp_path / "README.md").write_text("# a project")
 
-    rc = cmd_init(_make_init_namespace(
-        name="Quiet", description="d", capabilities="c",
-    ))
+    rc = cmd_init(
+        _make_init_namespace(
+            name="Quiet",
+            description="d",
+            capabilities="c",
+        )
+    )
     assert rc == 0
 
     assert all("/sdk/analyze" not in url for url, _ in posted)
@@ -1324,6 +1420,7 @@ def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
     """cmd_login calls auth.device_login and prints the email."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     from gjallar import auth as auth_mod
+
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
@@ -1349,6 +1446,7 @@ def test_cmd_login_runs_device_flow(tmp_path, monkeypatch, capsys):
 def test_cmd_login_reports_failure(tmp_path, monkeypatch, capsys):
     """cmd_login surfaces AuthError reason and returns 1."""
     from gjallar import auth as auth_mod
+
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
 
     def fake_login(**kw):
@@ -1364,6 +1462,7 @@ def test_cmd_login_reports_failure(tmp_path, monkeypatch, capsys):
 def test_cmd_logout_clears_local(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     from gjallar import auth as auth_mod
+
     fake_token = auth_mod.AuthToken(
         access_token="ah_fake",
         refresh_token="ahr_fake",
@@ -1377,6 +1476,7 @@ def test_cmd_logout_clears_local(tmp_path, monkeypatch):
     def fake_post(*a, **kw):
         class R:
             status_code = 204
+
         return R()
 
     monkeypatch.setattr("httpx.post", fake_post)
@@ -1395,21 +1495,26 @@ def test_cmd_logout_noop_when_not_signed_in(tmp_path, monkeypatch, capsys):
 
 
 def _save_fake_token(auth_mod):
-    auth_mod.save_token(auth_mod.AuthToken(
-        access_token="ah_fake",
-        refresh_token="ahr_fake",
-        expires_at=datetime.now(UTC) + timedelta(days=30),
-        account_id="uuid",
-        email=None,
-    ))
+    auth_mod.save_token(
+        auth_mod.AuthToken(
+            access_token="ah_fake",
+            refresh_token="ahr_fake",
+            expires_at=datetime.now(UTC) + timedelta(days=30),
+            account_id="uuid",
+            email=None,
+        )
+    )
 
 
 def test_cmd_logout_does_not_claim_a_revoke_the_server_refused(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ):
     """It used to print "token revoked" for a 429 and exit 0."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     from gjallar import auth as auth_mod
+
     _save_fake_token(auth_mod)
 
     class R:
@@ -1429,6 +1534,7 @@ def test_cmd_logout_does_not_claim_a_revoke_the_server_refused(
 def test_cmd_logout_says_the_env_var_is_still_set(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     from gjallar import auth as auth_mod
+
     monkeypatch.setenv(auth_mod.TOKEN_ENV, "ah_injected_by_ci")
     _save_fake_token(auth_mod)
 
@@ -1458,11 +1564,13 @@ def test_cmd_logout_says_the_env_var_is_still_set(tmp_path, monkeypatch, capsys)
 
 def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
     from gjallar.cli import _atomic_write
+
     target = tmp_path / "test.py"
     target.write_text("ORIGINAL")
 
     def boom(*a, **kw):
         raise InterruptedError("simulated kill")
+
     monkeypatch.setattr("os.replace", boom)
 
     with pytest.raises(InterruptedError):
@@ -1514,8 +1622,7 @@ def test_render_agent_import_prepends_sys_path_bootstrap():
     """Bootstrap MUST appear in front of every rendered import block."""
     out = _render_agent_import_block("google-adk-handler")
     assert "_sys.path.insert" in out, (
-        "bootstrap missing; sibling imports will fail under "
-        "python -m / runpy launch modes"
+        "bootstrap missing; sibling imports will fail under python -m / runpy launch modes"
     )
     assert "_Path(__file__).resolve().parent" in out
 
@@ -1591,10 +1698,16 @@ def test_publish_rejects_the_removed_probes_from_flag():
     import pytest
 
     with pytest.raises(SystemExit) as exc:
-        cli.main([
-            "publish", "http://127.0.0.1:1",
-            "--email", "a@b.com", "--probes-from", "m:agent",
-        ])
+        cli.main(
+            [
+                "publish",
+                "http://127.0.0.1:1",
+                "--email",
+                "a@b.com",
+                "--probes-from",
+                "m:agent",
+            ]
+        )
     assert exc.value.code != 0
 
 
@@ -1656,9 +1769,7 @@ def test_ensure_login_returns_false_when_the_device_flow_fails(monkeypatch, caps
     monkeypatch.setattr("gjallar.auth.load_token", lambda: None)
     monkeypatch.setattr(
         "gjallar.auth.device_login",
-        lambda **kw: (_ for _ in ()).throw(
-            auth_mod.AuthError("timeout", "user did not authorize")
-        ),
+        lambda **kw: (_ for _ in ()).throw(auth_mod.AuthError("timeout", "user did not authorize")),
     )
     assert _ensure_login("gjallar verify") is False
     assert "login failed" in capsys.readouterr().out
@@ -1666,7 +1777,8 @@ def test_ensure_login_returns_false_when_the_device_flow_fails(monkeypatch, caps
 
 @pytest.mark.auth_gate
 def test_ensure_login_retries_the_flow_when_the_stored_token_was_revoked(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     """A stored-but-revoked token must not dead-end: refresh raises
     unauthorized, and the gate falls through to a fresh device login."""
@@ -1693,7 +1805,8 @@ def test_ensure_login_retries_the_flow_when_the_stored_token_was_revoked(
 
 @pytest.mark.auth_gate
 def test_ensure_login_network_error_on_the_default_url_names_the_hosted_api(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     """A login failure must always say WHICH URL failed.
 
@@ -1720,14 +1833,14 @@ def test_ensure_login_network_error_on_the_default_url_names_the_hosted_api(
     assert "tried: https://api.gjallarai.com" in out
     assert "GJALLAR_ENV=development" in out
     assert "uvicorn app.main:app --reload" not in out, (
-        "no local backend is involved on the default path — do not send the "
-        "operator to boot one"
+        "no local backend is involved on the default path — do not send the operator to boot one"
     )
 
 
 @pytest.mark.auth_gate
 def test_ensure_login_network_error_on_localhost_hints_how_to_boot_the_backend(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     from gjallar import auth as auth_mod
 
@@ -1748,7 +1861,8 @@ def test_ensure_login_network_error_on_localhost_hints_how_to_boot_the_backend(
 
 @pytest.mark.auth_gate
 def test_ensure_login_network_error_suppresses_the_dev_hint_when_overridden(
-    monkeypatch, capsys,
+    monkeypatch,
+    capsys,
 ):
     """An explicit GJALLAR_API_BASE means the operator chose the target;
     telling them to boot a local backend would be noise."""

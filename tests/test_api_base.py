@@ -11,6 +11,7 @@ made the *published* CLI unusable: someone who `pip install gjallar`s has no
 backend on their own machine, so `gjallar login` dialled localhost:8000 and
 handed them a connection-refused. Localhost is now opted INTO.
 """
+
 from gjallar._api_base import (
     DEFAULT_API_BASE,
     DEVELOPMENT_API_BASE,
@@ -34,8 +35,7 @@ def test_api_base_defaults_to_production(monkeypatch):
     monkeypatch.delenv("GJALLAR_ENV", raising=False)
     assert _api_base() == PRODUCTION_API_BASE
     assert DEFAULT_API_BASE == "https://api.gjallarai.com", (
-        "DEFAULT_API_BASE names the default and must track it. See 0.20.0 "
-        "CHANGELOG."
+        "DEFAULT_API_BASE names the default and must track it. See 0.20.0 CHANGELOG."
     )
 
 
@@ -64,8 +64,7 @@ def test_gjallar_env_development_picks_localhost(monkeypatch):
     for env_value in ("development", "DEVELOPMENT", "Development"):
         monkeypatch.setenv("GJALLAR_ENV", env_value)
         assert _api_base() == DEVELOPMENT_API_BASE, (
-            f"GJALLAR_ENV={env_value!r} is the opt-in and is matched "
-            "case-insensitively"
+            f"GJALLAR_ENV={env_value!r} is the opt-in and is matched case-insensitively"
         )
     assert DEVELOPMENT_API_BASE == "http://localhost:8000"
 

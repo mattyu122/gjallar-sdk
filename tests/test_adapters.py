@@ -58,9 +58,7 @@ def test_template_has_required_placeholders(framework):
         "{agent_import_block}",
     ]
     for placeholder in required:
-        assert placeholder in template, (
-            f"Template for {framework} missing {placeholder}"
-        )
+        assert placeholder in template, f"Template for {framework} missing {placeholder}"
 
 
 def _render(framework: str, *, system_block: str | None = None) -> str:
@@ -174,9 +172,7 @@ def test_provider_backed_system_prompt_carries_an_operator_supplied_value(framew
     assert system.value == "You book tables. Never quote prices."
 
 
-@pytest.mark.parametrize(
-    "framework", sorted(set(SUPPORTED_FRAMEWORKS) - SYSTEM_PROMPT_FRAMEWORKS)
-)
+@pytest.mark.parametrize("framework", sorted(set(SUPPORTED_FRAMEWORKS) - SYSTEM_PROMPT_FRAMEWORKS))
 def test_wrapping_templates_render_no_system_prompt(framework):
     """Every other template forwards to an agent the operator already configured.
 
@@ -193,11 +189,15 @@ def test_wrapping_templates_render_no_system_prompt(framework):
 
 @pytest.mark.parametrize(
     ("framework", "env_key"),
-    [("anthropic", "ANTHROPIC_API_KEY"), ("openai", "OPENAI_API_KEY"),
-     ("openrouter", "OPENROUTER_API_KEY")],
+    [
+        ("anthropic", "ANTHROPIC_API_KEY"),
+        ("openai", "OPENAI_API_KEY"),
+        ("openrouter", "OPENROUTER_API_KEY"),
+    ],
 )
 def test_provider_backed_template_reads_its_key_from_env_and_declares_no_pip_deps(
-    framework, env_key,
+    framework,
+    env_key,
 ):
     """The brain is gjallar's own httpx-based helper. The key comes from the
     environment, and a non-empty deps tuple would make init append a package
@@ -240,7 +240,11 @@ def test_render_adapter_source_is_the_manual_render():
 
 def test_render_adapter_source_empty_capabilities_use_the_placeholder_action():
     src = render_adapter_source(
-        "custom", name="X", description="d", capabilities=[], industry="general",
+        "custom",
+        name="X",
+        description="d",
+        capabilities=[],
+        industry="general",
         system_prompt=None,
     )
     assert "id='your_capability_id'" in src
@@ -377,8 +381,12 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     # in the rendered template body. We check both forms to catch a
     # future "let's just comment them out" regression.
     agent_level_kwargs = (
-        "location=", "languages=",
-        "pricing_model=", "provider=", "version=", "eval_llm=",
+        "location=",
+        "languages=",
+        "pricing_model=",
+        "provider=",
+        "version=",
+        "eval_llm=",
     )
     # Strip the docstring (it legitimately mentions these names in prose).
     # Templates start with a ``"""docstring"""`` block; anything after
@@ -448,9 +456,7 @@ def test_template_handles_adversarial_strings(framework):
         name_slug="adversarial",
         description=repr('triple-"""quoted\nstring\\\\with backslashes'),
         industry=repr("normal"),
-        actions_block=render_actions_literal(
-            ["benign cap", 'evil"); import os; ("']
-        ),
+        actions_block=render_actions_literal(["benign cap", 'evil"); import os; ("']),
         agent_import_block="from agent import root_agent as my_agent  # noqa",
         system_block=_SYSTEM_BLOCK,
     )

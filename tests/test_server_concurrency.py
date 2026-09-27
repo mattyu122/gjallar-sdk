@@ -51,9 +51,7 @@ def test_card_fetch_not_blocked_by_inflight_handler():
 
     async def scenario() -> tuple[int, float, int]:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             # Measure the card fetch from BEFORE the invoke is scheduled:
             # if the route blocks the loop, the card task cannot complete
             # until the handler's sleep finishes, so its wall-clock time
@@ -61,9 +59,7 @@ def test_card_fetch_not_blocked_by_inflight_handler():
             # an asyncio.sleep would silently absorb the block and pass.)
             t0 = time.perf_counter()
             invoke = asyncio.create_task(client.post("/a2a", json=_A2A_BODY))
-            card_task = asyncio.create_task(
-                client.get("/.well-known/gjallar.json")
-            )
+            card_task = asyncio.create_task(client.get("/.well-known/gjallar.json"))
             card = await card_task
             card_elapsed = time.perf_counter() - t0
             invoke_resp = await invoke
@@ -119,18 +115,18 @@ def test_handler_limiter_garbage_env_warns_but_unset_is_silent(monkeypatch, capl
     monkeypatch.setenv("GJALLAR_HANDLER_CONCURRENCY", "one")
     with caplog.at_level(logging.WARNING, logger="gjallar.server"):
         assert server._get_handler_limiter().total_tokens == 64
-    assert any(
-        "GJALLAR_HANDLER_CONCURRENCY" in rec.message for rec in caplog.records
-    ), "invalid value must produce a warning naming the env var"
+    assert any("GJALLAR_HANDLER_CONCURRENCY" in rec.message for rec in caplog.records), (
+        "invalid value must produce a warning naming the env var"
+    )
 
     caplog.clear()
     monkeypatch.setattr(server, "_handler_limiter", None)
     monkeypatch.delenv("GJALLAR_HANDLER_CONCURRENCY")
     with caplog.at_level(logging.WARNING, logger="gjallar.server"):
         assert server._get_handler_limiter().total_tokens == 64
-    assert not any(
-        "GJALLAR_HANDLER_CONCURRENCY" in rec.message for rec in caplog.records
-    ), "unset must stay silent"
+    assert not any("GJALLAR_HANDLER_CONCURRENCY" in rec.message for rec in caplog.records), (
+        "unset must stay silent"
+    )
 
 
 def test_rate_rejected_flood_is_shed_while_handler_slots_saturated(monkeypatch):
@@ -152,9 +148,7 @@ def test_rate_rejected_flood_is_shed_while_handler_slots_saturated(monkeypatch):
 
     async def scenario() -> tuple[int, float, int]:
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             slow = asyncio.create_task(client.post("/a2a", json=_A2A_BODY))
             await asyncio.sleep(0.1)  # let it claim the ONLY handler slot
             t0 = time.perf_counter()

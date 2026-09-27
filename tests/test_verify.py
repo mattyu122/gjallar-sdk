@@ -88,7 +88,8 @@ def _agent(base: str, *, unsigned_status: int = 200, unsigned_hangs: bool = Fals
             if body.get("method") == "message/send":
                 return httpx.Response(200, json=ok_reply)
             return httpx.Response(
-                200, json={"jsonrpc": "2.0", "id": "_", "error": {"code": -32601, "message": "nope"}},
+                200,
+                json={"jsonrpc": "2.0", "id": "_", "error": {"code": -32601, "message": "nope"}},
             )
         return httpx.Response(404, json={"error": "not found"})
 
@@ -120,7 +121,8 @@ def _run_verify(base: str, handler, capsys):
 def test_rejection_naming_the_missing_signature_is_the_pass(status):
     """Only a refusal the AGENT explains counts as a working gate."""
     verdict, detail = signature_gate_verdict(
-        GateProbe(status, "missing_proof"), card_fetched=True,
+        GateProbe(status, "missing_proof"),
+        card_fetched=True,
     )
     assert verdict == "PASS"
     assert "Gjallar network" in detail
@@ -147,7 +149,8 @@ def test_gate_refusing_for_any_other_reason_fails():
     properly signed call from the network would be refused too.
     """
     verdict, detail = signature_gate_verdict(
-        GateProbe(401, "issuer_unresolved"), card_fetched=True,
+        GateProbe(401, "issuer_unresolved"),
+        card_fetched=True,
     )
     assert verdict == "FAIL"
     assert "issuer_unresolved" in detail

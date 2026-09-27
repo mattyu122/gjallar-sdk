@@ -192,25 +192,25 @@ PROVIDER_FORMATS: dict[str, str] = {
     "openai-responses": "openai-responses",
     "responses": "openai-responses",
     "deepseek": "openai",
-    "qwen": "openai",          # Alibaba DashScope, OpenAI-compatible mode
+    "qwen": "openai",  # Alibaba DashScope, OpenAI-compatible mode
     "dashscope": "openai",
     "groq": "openai",
-    "kimi": "openai",          # Moonshot AI
+    "kimi": "openai",  # Moonshot AI
     "moonshot": "openai",
     "minimax": "openai",
-    "meta": "openai",          # Llama API and every OpenAI-compatible host
+    "meta": "openai",  # Llama API and every OpenAI-compatible host
     "llama": "openai",
     "mistral": "openai",
     "xai": "openai",
     "grok": "openai",
     "zhipu": "openai",
     "glm": "openai",
-    "yi": "openai",            # 01.AI
+    "yi": "openai",  # 01.AI
     "stepfun": "openai",
-    "doubao": "openai",        # ByteDance Volcano
-    "hunyuan": "openai",       # Tencent, OpenAI-compatible mode
+    "doubao": "openai",  # ByteDance Volcano
+    "hunyuan": "openai",  # Tencent, OpenAI-compatible mode
     "baichuan": "openai",
-    "cohere": "openai",        # Cohere v2 chat API
+    "cohere": "openai",  # Cohere v2 chat API
     "together": "openai",
     "fireworks": "openai",
     "openrouter": "openai",
@@ -220,7 +220,7 @@ PROVIDER_FORMATS: dict[str, str] = {
     "perplexity": "openai",
     "ollama": "openai",
     "vllm": "openai",
-    "nvidia": "openai",        # NIM endpoints
+    "nvidia": "openai",  # NIM endpoints
     "azure": "openai",
     "azure-openai": "openai",
     # -- Anthropic ------------------------------------------------------------
@@ -233,6 +233,7 @@ PROVIDER_FORMATS: dict[str, str] = {
     "bedrock": "bedrock",
     "aws": "bedrock",
 }
+
 
 class Model(StrEnum):
     """Every provider the registry knows, as an importable enum.
@@ -332,7 +333,7 @@ _MODEL_PREFIXES: list[tuple[str, str]] = [
     ("qwq", "openai"),
     ("moonshot", "openai"),
     ("kimi", "openai"),
-    ("abab", "openai"),        # MiniMax's abab* series
+    ("abab", "openai"),  # MiniMax's abab* series
     ("minimax", "openai"),
     ("llama", "openai"),
     ("mistral", "openai"),
@@ -343,8 +344,8 @@ _MODEL_PREFIXES: list[tuple[str, str]] = [
     ("step-", "openai"),
     ("doubao", "openai"),
     ("hunyuan", "openai"),
-    ("command", "openai"),     # Cohere command-r*
-    ("sonar", "openai"),       # Perplexity
+    ("command", "openai"),  # Cohere command-r*
+    ("sonar", "openai"),  # Perplexity
 ]
 
 

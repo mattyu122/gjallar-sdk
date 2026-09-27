@@ -63,9 +63,7 @@ logger = logging.getLogger(__name__)
 # Set by server.py for the duration of each handler call; None outside one.
 # A ContextVar (not a global) so concurrent invocations don't leak tokens into
 # each other — it propagates correctly across await boundaries and threads.
-_current_callback: ContextVar[Callback | None] = ContextVar(
-    "gjallar_callback", default=None
-)
+_current_callback: ContextVar[Callback | None] = ContextVar("gjallar_callback", default=None)
 
 DEFAULT_TIMEOUT_S = 10.0
 

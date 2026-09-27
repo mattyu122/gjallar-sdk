@@ -36,6 +36,7 @@ Extracted from ``cli.py`` so the file stays under the 800-line cohesion
 budget. This is the largest single subcommand by line count, so moving
 it has the biggest impact on cli.py's size.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -92,15 +93,9 @@ N_HTTPS = "served over HTTPS"
 N_ORIGIN = "card points back to this same address"
 N_GATE = "who can call your agent"
 
-UNSIGNED_ACCEPTED_HINT = (
-    "anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls"
-)
-UNSIGNED_TIMED_OUT_HINT = (
-    "no answer in time — could not tell who is allowed to call it"
-)
-GATE_NO_ENVELOPE_HINT = (
-    "nobody — something in front of the agent refused us, not the agent itself"
-)
+UNSIGNED_ACCEPTED_HINT = "anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls"
+UNSIGNED_TIMED_OUT_HINT = "no answer in time — could not tell who is allowed to call it"
+GATE_NO_ENVELOPE_HINT = "nobody — something in front of the agent refused us, not the agent itself"
 REPLY_UNTESTED_HINT = "NOT TESTED — this agent only accepts signed calls"
 
 
@@ -160,7 +155,9 @@ def gate_reason(response) -> str | None:
 
 
 def probe_gate(
-    base: str, *, http_post: Callable[..., object] | None = None,
+    base: str,
+    *,
+    http_post: Callable[..., object] | None = None,
 ) -> GateProbe:
     """POST one unsigned ``message/send`` to ``base/a2a`` and read the refusal.
 
@@ -189,7 +186,9 @@ def probe_gate(
 
 
 def probe_unsigned_send(
-    base: str, *, http_post: Callable[..., object] | None = None,
+    base: str,
+    *,
+    http_post: Callable[..., object] | None = None,
 ) -> int | None:
     """The status alone, for callers that do not need to know why.
 
@@ -220,9 +219,7 @@ def signature_gate_verdict(probe, *, card_fetched: bool) -> tuple[str, str]:
     verify to exit 1 on timing alone. Only when the card fetch also failed is
     the agent really unreachable.
     """
-    status, reason = (probe.status, probe.reason) if isinstance(
-        probe, GateProbe
-    ) else (probe, None)
+    status, reason = (probe.status, probe.reason) if isinstance(probe, GateProbe) else (probe, None)
     if status in _UNSIGNED_REJECTED:
         if reason == GATE_HEALTHY_REASON:
             return "PASS", "only the Gjallar network — it turned us away"
@@ -397,10 +394,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
             timeout=_SEND_TIMEOUT_S,
         )
         _note_html_404(r)
-        if (
-            r.status_code in _UNSIGNED_REJECTED
-            and gate_reason(r) == GATE_HEALTHY_REASON
-        ):
+        if r.status_code in _UNSIGNED_REJECTED and gate_reason(r) == GATE_HEALTHY_REASON:
             # The agent named the missing signature, so this is its own gate
             # doing its job. verify carries no signing key and never can, so
             # the handler is unreachable from here — untested, not broken.
@@ -510,7 +504,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # fetched card tells the verdict the agent is reachable, so a silent probe
     # is graded as a timeout rather than as an unreachable agent.
     gate_status, gate_detail = signature_gate_verdict(
-        probe_gate(base), card_fetched=card_body is not None,
+        probe_gate(base),
+        card_fetched=card_body is not None,
     )
     emit(gate_status, N_GATE, gate_detail)
 
@@ -523,11 +518,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # The verdict word comes first: the last line of a long run is the one a
     # tired reader actually sees, and a bare tally makes them do arithmetic
     # to find out whether they are in trouble.
-    verdict = (
-        "PROBLEMS FOUND" if n_fail
-        else "worth a look" if n_warn
-        else "no problems found"
-    )
+    verdict = "PROBLEMS FOUND" if n_fail else "worth a look" if n_warn else "no problems found"
     counts = f"{n_pass} ok"
     if n_skip:
         counts += f", {n_skip} not tested"
@@ -553,14 +544,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # symptom (non-200 / non-JSON response), the operator's agent
     # almost certainly isn't running at the URL they passed. Print a
     # one-line hint instead of leaving them to puzzle out the trace.
-    card_failed = any(
-        s == "FAIL" and N_CARD in name
-        for s, name, _ in results
-    )
-    invoke_failed = any(
-        s == "FAIL" and name == N_REPLY
-        for s, name, _ in results
-    )
+    card_failed = any(s == "FAIL" and N_CARD in name for s, name, _ in results)
+    invoke_failed = any(s == "FAIL" and name == N_REPLY for s, name, _ in results)
     if card_failed and invoke_failed:
         print()
         # Distinguish "nothing on port" (ConnectError surfaced as
@@ -583,29 +568,29 @@ def cmd_verify(args: argparse.Namespace) -> int:
         wrong_server = _looks_like_wrong_server(html_404_seen)
         if wrong_server:
             print(f"  hint: a process IS listening at {base}, but it's NOT your agent.")
-            print( "        every check got HTTP 404 with an HTML body — that's a")
-            print( "        web server / proxy / stale dev server, not a Gjallar agent.")
+            print("        every check got HTTP 404 with an HTML body — that's a")
+            print("        web server / proxy / stale dev server, not a Gjallar agent.")
             print()
-            print( "        find the squatter and kill it (or use a different port):")
+            print("        find the squatter and kill it (or use a different port):")
             print(f"          lsof -i :{display_port}                # what's on the port?")
-            print( "          kill <pid>                   # stop the squatter")
-            print( "          # then in your agent's directory:")
-            print( "          python gjallar_deploy.py")
+            print("          kill <pid>                   # stop the squatter")
+            print("          # then in your agent's directory:")
+            print("          python gjallar_deploy.py")
             print()
-            print( "        prefer to use a different port for your agent?")
-            print( "          PORT=8081 python gjallar_deploy.py    # in agent terminal")
-            print( "          gjallar verify http://localhost:8081  # in this terminal")
+            print("        prefer to use a different port for your agent?")
+            print("          PORT=8081 python gjallar_deploy.py    # in agent terminal")
+            print("          gjallar verify http://localhost:8081  # in this terminal")
         else:
             print(f"  hint: nothing Gjallar-shaped is responding at {base}.")
-            print( "        your agent runs as a long-lived foreground process — if")
-            print( "        you closed that terminal or Ctrl-C'd it, the agent died.")
+            print("        your agent runs as a long-lived foreground process — if")
+            print("        you closed that terminal or Ctrl-C'd it, the agent died.")
             print()
-            print( "        in your agent's project directory, open a SECOND terminal")
-            print( "        and start it there (leave it running):")
-            print( "          python gjallar_deploy.py     # or python main.py")
+            print("        in your agent's project directory, open a SECOND terminal")
+            print("        and start it there (leave it running):")
+            print("          python gjallar_deploy.py     # or python main.py")
             print()
-            print( "        single-terminal alternative (background the process):")
-            print( "          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
+            print("        single-terminal alternative (background the process):")
+            print("          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
             print(f"          sleep 2 && gjallar verify {base_q}")
 
     if n_fail == 0 and card_body is not None:

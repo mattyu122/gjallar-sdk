@@ -25,9 +25,13 @@ def _ctx(message: str, *, ip: str = "1.2.3.4", ctx=None) -> GuardContext:
 
 def test_harness_reject_carries_what_why_fix():
     e = HarnessReject(
-        http_status=413, rpc_code=-32002, reason="too_large",
-        what="message exceeds 256KB", why="memory/cost DoS risk",
-        fix="reduce message size or raise max_message_bytes", request_id="r1",
+        http_status=413,
+        rpc_code=-32002,
+        reason="too_large",
+        what="message exceeds 256KB",
+        why="memory/cost DoS risk",
+        fix="reduce message size or raise max_message_bytes",
+        request_id="r1",
     )
     assert e.http_status == 413
     assert e.reason == "too_large"
@@ -89,7 +93,9 @@ def test_input_guard_runs_validators():
 
 
 def test_output_guard_caps_and_filters():
-    g = OutputGuard(HarnessConfig(max_output_bytes=5, output_filters=[lambda s: s.replace("x", "y")]))
+    g = OutputGuard(
+        HarnessConfig(max_output_bytes=5, output_filters=[lambda s: s.replace("x", "y")])
+    )
     assert g.apply("xxxxxxxxxx") == "yyyyy"  # filtered then truncated to 5 bytes
 
 
@@ -125,9 +131,9 @@ def test_nonce_cache_evicts_after_ttl():
 
     ticks = iter([0.0, 0.0, 400.0])
     cache = NonceCache(ttl_s=300, clock=lambda: next(ticks))
-    cache.add("n1")            # t=0
-    assert "n1" in cache       # t=0 → present
-    assert "n1" not in cache   # t=400 > ttl → evicted
+    cache.add("n1")  # t=0
+    assert "n1" in cache  # t=0 → present
+    assert "n1" not in cache  # t=400 > ttl → evicted
 
 
 def test_nonce_cache_max_size_bounds_memory():

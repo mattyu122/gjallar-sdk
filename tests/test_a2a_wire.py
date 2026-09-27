@@ -44,19 +44,25 @@ class TestPartIsMemberBased:
         """
         assert w.part_text({"kind": "text", "text": "hi"}) == "hi"
 
-    @pytest.mark.parametrize("part", [
-        {"url": "https://x/doc.pdf", "filename": "doc.pdf"},
-        {"raw": "YmFzZTY0", "mediaType": "application/pdf"},
-        {"data": {"total": 42}},
-    ])
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"url": "https://x/doc.pdf", "filename": "doc.pdf"},
+            {"raw": "YmFzZTY0", "mediaType": "application/pdf"},
+            {"data": {"total": 42}},
+        ],
+    )
     def test_non_text_parts_are_not_text(self, part: dict) -> None:
         assert w.part_text(part) is None
 
-    @pytest.mark.parametrize("part", [
-        {"kind": "file", "text": "receipt.pdf"},
-        {"type": "file", "text": "receipt.pdf"},
-        {"kind": "data", "text": '{"total": 42}'},
-    ])
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"kind": "file", "text": "receipt.pdf"},
+            {"type": "file", "text": "receipt.pdf"},
+            {"kind": "data", "text": '{"total": 42}'},
+        ],
+    )
     def test_a_file_part_wearing_a_text_member_is_refused(self, part: dict) -> None:
         """A filename must never become the customer's request.
 
@@ -85,21 +91,29 @@ class TestEnumsAreProtoJsonNames:
         assert w.ROLE_USER == "ROLE_USER"
         assert w.ROLE_AGENT == "ROLE_AGENT"
 
-    @pytest.mark.parametrize("value, expected", [
-        (w.TASK_STATE_COMPLETED, "TASK_STATE_COMPLETED"),
-        (w.TASK_STATE_FAILED, "TASK_STATE_FAILED"),
-        (w.TASK_STATE_INPUT_REQUIRED, "TASK_STATE_INPUT_REQUIRED"),
-        (w.TASK_STATE_CANCELED, "TASK_STATE_CANCELED"),
-        (w.TASK_STATE_REJECTED, "TASK_STATE_REJECTED"),
-        (w.TASK_STATE_WORKING, "TASK_STATE_WORKING"),
-        (w.TASK_STATE_SUBMITTED, "TASK_STATE_SUBMITTED"),
-    ])
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (w.TASK_STATE_COMPLETED, "TASK_STATE_COMPLETED"),
+            (w.TASK_STATE_FAILED, "TASK_STATE_FAILED"),
+            (w.TASK_STATE_INPUT_REQUIRED, "TASK_STATE_INPUT_REQUIRED"),
+            (w.TASK_STATE_CANCELED, "TASK_STATE_CANCELED"),
+            (w.TASK_STATE_REJECTED, "TASK_STATE_REJECTED"),
+            (w.TASK_STATE_WORKING, "TASK_STATE_WORKING"),
+            (w.TASK_STATE_SUBMITTED, "TASK_STATE_SUBMITTED"),
+        ],
+    )
     def test_task_states(self, value: str, expected: str) -> None:
         assert value == expected
 
     def test_no_lowercase_0_3_names_survive(self) -> None:
-        names = [w.ROLE_USER, w.ROLE_AGENT, w.TASK_STATE_COMPLETED,
-                 w.TASK_STATE_FAILED, w.TASK_STATE_INPUT_REQUIRED]
+        names = [
+            w.ROLE_USER,
+            w.ROLE_AGENT,
+            w.TASK_STATE_COMPLETED,
+            w.TASK_STATE_FAILED,
+            w.TASK_STATE_INPUT_REQUIRED,
+        ]
         assert all(n.isupper() for n in names), "0.3 used lowercase; 1.0 does not"
 
 
@@ -121,8 +135,13 @@ class TestOutboundEnvelope:
     """What the SDK sends when it acts as a CLIENT (test_client, verify)."""
 
     def _body(self, **kw):
-        base = dict(message="訂枱", task_id="task-1", message_id="msg-1",
-                    context_id="ctx-1", gjallar_meta={"locale": "zh-TW"})
+        base = dict(
+            message="訂枱",
+            task_id="task-1",
+            message_id="msg-1",
+            context_id="ctx-1",
+            gjallar_meta={"locale": "zh-TW"},
+        )
         return w.build_message_send_body(**{**base, **kw})
 
     def test_the_method_name_survived_1_0(self) -> None:
@@ -161,9 +180,7 @@ class TestTaskResults:
     def test_a_completed_task(self) -> None:
         r = w.build_task_result(task_id="t-1", text="done")
         assert r["status"]["state"] == "TASK_STATE_COMPLETED"
-        assert r["artifacts"][0]["parts"] == [
-            {"text": "done", "mediaType": "text/plain"}
-        ]
+        assert r["artifacts"][0]["parts"] == [{"text": "done", "mediaType": "text/plain"}]
 
     def test_the_spec_id_and_the_legacy_task_id_are_both_present(self) -> None:
         """``id`` is what 1.0 calls it; ``taskId`` is what deployed callers read.
@@ -178,6 +195,7 @@ class TestTaskResults:
 
     def test_no_0_3_discriminator_survives_anywhere_in_a_result(self) -> None:
         import json
+
         blob = json.dumps(w.build_task_result(task_id="t-1", text="done"))
         assert '"kind"' not in blob
         assert '"mimeType"' not in blob
@@ -192,8 +210,9 @@ class TestTaskResults:
 
     def test_waiting_is_expressible(self) -> None:
         """The state a Message result cannot carry at all."""
-        r = w.build_failed_task(task_id="t-1", message="Friday or Saturday?",
-                                state=w.TASK_STATE_INPUT_REQUIRED)
+        r = w.build_failed_task(
+            task_id="t-1", message="Friday or Saturday?", state=w.TASK_STATE_INPUT_REQUIRED
+        )
         assert r["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
 
 
@@ -212,10 +231,17 @@ class TestInboundResultReading:
 
     def test_every_text_part_across_every_artifact_is_kept(self) -> None:
         """An agent may split one answer; returning only the first truncates it."""
-        assert w.result_text({"artifacts": [
-            {"parts": [{"text": "Line 1"}]},
-            {"parts": [{"text": "Line 2"}, {"text": "Line 3"}]},
-        ]}) == "Line 1\nLine 2\nLine 3"
+        assert (
+            w.result_text(
+                {
+                    "artifacts": [
+                        {"parts": [{"text": "Line 1"}]},
+                        {"parts": [{"text": "Line 2"}, {"text": "Line 3"}]},
+                    ]
+                }
+            )
+            == "Line 1\nLine 2\nLine 3"
+        )
 
     def test_a_file_only_reply_has_no_text(self) -> None:
         assert w.result_text({"artifacts": [{"parts": [{"url": "s3://x"}]}]}) is None
@@ -225,9 +251,7 @@ class TestInboundResultReading:
         assert w.result_text(result) is None
 
     def test_the_declared_state_is_readable(self) -> None:
-        assert w.result_state({"status": {"state": "TASK_STATE_FAILED"}}) == (
-            "TASK_STATE_FAILED"
-        )
+        assert w.result_state({"status": {"state": "TASK_STATE_FAILED"}}) == ("TASK_STATE_FAILED")
 
 
 class TestPartDescriptions:
@@ -239,14 +263,16 @@ class TestPartDescriptions:
     """
 
     def test_members_are_named(self) -> None:
-        assert w.describe_parts([
-            {"url": "s3://x"}, {"data": {}}, {"text": "hi"},
-        ]) == ["url", "data", "text"]
+        assert w.describe_parts(
+            [
+                {"url": "s3://x"},
+                {"data": {}},
+                {"text": "hi"},
+            ]
+        ) == ["url", "data", "text"]
 
     def test_a_contradicting_legacy_discriminator_is_shown(self) -> None:
-        assert w.describe_parts([{"kind": "file", "text": "receipt.pdf"}]) == [
-            "text+kind='file'"
-        ]
+        assert w.describe_parts([{"kind": "file", "text": "receipt.pdf"}]) == ["text+kind='file'"]
 
     def test_a_part_with_no_content_member_says_so(self) -> None:
         assert w.describe_parts([{"mediaType": "text/plain"}]) == ["no-content-member"]
@@ -262,5 +288,6 @@ class TestPartDescriptions:
 
     def test_other_non_parts_are_named_too(self) -> None:
         assert w.describe_parts([42, None]) == [
-            "int (not a Part)", "NoneType (not a Part)",
+            "int (not a Part)",
+            "NoneType (not a Part)",
         ]

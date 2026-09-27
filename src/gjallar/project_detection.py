@@ -189,7 +189,7 @@ def _read_pyproject_toml(path: Path) -> set[str]:  # noqa: C901, PLR0912
         if isinstance(key, str) and key.lower() != "python":
             deps.add(key.lower())
     for group in (poetry.get("group", {}) or {}).values():
-        for key in (group.get("dependencies", {}) or {}):
+        for key in group.get("dependencies", {}) or {}:
             if isinstance(key, str) and key.lower() != "python":
                 deps.add(key.lower())
 
@@ -209,9 +209,7 @@ def _read_setup_py(path: Path) -> set[str]:
     except OSError:
         return deps
     # Look for install_requires=[...] block, then pull quoted strings out
-    block_match = re.search(
-        r"install_requires\s*=\s*\[([^\]]*)\]", text, flags=re.DOTALL
-    )
+    block_match = re.search(r"install_requires\s*=\s*\[([^\]]*)\]", text, flags=re.DOTALL)
     if not block_match:
         return deps
     for spec_match in re.finditer(r"['\"]([^'\"]+)['\"]", block_match.group(1)):
@@ -346,21 +344,26 @@ def _collect_deps(root: Path) -> set[str]:
 # ``\b`` after the package name distinguishes ``google.adk`` from a
 # hypothetical ``google.adkbar`` and similar near-misses.
 _GOOGLE_ADK_IMPORT_RE = re.compile(
-    r"^\s*(?:from|import)\s+google\.adk\b", re.MULTILINE,
+    r"^\s*(?:from|import)\s+google\.adk\b",
+    re.MULTILINE,
 )
 _LANGGRAPH_IMPORT_RE = re.compile(
-    r"^\s*(?:from|import)\s+langgraph\b", re.MULTILINE,
+    r"^\s*(?:from|import)\s+langgraph\b",
+    re.MULTILINE,
 )
 _CREWAI_IMPORT_RE = re.compile(
-    r"^\s*(?:from|import)\s+crewai\b", re.MULTILINE,
+    r"^\s*(?:from|import)\s+crewai\b",
+    re.MULTILINE,
 )
 # OpenAI Agents SDK: pip package ``openai-agents``, imports as ``agents``.
 _OPENAI_AGENTS_IMPORT_RE = re.compile(
-    r"^\s*(?:from|import)\s+agents\b", re.MULTILINE,
+    r"^\s*(?:from|import)\s+agents\b",
+    re.MULTILINE,
 )
 # Claude Agent SDK: pip package ``claude-agent-sdk``, imports as ``claude_agent_sdk``.
 _CLAUDE_AGENT_SDK_IMPORT_RE = re.compile(
-    r"^\s*(?:from|import)\s+claude_agent_sdk\b", re.MULTILINE,
+    r"^\s*(?:from|import)\s+claude_agent_sdk\b",
+    re.MULTILINE,
 )
 # beta.threads/beta.assistants are method-chain accesses on an OpenAI client
 # object — ``\b`` boundaries reject things like ``my_beta.threadsx``.
@@ -495,7 +498,10 @@ def detect_frameworks(root: Path) -> list[str]:
                         fired.add(name)
                 except Exception:
                     logger.debug(
-                        "detector %s failed on %s", name, path, exc_info=True,
+                        "detector %s failed on %s",
+                        name,
+                        path,
+                        exc_info=True,
                     )
             if len(fired) == total:
                 break
@@ -525,15 +531,17 @@ def detect_frameworks(root: Path) -> list[str]:
 
 # Files whose presence at a directory's top level signals "this is an
 # agent project root" (vs a workspace containing agent projects).
-_AGENT_PROJECT_MARKERS: frozenset[str] = frozenset({
-    "main.py",
-    "agent.py",
-    "gjallar_deploy.py",
-    "pyproject.toml",
-    "setup.py",
-    "requirements.txt",
-    "Pipfile",
-})
+_AGENT_PROJECT_MARKERS: frozenset[str] = frozenset(
+    {
+        "main.py",
+        "agent.py",
+        "gjallar_deploy.py",
+        "pyproject.toml",
+        "setup.py",
+        "requirements.txt",
+        "Pipfile",
+    }
+)
 
 
 def _looks_like_agent_project(path: Path) -> bool:

@@ -88,11 +88,7 @@ def _ensure_worker_loop() -> asyncio.AbstractEventLoop:
         # threadpool threads now). Thread liveness is stable from the moment
         # start() returns, and a dead thread (loop crashed/stopped) still
         # triggers recreation.
-        if (
-            _worker_loop is None
-            or _worker_thread is None
-            or not _worker_thread.is_alive()
-        ):
+        if _worker_loop is None or _worker_thread is None or not _worker_thread.is_alive():
             _worker_loop = asyncio.new_event_loop()
             _worker_thread = threading.Thread(
                 target=_worker_loop.run_forever,
@@ -181,7 +177,9 @@ def _public_url_from_env() -> str | None:
     from_env = os.environ.get(PUBLIC_URL_ENV) or None
     if from_env is not None:
         logger.info(
-            "public_url %r from %s -> signature gate strict", from_env, PUBLIC_URL_ENV,
+            "public_url %r from %s -> signature gate strict",
+            from_env,
+            PUBLIC_URL_ENV,
         )
     return from_env
 
