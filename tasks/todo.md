@@ -256,3 +256,9 @@ first; this round is the SDK primitive, both languages at once.
       the request when a model asked for the same field twice — the first
       question stands now. Released as 0.29.2 (pytest 830, vitest 633,
       typecheck, build, cross_check OK, `publish.sh --check` OK)
+- [x] lint debt cleared (`2b5ed2e`): ruff check 38 → 0, ruff format 52
+      files → 0, ruff pinned to 0.15.14 in the dev extra, `python:lint` job in
+      `.gitlab-ci.yml` (MRs, main, `v*` tags) and the same steps in the GitHub
+      mirror; behaviour unchanged (pytest 830, vitest 633, cross_check OK).
+      Nine `cli.py` re-exports have no consumer anywhere — a follow-up may
+      drop them
