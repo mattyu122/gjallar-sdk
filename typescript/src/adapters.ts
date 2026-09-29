@@ -559,10 +559,18 @@ function renderSystemPrompt(name: string): string[] {
   ];
 }
 
+/**
+ * The startup check on the provider key. `?? ""` is for the TypeScript
+ * variant: the handler that sends the key is a hoisted `function`
+ * declaration, which TypeScript cannot assume runs after this check, so a bare
+ * `process.env` read stays `string | undefined` inside it and `fetch` rejects
+ * it as a header. At runtime it is inert: an unset key becomes `""`, which the
+ * check rejects like any empty one.
+ */
 function renderApiKeyGuard(envKey: string, hint: string): string[] {
   return [
     `// ${hint} \`export ${envKey}=...\` before running.`,
-    `const ${envKey} = process.env[${lit(envKey)}];`,
+    `const ${envKey} = process.env[${lit(envKey)}] ?? "";`,
     `if (!${envKey}) {`,
     `  throw new Error(${lit(`${envKey} is not set — export it before starting the agent.`)});`,
     "}",

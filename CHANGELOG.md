@@ -126,6 +126,15 @@ with `"module": "commonjs"` still rejects any ESM file; `nodenext` and
 TypeScript, and a fresh scaffold with `--out` records the file it actually
 wrote in package.json's `main` and `start`.
 
+**The npm anthropic and openai entry files compile under `strict`.** Both read
+their API key into a `const` and throw when it is missing, but the handler is
+a hoisted `function`, and TypeScript does not carry that narrowing into it: the
+key stayed `string | undefined` and `tsc --strict` stopped at the client's
+constructor (TS2769 for anthropic). The key now reads as
+`process.env["KEY"] ?? ""`, so its type is `string`, and the same check still
+throws on an empty one. A new test runs the real compiler, strict and `nodenext`, over the
+anthropic, openai and custom entry files.
+
 **Gjallar's question no longer waits behind your agent's tasks.** An
 `async def` evaluator ran on the one event loop, and the one thread pool,
 every async task handler shares: in testing a blocking ADK tool held the
