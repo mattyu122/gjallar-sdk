@@ -39,15 +39,15 @@ Nothing that already exists is overwritten:
   .env.example, .gitignore
 Do not add config files for my platform, CI, or anything
 else — where a platform needs settings, name them in the report and let
-me set them. The single exception is a TypeScript CommonJS project,
-which needs the extra tsconfig described in phase 4; say so if you hit
-it.
+me set them. The single exception is a TypeScript project whose
+tsconfig sets "module": "commonjs", which needs the extra tsconfig
+described in phase 4; say so if you hit it.
 
 PHASE 1 — LANGUAGE AND INSTALL
 A pyproject.toml or requirements.txt means Python: pip install gjallar.
 A package.json means TypeScript: npm install gjallar-sdk. Follow only
-that language's notes from here on. Install 0.30 or later: phase 4,
-steps g and h, need it.
+that language's notes from here on. Install 0.31 or later: phase 4
+describes the files it writes, and steps g and h need it.
 
 Install before you run any gjallar command. The CLI is called gjallar
 but the TypeScript package is gjallar-sdk, and a different package owns
@@ -145,9 +145,10 @@ do, so it does write or modify a file of mine.
 
 PHASE 4 — FILL IN THE ENTRY POINT
 If you ran the scaffolder, it wrote gjallar_deploy.py, or
-gjallar_deploy.ts / .js. Confirm it exists before you edit; if it is
-missing the command failed — fix that and re-run it rather than
-hand-writing a replacement.
+gjallar_deploy.ts / .js (.mts / .mjs if my package.json does not set
+"type": "module"). Confirm it exists before you edit; if it is missing
+the command failed — fix that and re-run it rather than hand-writing a
+replacement.
 
 Keep whatever filename it wrote, or the one the existing entry point
 already has. No gjallar command imports this file any more — verify and
@@ -182,10 +183,11 @@ beside the real one is still how a repo ends up deploying the wrong file.
      import.meta.url check in TypeScript. That is what makes the file
      start a server when run and stay inert when imported. Read the port
      from PORT and bind 0.0.0.0.
-  f. TypeScript only: if my project is CommonJS, the SDK is ESM-only and
-     cannot share my tsconfig. Add a separate tsconfig targeting ESNext,
-     output to its own directory, and write a {"type":"module"}
-     package.json there.
+  f. TypeScript only: if my tsconfig sets "module": "commonjs", tsc
+     reports TS1343 / TS1378 on the entry whatever its extension. Keep
+     the entry out of that tsconfig and give it one of its own with
+     "module": "nodenext", output to its own directory. tsx runs the
+     entry either way.
   g. A detail the agent cannot go on without — a city, a date, a yes or
      no before it acts — is asked THROUGH Gjallar, never in the reply
      text and never guessed. Which of these applies depends on what my

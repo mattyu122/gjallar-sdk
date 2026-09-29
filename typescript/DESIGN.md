@@ -45,8 +45,8 @@ this document has a bug (fix it).
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too |
-| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites |
-| `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`. (0.31.0) Where the handler runs tools, the file also carries `ask(system, prompt)` — one plain call on the framework's own model client — wired as `evalLlm: evalLlmFrom(ask, actions)`; Python's templates do the same for theirs, and neither SDK gives one to a standalone brain or to `custom`. Every npm `ask` is async with an abort deadline on the whole call. Python's are too, except where the client is synchronous (Gemini for ADK, boto3 for Bedrock): those stay plain functions, which Python runs on the request's own thread, clear of the worker loop and thread pool its async task handlers share. Node has one event loop, so there is no such thread to keep them on |
+| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts` |
+| `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `cli.py` (`_validate_framework_flag`, `_auto_detect_framework`), `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`. (0.31.0) Where the handler runs tools, the file also carries `ask(system, prompt)` — one plain call on the framework's own model client — wired as `evalLlm: evalLlmFrom(ask, actions)`; Python's templates do the same for theirs, and neither SDK gives one to a standalone brain or to `custom`. Every npm `ask` is async with an abort deadline on the whole call. Python's are too, except where the client is synchronous (Gemini for ADK, boto3 for Bedrock): those stay plain functions, which Python runs on the request's own thread, clear of the worker loop and thread pool its async task handlers share. Node has one event loop, so there is no such thread to keep them on |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
 | `index.ts` | `__init__.py` | re-export the public surface; `VERSION`, the same number as Python's `__version__` (checked by `../tests/test_version_parity.py`) |
 
@@ -301,6 +301,15 @@ These are intentional and do not affect conformant Gjallar traffic:
   and so ignores the option. A CLI the operator names (`cli_path` /
   `pathToClaudeCodeExecutable`) is theirs to keep current in both; guide 07
   says so.
+
+- **`init` leaves the framework's packages out of `package.json`.** pip's
+  `init` appends them to an existing `requirements.txt` (`_ensure_requirement`
+  in `cli.py`); npm's adds only `gjallar-sdk`, whose range it knows, and
+  prints the install command for the rest (`installCommand` in
+  `commands/scaffold.ts`). A `package.json` entry needs a semver range, and
+  `init` would have to invent one for someone else's package; a
+  `requirements.txt` line needs none. The cost: an npm operator who skips the
+  printed command gets a file that fails to import.
 
 ### Concurrency model (server.py port note)
 Python bounds a threadpool; Node is a single-threaded event loop, so the

@@ -92,6 +92,18 @@ at a model the project already uses, and add one only where there is none —
 and that `gjallar verify` cannot catch a wrong eval model. The site's copy of
 the prompt (gjallar-web's `agentPrompt.ts`) follows it.
 
+**The skill names the entry `init` actually writes.** In a CommonJS package
+the entry is `gjallar_deploy.mjs` / `.mts`, which the skill did not list, and
+it now asks for 0.31 or later, the first release that writes them. Its
+CommonJS step now applies only where something still fails, a tsconfig with
+`"module": "commonjs"` (tsc reports TS1343 / TS1378 on the entry whatever its
+extension), and gives the entry a tsconfig of its own with
+`"module": "nodenext"`. The old advice, "targeting ESNext" plus a
+`{"type":"module"}` package.json, failed to resolve `gjallar-sdk` (TS2792)
+and broke the operator's own compiled modules. `typescript/DESIGN.md` no
+longer says `init` always sets `"type": "module"`, and records why npm's
+`init` leaves framework packages out of `package.json`.
+
 **The Claude Agent SDK scaffold stops handing customers your machine.**
 Claude Code reads a prompt as typed input: unless verbatim prompts are on, an
 `@/any/path` in a customer's message put that file's contents in front of the
