@@ -10,7 +10,10 @@ Detection is signal-driven (deps + imports), never guesswork:
 * ``google-adk``        — ``google-adk`` dep OR ``from google.adk`` import
 * ``langgraph``         — ``langgraph`` dep OR ``from langgraph`` import
 * ``crewai``            — ``crewai`` dep OR ``from crewai`` import
-* ``openai-assistants`` — ``openai`` dep AND ``beta.threads``/``beta.assistants`` usage
+* ``openai-assistants`` — ``openai`` dep AND ``beta.threads``/``beta.assistants`` usage.
+                        Still detected after its template was retired in 0.31.0
+                        (OpenAI shut the API down on 2026-08-26), so ``init`` can
+                        say why instead of scaffolding it onto ``custom``.
 * ``bedrock``           — ``boto3`` dep AND ``bedrock-agent-runtime`` usage
 * ``anthropic`` / ``openai`` / ``openrouter``
                         — deliberately NOT auto-detected. These are model

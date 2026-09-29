@@ -65,7 +65,6 @@ TODO_INDUSTRY = "TODO: e.g. software / SaaS"
 FRAMEWORK_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai": ("OPENAI_API_KEY",),
-    "openai-assistants": ("OPENAI_API_KEY",),
     "openrouter": ("OPENROUTER_API_KEY",),
     "bedrock": (
         "BEDROCK_AGENT_ID",

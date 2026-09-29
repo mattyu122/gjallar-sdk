@@ -245,15 +245,41 @@ def _print_http_framework_removed_error() -> None:
     print()
 
 
+def _print_openai_assistants_retired_error() -> None:
+    """Print why ``openai-assistants`` is gone and what replaces it (0.31.0).
+
+    OpenAI shut the Assistants API down on 2026-08-26 (/v1/threads answers
+    404), so the template scaffolded an agent whose every task failed. Shown
+    for the flag and for a project that still calls ``beta.threads``, which
+    would otherwise fall through to the blank ``custom`` template.
+    """
+    print()
+    print("  error: --framework openai-assistants was retired in 0.31.0.")
+    print()
+    print("     OpenAI shut the Assistants API down on 2026-08-26, so an agent")
+    print("     built on it fails every task. Migrate to one of:")
+    print()
+    print("     1. The OpenAI Agents SDK (openai-agents), OpenAI's successor:")
+    print("          gjallar init --framework openai-agents")
+    print()
+    print("     2. A plain model call, with no agent of your own:")
+    print("          gjallar init --framework openai")
+    print()
+
+
 def _validate_framework_flag(raw: str) -> str | int:
     """Normalise an explicit ``--framework`` value, or return an exit code.
 
-    ``http`` gets its migration-specific message (removed in 0.9.0) rather
-    than the flat "unknown framework" line that would hide WHY it went away.
+    ``http`` (removed in 0.9.0) and ``openai-assistants`` (retired in 0.31.0)
+    get their migration-specific messages rather than the flat "unknown
+    framework" line that would hide WHY they went away.
     """
     framework = raw.lower()
     if framework == "http":
         _print_http_framework_removed_error()
+        return 1
+    if framework == "openai-assistants":
+        _print_openai_assistants_retired_error()
         return 1
     if framework not in ADAPTER_TEMPLATES:
         print(
@@ -298,6 +324,10 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
         return None
 
     framework = detected[0]
+    if framework == "openai-assistants":
+        print("  detected: openai-assistants (the OpenAI Assistants API)")
+        _print_openai_assistants_retired_error()
+        return 1
     # ADK shape refinement: google-adk has two valid project shapes
     # (Agent-instance export vs callable-handler export). Picking the
     # wrong template TypeErrors at runtime — see Voyager case. Shape

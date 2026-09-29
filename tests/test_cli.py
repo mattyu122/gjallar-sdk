@@ -99,6 +99,45 @@ def test_framework_http_removed_helpful_error(capsys):
     assert " http " not in list_section and "<http>" not in list_section
 
 
+def test_framework_openai_assistants_retired_helpful_error(capsys):
+    """``--framework openai-assistants`` was retired in 0.31.0.
+
+    OpenAI shut the Assistants API down on 2026-08-26 (/v1/threads answers
+    404), so the template scaffolded an agent whose every task failed. Like
+    ``http``, the flag gets a what-to-do-instead error, not "unknown
+    framework": the Agents SDK is OpenAI's successor for tool-running agents.
+    """
+    from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
+    from gjallar.cli import _validate_framework_flag
+
+    rc = _validate_framework_flag("openai-assistants")
+    out = capsys.readouterr().out
+
+    assert rc == 1
+    assert "retired in 0.31.0" in out
+    assert "2026-08-26" in out
+    assert "--framework openai-agents" in out
+    assert "openai-assistants" not in SUPPORTED_FRAMEWORKS
+    assert "openai-assistants" not in ADAPTER_TEMPLATES
+
+
+def test_cmd_init_refuses_a_project_on_the_retired_assistants_api(tmp_path, monkeypatch, capsys):
+    """A project still calling ``beta.threads`` is told why, not handed the
+    blank ``custom`` template as though nothing were detected."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    (tmp_path / "assistant.py").write_text(
+        "from openai import AsyncOpenAI\nthread = await AsyncOpenAI().beta.threads.create()\n"
+    )
+    args = _args(
+        name="X", description="Y", capabilities="", framework=None, provider=None, dir=None
+    )
+
+    assert cli.cmd_init(args) == 1
+    assert "retired in 0.31.0" in capsys.readouterr().out
+    assert not (tmp_path / "gjallar_deploy.py").exists()
+
+
 def test_supported_frameworks_does_not_include_http():
     """0.9.0 dropped ``http`` from ``SUPPORTED_FRAMEWORKS``. The CLI
     --framework argparse choices use this tuple, so leaking ``http``
@@ -964,8 +1003,9 @@ def _init_args(**kw) -> object:
 
 @pytest.mark.parametrize(
     "framework",
-    # ``http`` removed in 0.9.0 — see test_framework_http_removed_helpful_error
-    ["google-adk", "langgraph", "crewai", "openai-assistants", "bedrock", "custom"],
+    # ``http`` removed in 0.9.0 — see test_framework_http_removed_helpful_error;
+    # ``openai-assistants`` retired in 0.31.0 — see its helpful-error test.
+    ["google-adk", "langgraph", "crewai", "bedrock", "custom"],
 )
 def test_cmd_init_all_frameworks_render(tmp_path, monkeypatch, framework):
     monkeypatch.chdir(tmp_path)

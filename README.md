@@ -269,7 +269,6 @@ Supported frameworks (`--framework`):
 | `google-adk-handler` | A Google ADK project that already runs its own `Runner` and exports a `handler(message) -> str` callable — forwarded directly |
 | `langgraph`          | LangGraph compiled `StateGraph`                   |
 | `crewai`             | CrewAI `Crew`                                     |
-| `openai-assistants`  | OpenAI Assistants API (`beta.threads`)            |
 | `openai-agents`      | OpenAI Agents SDK `agents.Agent`, run via its `Runner` |
 | `claude-agent-sdk`   | Claude Agent SDK one-shot `query()`               |
 | `bedrock`            | AWS Bedrock AgentCore (`invoke_agent`)            |
@@ -280,15 +279,17 @@ Supported frameworks (`--framework`):
 
 (The pre-0.9.0 `http` target is gone — for an agent behind a URL, use
 `custom` and call your endpoint from the handler. Old generated files keep
-working; only the CLI flag was removed.)
+working; only the CLI flag was removed. The `openai-assistants` target was
+retired in 0.31.0: OpenAI shut the Assistants API down on 2026-08-26, so an
+agent built on it fails every task. Use `openai-agents`, OpenAI's successor,
+or `openai` for a plain model call.)
 
 After `init`:
 
 1. Open the generated `gjallar_deploy.py`.
 2. Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real import.
 3. If your framework's handler runs tools — every row above but the three
-   provider rows, `custom` and `openai-assistants` (whose API OpenAI shut down
-   on 2026-08-26) — the file also defines `ask()`, one plain model
+   provider rows and `custom` — the file also defines `ask()`, one plain model
    call with no tools, passed as `eval_llm` so Gjallar's "can you do this?"
    question never reaches those tools (0.31.0). Check that its model is one
    your key can reach: `gjallar verify` does not call it.

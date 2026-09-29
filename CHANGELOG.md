@@ -9,8 +9,7 @@ Gjallar's self-evaluation question to its handler like a customer's request,
 and its tools ran on the question's own words — what five of six production
 agents did.
 
-**Every template whose handler runs tools now writes the evaluator**, bar one
-dead one (below). The
+**Every template whose handler runs tools now writes the evaluator.** The
 generated file defines `ask(system, prompt)` — one plain call on the
 framework's own model client, with no tools and its own 10-second timeout —
 and passes `eval_llm=eval_llm_from(ask, actions)` (npm: `evalLlm:
@@ -69,12 +68,21 @@ declines without calling the model — so a missing key shows up as
 npm `langgraph` and `langchain` add `langchain` and `@langchain/openai` to the
 install hint. The provider-backed templates (`anthropic`, `openai`,
 `openrouter`) and `custom` are unchanged: their brain is already one plain
-model call, or an echo. So is `openai-assistants`, on purpose: OpenAI shut the
-Assistants API down on 2026-08-26 and its handler now fails every task. What
-keeps such an agent off the network is registration's self-evaluation probe
-failing on that handler; an evaluator on the still-live Chat Completions
-would let it register, say yes, and fail everything it is sent. Retiring or
-migrating the template is a separate change.
+model call, or an echo.
+
+**`openai-assistants` is retired.** OpenAI shut the Assistants API down on
+2026-08-26 — `/v1/threads` answers 404 — so the agent that template
+scaffolded failed every task. It gets no evaluator either: an evaluator on the
+still-live Chat Completions would have let that dead agent pass
+registration's self-evaluation probe, which its failing handler otherwise
+fails. `gjallar init --framework openai-assistants` now says so and names the
+successors, `openai-agents` (OpenAI's Agents SDK) or `openai` for a plain
+model call, as `--framework http` has since 0.9.0; a project that still calls
+`beta.threads` gets the same answer instead of the blank `custom` template.
+npm's `init` gives it too, where it used to call this a Python framework.
+BREAKING for scripts that pass `--framework openai-assistants`. A
+`gjallar_deploy.py` it already generated is left as it is, and fails as it
+already does.
 
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword

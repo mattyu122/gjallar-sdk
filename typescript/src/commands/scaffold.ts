@@ -97,6 +97,28 @@ function printWorkspaceError(
  * command out of the Python docs get a specific answer rather than a flat
  * "unknown framework" that hides *why* the name is missing.
  */
+/**
+ * `openai-assistants` was retired from the Python SDK in 0.31.0: OpenAI shut
+ * the Assistants API down on 2026-08-26, so an agent built on it fails every
+ * task. It used to be listed as Python-only here; sending a Node operator to
+ * `pip install` for it would point them at a dead agent. Mirrors the pip
+ * `_print_openai_assistants_retired_error`.
+ */
+function printAssistantsRetiredError(): void {
+  print();
+  print("  error: --framework openai-assistants was retired in 0.31.0.");
+  print();
+  print("     OpenAI shut the Assistants API down on 2026-08-26, so an agent");
+  print("     built on it fails every task. Migrate to one of:");
+  print();
+  print("     1. The OpenAI Agents SDK (@openai/agents), OpenAI's successor:");
+  print("          gjallar init --framework openai-agents");
+  print();
+  print("     2. A plain model call, with no agent of your own:");
+  print("          gjallar init --framework openai");
+  print();
+}
+
 function printPythonFrameworkError(
   requested: string,
   pythonName: string,
@@ -150,6 +172,10 @@ export function resolveFramework(
 
   if (requested) {
     const key = requested.toLowerCase();
+    if (key === "openai-assistants") {
+      printAssistantsRetiredError();
+      return 1;
+    }
     const pythonName = PYTHON_ONLY_FRAMEWORKS[key];
     if (pythonName !== undefined) {
       printPythonFrameworkError(key, pythonName);

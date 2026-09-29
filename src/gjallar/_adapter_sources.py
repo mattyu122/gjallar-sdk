@@ -36,10 +36,7 @@ from __future__ import annotations
 #     of six production agents did. ``ask`` is one plain call on the
 #     framework's own model client, and a callable is code, not listing
 #     metadata. The provider-backed brains are already that one plain call, and
-#     ``custom`` echoes, so neither gets one. Nor does openai-assistants: OpenAI
-#     shut the Assistants API down on 2026-08-26, so its handler fails every
-#     task, and an evaluator on the still-live Chat Completions would let that
-#     dead agent pass registration's self-evaluation probe.
+#     ``custom`` echoes, so neither gets one.
 #
 # Reasoning for the rest: listing metadata can be edited later, in the console,
 # without redeploying the agent — so putting it in generated code makes an
@@ -402,73 +399,12 @@ if __name__ == "__main__":
 '''
 
 
-OPENAI_ASSISTANTS_TEMPLATE = '''\
-"""Gjallar deployment adapter for an OpenAI Assistants API assistant.
-
-Wraps an existing assistant (already created via the Assistants API) so it
-speaks Gjallar. Uses the beta.threads runtime.
-"""
-# agent: {name_slug}
-from __future__ import annotations
-
-import os
-
-from gjallar import Action, define_agent
-from openai import AsyncOpenAI
-
-{agent_import_block}
-
-_client = AsyncOpenAI()
-
-
-# One OpenAI thread per Gjallar conversation. AgentContext carries no scratch
-# dict — Gjallar bundles prior turns into `message` instead — so the mapping
-# lives here. A plain dict is fine for a single process; reach for Redis or a
-# table if you run more than one replica.
-_threads: dict[str, str] = {{}}
-
-
-async def handler(message: str, ctx) -> str:
-    """Run the assistant on a thread; return the last assistant message."""
-    thread_id = _threads.get(ctx.context_id)
-    if not thread_id:
-        thread = await _client.beta.threads.create()
-        thread_id = thread.id
-        _threads[ctx.context_id] = thread_id
-
-    await _client.beta.threads.messages.create(
-        thread_id=thread_id, role="user", content=message,
-    )
-    run = await _client.beta.threads.runs.create_and_poll(
-        thread_id=thread_id, assistant_id=my_agent,
-    )
-    if run.status != "completed":
-        return f"(assistant run ended with status: {{run.status}})"
-
-    msgs = await _client.beta.threads.messages.list(thread_id=thread_id, limit=1)
-    if not msgs.data:
-        return "(no response)"
-    parts = [p.text.value for p in msgs.data[0].content if p.type == "text"]
-    return "".join(parts) or "(no response)"
-
-
-{actions_block}
-agent = define_agent(
-    name={name},
-    description={description},
-    industry={industry},
-    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
-    actions=actions,
-    brain=handler,
-    # Lets your model say what it needs with no tool wired: the SDK adds one
-    # instruction to each message and reads a GJALLAR_NEED line from the reply,
-    # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
-    auto_needs=True,
-)
-
-if __name__ == "__main__":
-    agent.run(port=int(os.environ.get("PORT", "8080")))
-'''
+# NOTE: ``OPENAI_ASSISTANTS_TEMPLATE`` was retired in 0.31.0. OpenAI shut the
+# Assistants API down on 2026-08-26 (/v1/threads answers 404), so the agent it
+# scaffolded failed every task. ``gjallar init --framework openai-assistants``
+# and a project still calling ``beta.threads`` get an error naming the
+# successors (openai-agents, or openai for a plain model call); see
+# ``cli._print_openai_assistants_retired_error``.
 
 
 BEDROCK_TEMPLATE = '''\

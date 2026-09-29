@@ -217,15 +217,6 @@ _TOOL_RUNNING_FRAMEWORKS = frozenset(
     }
 )
 
-# Tool-running, but deliberately given no evaluator. openai-assistants drives
-# the Assistants API, which OpenAI shut down on 2026-08-26 (/v1/threads answers
-# 404), so its handler fails every task. Registration's self-evaluation probe
-# failing on that dead handler is what keeps such an agent off the network; an
-# evaluator on the still-live Chat Completions would let it register, say yes,
-# and fail everything it is sent. Whether to retire or migrate the template is
-# the owner's call.
-_NO_EVALUATOR_BY_DESIGN = frozenset({"openai-assistants"})
-
 # What can run the operator's tools from inside the generated file.
 _WRAPPED_AGENT_NAMES = frozenset({"my_agent", "handler", "_runner"})
 
@@ -241,8 +232,8 @@ def _ask(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
 
 
 def test_every_template_is_classified_for_self_evaluation():
-    """Tool-running, provider-backed, the blank slate, or excluded by design."""
-    others = SYSTEM_PROMPT_FRAMEWORKS | {"custom"} | _NO_EVALUATOR_BY_DESIGN
+    """Tool-running, provider-backed, or the blank slate — each on one side."""
+    others = SYSTEM_PROMPT_FRAMEWORKS | {"custom"}
     assert _TOOL_RUNNING_FRAMEWORKS | others == set(SUPPORTED_FRAMEWORKS)
     assert not _TOOL_RUNNING_FRAMEWORKS & others
 

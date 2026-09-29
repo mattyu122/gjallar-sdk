@@ -57,8 +57,7 @@ No `/health`. No `/signal`. No `/evaluate`. Specifically:
   call (see the
   [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this)).
   Since 0.31.0 `gjallar init` writes one into the adapter for every framework
-  whose handler runs tools (except `openai-assistants`, whose API OpenAI shut
-  down on 2026-08-26); check that its `ask` calls a model you can reach.
+  whose handler runs tools; check that its `ask` calls a model you can reach.
   There is no `on_evaluate` hook and no separate JSON-RPC method. (The
   pre-0.8.0 `agenthub/self_evaluate` method was removed; agents still
   receiving it should return standard `-32601`.)
@@ -120,7 +119,6 @@ it falls back to `custom`.
 | `google-adk-handler` | `from google.adk …` with a top-level `def handler(` and **no** module-level `Agent` instance — the project runs its own Runner |
 | `langgraph` | `from langgraph …` (LangGraph) |
 | `crewai` | `from crewai …` (CrewAI) |
-| `openai-assistants` | `openai` + `beta.threads` (OpenAI Assistants API) |
 | `openai-agents` | `from agents import …` (OpenAI Agents SDK) |
 | `claude-agent-sdk` | `from claude_agent_sdk import …` (Claude Agent SDK) |
 | `bedrock` | `bedrock-agent-runtime` client (AWS Bedrock AgentCore) |

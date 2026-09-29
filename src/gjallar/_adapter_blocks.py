@@ -85,12 +85,6 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
         "#     from app.crew import support_crew as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
-    "openai-assistants": (
-        "# TODO (1 of 2): point this import at your OpenAI Assistant ID lookup.\n"
-        "# Example:\n"
-        "#     from app.assistant import assistant_id as my_agent\n"
-        "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
-    ),
     "bedrock": (
         "# TODO (1 of 2): point this import at your Bedrock AgentCore config.\n"
         "# Example:\n"

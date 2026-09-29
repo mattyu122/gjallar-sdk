@@ -601,6 +601,20 @@ describe("cmdInit", () => {
     expect(output()).toContain("mastra");
   });
 
+  it("explains that openai-assistants was retired, in either SDK", async () => {
+    // OpenAI shut the Assistants API down on 2026-08-26, and 0.31.0 retired
+    // the pip template; sending a Node operator to `pip install` for it would
+    // point them at an agent that fails every task. Mirrors the pip
+    // test_framework_openai_assistants_retired_helpful_error.
+    const root = makeProject({ "package.json": { name: "x" } });
+    expect(await cmdInit({ ...base, cwd: root, framework: "openai-assistants" })).toBe(1);
+    const out = output();
+    expect(out).toContain("retired in 0.31.0");
+    expect(out).toContain("2026-08-26");
+    expect(out).toContain("--framework openai-agents");
+    expect(out).not.toContain("pip install gjallar");
+  });
+
   it("explains that Python-only frameworks belong to the Python SDK", async () => {
     const root = makeProject({ "package.json": { name: "x" } });
     expect(await cmdInit({ ...base, cwd: root, framework: "crewai" })).toBe(1);

@@ -23,7 +23,6 @@ Frameworks supported:
                           top-level Agent/LlmAgent instance exists.)
   - langgraph           : LangGraph compiled StateGraph
   - crewai              : CrewAI Crew
-  - openai-assistants   : OpenAI Assistants API (beta.threads)
   - openai-agents       : OpenAI Agents SDK — ``agents.Agent`` run through
                           ``Runner.run()``
   - claude-agent-sdk    : Claude Agent SDK — one-shot ``query()`` stream;
@@ -67,7 +66,6 @@ from gjallar._adapter_sources import (
     GOOGLE_ADK_TEMPLATE,
     LANGGRAPH_TEMPLATE,
     OPENAI_AGENTS_TEMPLATE,
-    OPENAI_ASSISTANTS_TEMPLATE,
     OPENAI_TEMPLATE,
     OPENROUTER_TEMPLATE,
 )
@@ -197,11 +195,9 @@ ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         ("langgraph", "langchain", "langchain-openai"),
     ),
     "crewai": (CREWAI_TEMPLATE, "gjallar_deploy.py", ("crewai",)),
-    "openai-assistants": (
-        OPENAI_ASSISTANTS_TEMPLATE,
-        "gjallar_deploy.py",
-        ("openai",),
-    ),
+    # NOTE: ``"openai-assistants"`` was retired in 0.31.0 — OpenAI shut the
+    # Assistants API down on 2026-08-26. The CLI answers the flag, and a
+    # project still calling ``beta.threads``, with the successors.
     "openai-agents": (OPENAI_AGENTS_TEMPLATE, "gjallar_deploy.py", ("openai-agents",)),
     "claude-agent-sdk": (
         CLAUDE_AGENT_SDK_TEMPLATE,

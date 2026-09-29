@@ -688,7 +688,6 @@ export const PYTHON_ONLY_FRAMEWORKS: Readonly<Record<string, string>> = {
   "google-adk": "google-adk",
   "google-adk-handler": "google-adk",
   crewai: "crewai",
-  "openai-assistants": "openai-assistants",
   bedrock: "bedrock",
 };
 
