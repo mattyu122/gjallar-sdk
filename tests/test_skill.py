@@ -41,6 +41,26 @@ def test_the_npm_copy_is_byte_identical():
     )
 
 
+def test_phase_4h_keeps_the_evaluator_the_scaffold_already_wrote():
+    """Since 0.31.0 ``gjallar init`` writes eval_llm into every tool-running
+    scaffold, and this skill ships beside it: in the wheel, in the npm
+    tarball, and into the project ``init`` scaffolds. Told only "then pass
+    eval_llm=...", a coding agent adds a second one — Python refuses to import
+    the file (keyword argument repeated), a .ts file fails to compile
+    (TS1117), a .js file silently drops the scaffold's. And ``gjallar verify``
+    cannot tell it the ask's model is wrong: its probe is declined before the
+    model is called.
+    """
+    text = _SOURCE.read_text(encoding="utf-8")
+    step = " ".join(text[text.index("  h. Before routing a task") : text.index("PHASE 5")].split())
+
+    assert "already wrote eval_llm=eval_llm_from(ask, actions)" in step
+    assert "never add a second eval_llm" in step
+    assert "gjallar verify cannot" in step
+    # gjallar-web's docs test pins this literal on one line of the prompt.
+    assert any("eval_llm=eval_llm_from(ask" in line for line in text.splitlines())
+
+
 def test_frontmatter_names_the_skill_and_when_it_applies():
     text = skill_text()
     head, _, rest = text.partition("\n---\n")

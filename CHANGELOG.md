@@ -84,6 +84,16 @@ BREAKING for scripts that pass `--framework openai-assistants`. A
 `gjallar_deploy.py` it already generated is left as it is, and fails as it
 already does.
 
+**The coding-agent skill agrees.** Phase 4h of the gjallar-agent skill —
+which ships in both packages, and which `init` writes into your project for
+Claude Code and Codex — told a coding agent to pass `eval_llm`. Beside a
+0.31.0 scaffold that adds a second one: a Python file that will not import, a
+.ts file that will not compile, a .js file that silently drops the
+scaffold's. It now says to keep the evaluator `init` wrote, point its `ask`
+at a model the project already uses, and add one only where there is none —
+and that `gjallar verify` cannot catch a wrong eval model. The site's copy of
+the prompt (gjallar-web's `agentPrompt.ts`) follows it.
+
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword
 now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.

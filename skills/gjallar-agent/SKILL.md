@@ -217,17 +217,23 @@ beside the real one is still how a repo ends up deploying the wrong file.
      that handler is a model that does nothing else. If it calls tools or
      paid APIs, runs a fixed pipeline, or is not a model at all, it takes
      the question for a customer's request: its tools run on the
-     question's own words and its prose reply is no verdict. Then pass
+     question's own words and its prose reply is no verdict. For such a
+     handler, gjallar init 0.31 and later already wrote
+     eval_llm=eval_llm_from(ask, actions) (TypeScript: evalLlm:
+     evalLlmFrom(ask, actions)) and an ask(system, prompt): keep them and
+     never add a second eval_llm. Point ask at a model my project already
+     uses if its default is not one, keeping it one plain call with no
+     tools and a timeout under 10 seconds. If the file has none, pass
      eval_llm=eval_llm_from(ask, [<capability ids>]) (TypeScript:
-     evalLlm: evalLlmFrom(ask, [...])), where ask(system, prompt) is one
-     plain call to a model my project already uses — no tools, a timeout
-     under 10 seconds. If the project has no model at all, write an
-     eval_llm that reads only evaluation_task(message) (TypeScript:
-     evaluationTask) and returns a verdict for work it clearly covers,
-     else decline_verdict(...) — the question also quotes my own card, so
-     never match against the whole message. Registration sends the bare
-     word probe under the same flag; whatever you write must answer it,
-     not raise.
+     evalLlm: evalLlmFrom(ask, [...])) with such an ask yourself. If the
+     project has no model at all, write an eval_llm that reads only
+     evaluation_task(message) (TypeScript: evaluationTask) and returns a
+     verdict for work it clearly covers, else decline_verdict(...) — the
+     question also quotes my own card, so never match against the whole
+     message. Registration sends the bare word probe under the same flag;
+     whatever you write must answer it, not raise. gjallar verify cannot
+     tell you ask's model is wrong — that probe is declined before any
+     model is called — so a missing key shows up only in the agent's log.
 
 PHASE 5 — MAKE IT DEPLOYABLE
   a. A Dockerfile is already there — the scaffolder wrote one if I had
@@ -292,6 +298,9 @@ Run these. Do not tell me to run them.
 
 - Without `eval_llm` / `evalLlm` Gjallar's question reaches the main handler —
   safe only for a model-only handler (no tools, no paid APIs, no fixed pipeline).
+- `gjallar init` 0.31+ writes `eval_llm=eval_llm_from(ask, actions)` (npm
+  `evalLlm: evalLlmFrom(ask, actions)`) into every scaffold whose handler runs
+  tools. Keep it, and never add a second.
 - `eval_llm_from(ask, capabilities)` / `evalLlmFrom(ask, capabilities)`:
   `ask(system, prompt) -> str` is one plain model call. It declines
   registration's bare `probe` without the model, checks the verdict in code
