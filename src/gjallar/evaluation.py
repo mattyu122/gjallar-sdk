@@ -214,23 +214,41 @@ def _checked(reply: object, card: frozenset[str]) -> str:
 def _json_object(reply: str) -> dict[str, Any]:
     """The verdict object in a reply: bare, in a code fence, or among sentences.
 
-    Every ``{`` is tried as the start of an object and the first carrying
-    ``can_handle`` wins, so an example object shown before the answer is not
-    mistaken for it. Only the first ``MAX_REPLY_CHARS`` are read.
+    Every ``{`` is tried as the start of an object, and one carrying
+    ``can_handle`` is the verdict, so an example object shown before the
+    answer is not mistaken for it. A reply carrying two different verdicts —
+    a draft and its correction, or one the task talked the model into
+    echoing — has none: which the model meant cannot be read off the text.
+    The same verdict written twice is still that verdict, and an object
+    inside the verdict is part of it. Only the first ``MAX_REPLY_CHARS`` are
+    read.
     """
     text = reply[:MAX_REPLY_CHARS]
     first: dict[str, Any] | None = None
-    for start in (index for index, char in enumerate(text) if char == "{"):
+    verdict: dict[str, Any] | None = None
+    verdict_text = ""
+    start = text.find("{")
+    while start >= 0:
+        resume = start + 1
         try:
-            value, _end = _DECODER.raw_decode(text, start)
+            value, end = _DECODER.raw_decode(text, start)
         except (ValueError, RecursionError):
             # RecursionError: nested past the parser's limit, which on 3.11
             # the C decoder reaches near a thousand levels.
-            continue
-        if isinstance(value, dict):
-            if "can_handle" in value:
-                return value
-            first = first if first is not None else value
+            value = None
+        if isinstance(value, dict) and "can_handle" in value:
+            # Compared as written: equal text is the same verdict in any
+            # language, where decoded values need not be (True == 1 here).
+            if verdict is None:
+                verdict, verdict_text = value, text[start:end]
+            elif text[start:end] != verdict_text:
+                raise InvalidVerdict("the reply carried two different verdicts")
+            resume = end
+        elif isinstance(value, dict) and first is None:
+            first = value
+        start = text.find("{", resume)
+    if verdict is not None:
+        return verdict
     if first is None:
         raise InvalidVerdict("the reply was not a JSON object")
     return first

@@ -200,27 +200,50 @@ export function verdictFromReply(reply: string, capabilities: Iterable<Capabilit
 /**
  * The verdict object in a reply: bare, in a code fence, or among sentences.
  *
- * Every `{` is tried as the start of an object and the first carrying
- * `can_handle` wins, so an example object shown before the answer is not
- * mistaken for it. Only the first `MAX_REPLY_CHARS` are read.
+ * Every `{` is tried as the start of an object, and one carrying `can_handle`
+ * is the verdict, so an example object shown before the answer is not
+ * mistaken for it. A reply carrying two different verdicts — a draft and its
+ * correction, or one the task talked the model into echoing — has none: which
+ * the model meant cannot be read off the text. The same verdict written twice
+ * is still that verdict, and an object inside the verdict is part of it. Only
+ * the first `MAX_REPLY_CHARS` are read.
  */
 function jsonObject(reply: string): Record<string, unknown> {
   const text = pyPrefix(reply, MAX_REPLY_CHARS);
   let first: Record<string, unknown> | null = null;
-  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
-    const value = decodeAt(text, start);
-    if (!isPlainObject(value)) continue;
-    if (Object.hasOwn(value, "can_handle")) return value;
-    first ??= value;
+  let verdict: Record<string, unknown> | null = null;
+  let verdictText = "";
+  let start = text.indexOf("{");
+  while (start >= 0) {
+    let resume = start + 1;
+    const decoded = decodeAt(text, start);
+    const value = decoded?.value;
+    if (isPlainObject(value) && Object.hasOwn(value, "can_handle")) {
+      // Compared as written: equal text is the same verdict in any language,
+      // where decoded values need not be (Python's True == 1).
+      const written = text.slice(start, decoded?.end);
+      if (verdict === null) {
+        verdict = value;
+        verdictText = written;
+      } else if (written !== verdictText) {
+        throw new InvalidVerdict("the reply carried two different verdicts");
+      }
+      resume = decoded?.end ?? resume;
+    } else if (isPlainObject(value)) {
+      first ??= value;
+    }
+    start = text.indexOf("{", resume);
   }
+  if (verdict !== null) return verdict;
   if (first === null) throw new InvalidVerdict("the reply was not a JSON object");
   return first;
 }
 
-/** The value a JSON text starting at `start` decodes to, or undefined. */
-function decodeAt(text: string, start: number): unknown {
+/** The value a JSON text starting at `start` decodes to and where it ends,
+ * or undefined. */
+function decodeAt(text: string, start: number): { value: unknown; end: number } | undefined {
   try {
-    return pyRawDecode(text, start)?.value;
+    return pyRawDecode(text, start) ?? undefined;
   } catch (error) {
     // Nested past the decoder's depth: no value here, as Python skips a
     // start on its RecursionError (DESIGN.md, accepted deviations).

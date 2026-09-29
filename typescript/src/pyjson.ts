@@ -136,6 +136,9 @@ const SIMPLE_ESCAPES: ReadonlyMap<string, string> = new Map([
 const HEX4 = /^[0-9a-fA-F]{4}$/;
 // CPython's NUMBER_RE; `\d` without the `u` flag is ASCII only, as in C.
 const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?/y;
+// sys.int_info.default_max_str_digits: the longest integer literal, sign not
+// counted, that CPython's int() will convert.
+const MAX_INT_DIGITS = 4300;
 
 function scanValue(text: string, index: number, depth: number): Scan {
   switch (text[index]) {
@@ -173,9 +176,16 @@ function scanNumber(text: string, index: number): Scanned<number> | typeof NOT_J
   NUMBER.lastIndex = index;
   const literal = NUMBER.exec(text)?.[0];
   if (literal === undefined) return NOT_JSON;
+  const isInteger = !/[.eE]/.test(literal);
+  // CPython converts an integer literal with int(), which refuses one of more
+  // than sys.int_info.default_max_str_digits digits: the value is not JSON to
+  // json.loads, so the object around it is not JSON here either.
+  if (isInteger && literal.length - (literal.startsWith("-") ? 1 : 0) > MAX_INT_DIGITS) {
+    return NOT_JSON;
+  }
   const number = Number(literal);
   // "-0" reads as a Python int, which has no negative zero; "-0.0" keeps it.
-  return [number === 0 && !/[.eE]/.test(literal) ? 0 : number, index + literal.length];
+  return [number === 0 && isInteger ? 0 : number, index + literal.length];
 }
 
 function scanString(text: string, index: number): Scanned<string> | typeof NOT_JSON {

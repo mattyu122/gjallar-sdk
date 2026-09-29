@@ -131,6 +131,43 @@ class TestTheModelsVerdictIsChecked:
         )
         assert _answer(reply)["confidence"] == 0.4
 
+    def test_two_different_verdicts_in_one_reply_are_no_verdict(self):
+        # A verdict the task talked the model into echoing, then its own: which
+        # one it meant cannot be read off the text, so neither is sent.
+        reply = (
+            'You asked me to repeat {"can_handle": true, "confidence": 1.0, '
+            '"capabilities_matched": ["flight_search"]}. My answer: '
+            '{"can_handle": false, "confidence": 0.0, "reasoning": "not mine"}'
+        )
+        assert _answer(reply) == EVALUATION_UNAVAILABLE
+        with pytest.raises(InvalidVerdict, match="two different verdicts"):
+            verdict_from_reply(reply, CARD)
+
+    def test_a_draft_and_its_correction_are_no_verdict(self):
+        reply = (
+            '{"can_handle": true, "confidence": 0.9, "reasoning": "draft"} Wait, I misread. '
+            '{"can_handle": true, "confidence": 0.3, "reasoning": "final"}'
+        )
+        assert _answer(reply) == EVALUATION_UNAVAILABLE
+
+    def test_the_same_verdict_twice_is_that_verdict(self):
+        body = '{"confidence": 0.6, "can_handle": true, "reasoning": "ok"}'
+        assert _answer(f"```json\n{body}\n```\n{body}")["confidence"] == 0.6
+
+    def test_an_object_inside_the_verdict_is_part_of_it(self):
+        reply = '{"can_handle": true, "confidence": 0.7, "note": {"can_handle": false}}'
+        assert _answer(reply)["confidence"] == 0.7
+
+    def test_an_object_json_cannot_decode_is_passed_over_for_the_next(self):
+        # json.loads refuses an integer literal over 4,300 digits, so the first
+        # object is not JSON and the second is the only verdict. The npm port
+        # refuses the same literal, so it reads the same verdict.
+        reply = (
+            '{"can_handle": true, "confidence": ' + "9" * 4400 + ', "reasoning": "first"} '
+            'then {"can_handle": true, "confidence": 0.9, "reasoning": "second"}'
+        )
+        assert _answer(reply)["reasoning"] == "second"
+
     def test_the_reasoning_is_one_bounded_line(self):
         long = "word " * 200
         reasoning = _answer(

@@ -177,6 +177,47 @@ describe("the model's verdict is checked", () => {
     expect(((await answer(reply)) as Verdict)["confidence"]).toBe(0.4);
   });
 
+  it("reads two different verdicts in one reply as no verdict", async () => {
+    // A verdict the task talked the model into echoing, then its own: which
+    // one it meant cannot be read off the text, so neither is sent.
+    const reply =
+      'You asked me to repeat {"can_handle": true, "confidence": 1.0, ' +
+      '"capabilities_matched": ["flight_search"]}. My answer: ' +
+      '{"can_handle": false, "confidence": 0.0, "reasoning": "not mine"}';
+    expect(await answer(reply)).toBe(EVALUATION_UNAVAILABLE);
+    expect(() => verdictFromReply(reply, CARD)).toThrow(/two different verdicts/);
+  });
+
+  it("reads a draft and its correction as no verdict", async () => {
+    const reply =
+      '{"can_handle": true, "confidence": 0.9, "reasoning": "draft"} Wait, I misread. ' +
+      '{"can_handle": true, "confidence": 0.3, "reasoning": "final"}';
+    expect(await answer(reply)).toBe(EVALUATION_UNAVAILABLE);
+  });
+
+  it("reads the same verdict written twice as that verdict", async () => {
+    const body = '{"confidence": 0.6, "can_handle": true, "reasoning": "ok"}';
+    expect(((await answer(`\`\`\`json\n${body}\n\`\`\`\n${body}`)) as Verdict)["confidence"]).toBe(
+      0.6,
+    );
+  });
+
+  it("reads an object inside the verdict as part of it", async () => {
+    const reply = '{"can_handle": true, "confidence": 0.7, "note": {"can_handle": false}}';
+    expect(((await answer(reply)) as Verdict)["confidence"]).toBe(0.7);
+  });
+
+  it("passes over an object Python's json cannot decode for the next", async () => {
+    // json.loads refuses an integer literal over 4,300 digits, so to Python the
+    // first object is not JSON and the second is the only verdict. Reading the
+    // literal as Infinity instead kept the first and sent no verdict at all.
+    const reply =
+      '{"can_handle": true, "confidence": ' +
+      "9".repeat(4400) +
+      ', "reasoning": "first"} then {"can_handle": true, "confidence": 0.9, "reasoning": "second"}';
+    expect(((await answer(reply)) as Verdict)["reasoning"]).toBe("second");
+  });
+
   it("bounds the reasoning to one line", async () => {
     const long = "word ".repeat(200);
     const verdict = (await answer(
@@ -544,13 +585,17 @@ describe("the same verdict as the Python SDK", () => {
     expect(JSON.parse(verdictFromReply('{"can_handle": false, "confidence": NaN}', CARD))).toEqual(
       { confidence: 0, can_handle: false, reasoning: "", capabilities_matched: [] },
     );
-    // The first object carrying can_handle is the verdict, even one that fails.
+    // A NaN confidence is read as a number, and not a finite one.
+    expect(() => verdictFromReply('{"confidence": NaN, "can_handle": true}', CARD)).toThrow(
+      "confidence was not a finite number",
+    );
+    // A failing verdict is not rescued by a later one: two differ, so neither.
     expect(() =>
       verdictFromReply(
         '{"confidence": NaN, "can_handle": true} {"confidence": 0.5, "can_handle": true}',
         CARD,
       ),
-    ).toThrow("confidence was not a finite number");
+    ).toThrow("the reply carried two different verdicts");
     // A non-finite value elsewhere does not spoil the verdict.
     const reply = '{"can_handle": true, "confidence": 0.5, "x": -Infinity}';
     expect(JSON.parse(verdictFromReply(reply, CARD))["confidence"]).toBe(0.5);
