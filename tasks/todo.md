@@ -33,8 +33,10 @@ finding was reproduced before acting on it.
       signed Gjallar call carries metadata, so only a caller who pasted the
       markers reaches it, for their own request, and the eval path does less
       than the handler (one model call, no tools).
-- [ ] Commit / tag / publish (npm via the `ts-v0.30.0` pipeline; PyPI via
-      twine)
+- [x] Commit / tag / publish: d183808 tagged `v0.30.0` and `ts-v0.30.0`;
+      npm published 14:47:46Z by the GitLab pipeline; PyPI via twine from
+      `git archive d183808` (served digests equal the built files);
+      gjallar-api pinned in d8248e0, contract check 5/5 at 0.30.0
 
 # 0.30.0 (cont.) — the npm `gjallar verify` behaves like the pip one
 
@@ -64,7 +66,7 @@ run on the same scenarios, pasted as literals.
 - [x] CHANGELOG 0.30.0: the npm verify now grades like the pip one
 - [x] Gates: pytest, ruff, tsc, vitest, build, cross_check; both CLIs run
       against the same live agents and their output diffed
-- [ ] Commit / tag / publish — needs owner approval
+- [x] Commit / tag / publish — done 2026-09-29 (review round above)
 
 ## Review — npm verify parity (2026-09-28)
 
@@ -148,7 +150,7 @@ its own guess. Git is NOT authorised: implement, verify, stop.
       served agent: an eval_llm that raises now FAILS verify (exit 1) where it
       used to print "ready to publish". Every doc that counted or listed
       verify's checks updated, sample outputs replaced with a real run.
-- [ ] Commit / tag / publish — needs owner approval
+- [x] Commit / tag / publish — done 2026-09-29 (review round above)
 
 ## Review — final gates (2026-09-28, after the review round)
 
