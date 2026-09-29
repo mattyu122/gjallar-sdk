@@ -63,11 +63,19 @@ export function slugify(name: string): string {
 /**
  * The argv that runs the entry file: plain `node` for JavaScript, `npx tsx`
  * for a TypeScript project (the SDK ships no build step for the operator's
- * entry). One source for the Dockerfile CMD, the README, `package.json`'s
- * start script and `init`'s next-steps banner.
+ * entry). One source for the Dockerfile CMD, `package.json`'s start script,
+ * `.env.example`'s `--env-file` line and `init`'s next-steps banner.
+ *
+ * `nodeFlags` go before the entry file: tsx hands them to the node it starts,
+ * while anything after the file reaches the agent as its own argv.
  */
-export function entryRunCommand(lang: ProjectLang, entryFile: string): readonly string[] {
-  return lang === "ts" ? ["npx", "tsx", entryFile] : ["node", entryFile];
+export function entryRunCommand(
+  lang: ProjectLang,
+  entryFile: string,
+  nodeFlags: readonly string[] = [],
+): readonly string[] {
+  const runner = lang === "ts" ? ["npx", "tsx"] : ["node"];
+  return [...runner, ...nodeFlags, entryFile];
 }
 
 // ---------------------------------------------------------------------------
@@ -267,14 +275,19 @@ CMD [${entryRunCommand(lang, entryFile).map((arg) => JSON.stringify(arg)).join("
 /**
  * `.env.example` — the variables the generated agent reads. `envKey` is the
  * provider key the chosen framework needs (`null` when it needs none).
+ *
+ * Its `--env-file` line runs the entry with the project's own runner: plain
+ * `node` cannot load a .ts / .mts entry on Node 20 (the Dockerfile's base) or
+ * on 22 before 22.18.
  */
-export function envExample(envKey: string | null, entryFile: string): string {
+export function envExample(lang: ProjectLang, envKey: string | null, entryFile: string): string {
+  const runWithEnv = entryRunCommand(lang, entryFile, ["--env-file=.env"]).join(" ");
   const sections = [
     [
       "# Copy to .env and fill in the values.",
       "#",
       "# Node does NOT read .env automatically. Either export the vars, or run",
-      `# \`node --env-file=.env ${entryFile}\` (Node >= 20.6).`,
+      `# \`${runWithEnv}\` (Node >= 20.6).`,
     ],
     [
       "# The public https URL this agent is deployed at. Setting it flips the",

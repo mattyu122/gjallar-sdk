@@ -137,6 +137,18 @@ describe("cmdInit scaffold shape", () => {
     expect(stdout()).toContain("gjallar verify http://localhost:8080");
   });
 
+  it("never tells a TypeScript project to run its entry with plain node", async () => {
+    // Node 20 (the Dockerfile's base) and 22 before 22.18 cannot load a .ts
+    // file, so every line that runs the entry goes through tsx — the
+    // --env-file one in .env.example included.
+    writeFileSync(join(tmp, "tsconfig.json"), "{}");
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    const envFile = read(".env.example");
+    expect(envFile).toContain("`npx tsx --env-file=.env gjallar_deploy.ts`");
+    const written = [envFile, read("Dockerfile"), read("package.json"), stdout()].join("\n");
+    expect(written).not.toMatch(/\bnode (--env-file=\S+ )?gjallar_deploy\.ts\b/);
+  });
+
   it.each(["anthropic", "openai", "custom"])("%s: the generated entry file parses as ESM", async (framework) => {
     expect(await cmdInit(args({ name: "X", framework, dir: "x" }))).toBe(0);
     // `node --check` parses without resolving imports — the syntax gate. The
@@ -642,14 +654,21 @@ describe("templates", () => {
   });
 
   it("list GJALLAR_PUBLIC_URL and only the chosen provider key in .env.example", () => {
-    const withKey = envExample("OPENAI_API_KEY", "gjallar_deploy.js");
+    const withKey = envExample("js", "OPENAI_API_KEY", "gjallar_deploy.js");
     expect(withKey).toMatch(/(^|\n)#[^\n]+\nGJALLAR_PUBLIC_URL=\n/);
     expect(withKey).toContain("OPENAI_API_KEY=");
     expect(withKey).not.toContain("ANTHROPIC_API_KEY");
-    expect(withKey).toContain("--env-file=.env gjallar_deploy.js");
-    const withoutKey = envExample(null, "gjallar_deploy.js");
+    const withoutKey = envExample("js", null, "gjallar_deploy.js");
     expect(withoutKey).toContain("GJALLAR_PUBLIC_URL=");
     expect(withoutKey).not.toContain("API_KEY");
+  });
+
+  it("load .env in .env.example with the runner the entry's language needs", () => {
+    // The flag sits before the file: after it, it would reach the agent as argv.
+    expect(envExample("js", null, "gjallar_deploy.js")).toContain("`node --env-file=.env gjallar_deploy.js`");
+    expect(envExample("js", null, "gjallar_deploy.mjs")).toContain("`node --env-file=.env gjallar_deploy.mjs`");
+    expect(envExample("ts", null, "gjallar_deploy.ts")).toContain("`npx tsx --env-file=.env gjallar_deploy.ts`");
+    expect(envExample("ts", null, "gjallar_deploy.mts")).toContain("`npx tsx --env-file=.env gjallar_deploy.mts`");
   });
 
 });

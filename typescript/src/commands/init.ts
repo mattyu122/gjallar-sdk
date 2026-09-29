@@ -480,7 +480,10 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   // else.
   const envKey = ADAPTER_TEMPLATES[framework].envKey;
   note("Dockerfile", writeIfAbsent(join(target, "Dockerfile"), dockerfile(profile.lang, entryFile)));
-  note(".env.example", writeIfAbsent(join(target, ".env.example"), envExample(envKey, entryFile)));
+  note(
+    ".env.example",
+    writeIfAbsent(join(target, ".env.example"), envExample(profile.lang, envKey, entryFile)),
+  );
   // The gjallar-agent skill for Claude Code (.claude/skills) and Codex
   // (.agents/skills): the prompt the docs hand a coding agent, so "publish
   // this on Gjallar" is enough from then on. The one file here refreshed

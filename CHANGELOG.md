@@ -126,6 +126,18 @@ with `"module": "commonjs"` still rejects any ESM file; `nodenext` and
 TypeScript, and a fresh scaffold with `--out` records the file it actually
 wrote in package.json's `main` and `start`.
 
+**The npm `.env.example` runs a TypeScript entry the way everything else
+does.** It told every project to load `.env` with
+`node --env-file=.env <entry>`, TypeScript included. Node 20 (the scaffold's
+own Dockerfile base) and Node 22 before 22.18 cannot load a `.ts` / `.mts`
+file and stop with `ERR_UNKNOWN_FILE_EXTENSION`, while the next-steps banner,
+the Dockerfile `CMD` and `npm start` all said `npx tsx`. A TypeScript
+project's `.env.example` now says `npx tsx --env-file=.env gjallar_deploy.ts`
+(or `.mts`), built by the same function as those three, so they cannot
+disagree again; JavaScript projects keep `node`. tsx hands the flag to the
+Node it starts, so `.env` loads as before (Node >= 20.6). pip's `.env.example`
+names no command and is unchanged.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the
