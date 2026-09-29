@@ -583,10 +583,12 @@ function probeTransportAndOrigin(
   }
 
   if (cardBody === null) return;
-  const endpoints = cardBody["endpoints"] as Record<string, unknown>;
-  const invokeUrl = String(endpoints["invoke"]);
-  if (origin(invokeUrl) !== origin(base)) {
-    ctx.emit("FAIL", N_ORIGIN, `card_url=${origin(base)} invoke=${origin(invokeUrl)}`);
+  const invoke = (cardBody["endpoints"] as Record<string, unknown>)["invoke"];
+  // The card is the agent's JSON, so invoke may be any JSON value, and only a
+  // string can name an origin: anything else has the empty one, "://".
+  const invokeOrigin = origin(typeof invoke === "string" ? invoke : "");
+  if (invokeOrigin !== origin(base)) {
+    ctx.emit("FAIL", N_ORIGIN, `card_url=${origin(base)} invoke=${invokeOrigin}`);
   } else {
     ctx.emit("PASS", N_ORIGIN, "");
   }

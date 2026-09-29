@@ -54,9 +54,8 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import urlparse
 
-from gjallar import a2a_wire
+from gjallar import _urls, a2a_wire
 
 # Threshold table:
 #   card fetch:      <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
@@ -200,7 +199,10 @@ def probe_gate(
             # signature gate working. The two must stay distinguishable.
             headers=a2a_wire.version_headers(),
         )
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL):
+        # InvalidURL is not an HTTPError: httpx raises it for a URL it cannot
+        # build a request from (a port that is not a number, an unbalanced
+        # bracket). No request went out, so there is no response to read.
         return GateProbe(None)
     return GateProbe(getattr(resp, "status_code", None), gate_reason(resp))
 
@@ -311,7 +313,7 @@ def self_evaluation_verdict(response) -> tuple[str, str]:
         return "FAIL", f"status {status}"
     try:
         body = response.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         return "FAIL", f"non-JSON response: {exc}"
     err = body.get("error") if isinstance(body, dict) else None
     if err:
@@ -365,13 +367,13 @@ def _looks_like_wrong_server(html_404_seen: list[bool]) -> bool:
 
 
 def _is_localhost(url: str) -> bool:
-    host = (urlparse(url).hostname or "").lower()
+    host = _urls.host_and_port(url)[0].lower()
     return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
 def _origin(url: str) -> str:
-    p = urlparse(url)
-    return f"{p.scheme}://{p.netloc}"
+    scheme, netloc = _urls.scheme_and_netloc(url)
+    return f"{scheme}://{netloc}"
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
@@ -390,6 +392,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     if not _ensure_login("gjallar verify"):
         return 1
+
+    # What a call that got no HTTP response raises: a transport failure, or a
+    # URL httpx cannot build a request from (InvalidURL is not an HTTPError).
+    no_response = (httpx.HTTPError, httpx.InvalidURL)
 
     base = args.url.rstrip("/")
     print(f"\n  gjallar verify · {base}")
@@ -435,27 +441,29 @@ def cmd_verify(args: argparse.Namespace) -> int:
         else:
             try:
                 parsed = r.json()
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 emit("FAIL", N_CARD, f"({elapsed:.1f}s) invalid JSON: {exc}")
-                parsed = None
-            if parsed is not None:
-                if "endpoints" not in parsed or "invoke" not in parsed.get("endpoints", {}):
+            else:
+                # The card is whatever JSON the agent served — `null`, a list,
+                # an `endpoints` that is a string — so check each type before
+                # reading through it.
+                endpoints = parsed.get("endpoints") if isinstance(parsed, dict) else None
+                if not isinstance(endpoints, dict) or "invoke" not in endpoints:
                     emit("FAIL", N_CARD, "(missing endpoints.invoke)")
+                # Store the parsed card for downstream origin check on any
+                # non-FAIL outcome (PASS or WARN). Only a hard FAIL leaves
+                # card_body unset so origin-match is skipped.
+                elif elapsed > _CARD_FAIL_S:
+                    emit("FAIL", N_CARD, f"({elapsed:.1f}s - exceeds {_CARD_FAIL_S}s budget)")
                 else:
-                    # Store the parsed card for downstream origin check on
-                    # any non-FAIL outcome (PASS or WARN). Only a hard FAIL
-                    # leaves card_body unset so origin-match is skipped.
-                    if elapsed > _CARD_FAIL_S:
-                        emit("FAIL", N_CARD, f"({elapsed:.1f}s - exceeds {_CARD_FAIL_S}s budget)")
+                    card_body = parsed
+                    if elapsed > _CARD_WARN_S:
+                        emit("WARN", N_CARD, f"({elapsed:.1f}s - slow)")
+                    elif elapsed > _CARD_OK_S:
+                        emit("WARN", N_CARD, f"({elapsed:.1f}s)")
                     else:
-                        card_body = parsed
-                        if elapsed > _CARD_WARN_S:
-                            emit("WARN", N_CARD, f"({elapsed:.1f}s - slow)")
-                        elif elapsed > _CARD_OK_S:
-                            emit("WARN", N_CARD, f"({elapsed:.1f}s)")
-                        else:
-                            emit("PASS", N_CARD, f"({elapsed:.1f}s)")
-    except httpx.HTTPError as exc:
+                        emit("PASS", N_CARD, f"({elapsed:.1f}s)")
+    except no_response as exc:
         emit("FAIL", N_CARD, f"{type(exc).__name__}: {exc}")
 
     # --- 2. message/send ---------------------------------------------------
@@ -485,15 +493,17 @@ def cmd_verify(args: argparse.Namespace) -> int:
             # body if the operator pointed verify at the wrong port
             # (e.g., a stray dev server). Don't let that crash the CLI.
             try:
-                body = r.json()
-            except ValueError as exc:
+                parsed = r.json()
+            except (ValueError, RecursionError) as exc:
                 emit("FAIL", N_REPLY, f"non-JSON response: {exc}")
-                body = None
-            if body is not None:
+            else:
+                # JSON that is not an object (`null` included) has no
+                # `jsonrpc` member, so it fails the shape check below.
+                body = parsed if isinstance(parsed, dict) else {}
                 if body.get("jsonrpc") != "2.0":
                     emit("FAIL", N_REPLY, "response not JSON-RPC 2.0")
                 elif "error" in body:
-                    err = body["error"]
+                    err = body["error"] if isinstance(body["error"], dict) else {}
                     emit("FAIL", N_REPLY, f"JSON-RPC error {err.get('code')}: {err.get('message')}")
                 elif "result" not in body:
                     emit("FAIL", N_REPLY, "response has neither result nor error")
@@ -515,7 +525,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                             "answered with an empty reply — the endpoint is "
                             "up but returned no text",
                         )
-    except httpx.HTTPError as exc:
+    except no_response as exc:
         emit("FAIL", N_REPLY, f"{type(exc).__name__}: {exc}")
 
     # --- 3. registration's self-evaluation call ----------------------------
@@ -532,7 +542,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         _note_html_404(r)
         eval_status, eval_detail = self_evaluation_verdict(r)
         emit(eval_status, N_EVAL, eval_detail)
-    except httpx.HTTPError as exc:
+    except no_response as exc:
         emit("FAIL", N_EVAL, f"{type(exc).__name__}: {exc}")
 
     # --- 4. unknown method must return -32601 -----------------------------
@@ -562,15 +572,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
         else:
             try:
                 body = r.json()
-            except ValueError as exc:
+            except (ValueError, RecursionError) as exc:
                 emit("FAIL", N_PROTO, f"non-JSON response: {exc}")
-                body = None
-            if body is not None:
-                if body.get("error", {}).get("code") == -32601:
+            else:
+                err = body.get("error") if isinstance(body, dict) else None
+                if isinstance(err, dict) and err.get("code") == -32601:
                     emit("PASS", N_PROTO, "")
                 else:
                     emit("FAIL", N_PROTO, f"got {body!r}")
-    except httpx.HTTPError as exc:
+    except no_response as exc:
         emit("FAIL", N_PROTO, f"{type(exc).__name__}: {exc}")
 
     # --- 5. HTTPS + origin -------------------------------------------------
@@ -582,12 +592,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
         emit("PASS", N_HTTPS, "")
 
     if card_body is not None:
-        invoke_url = card_body["endpoints"]["invoke"]
-        if _origin(invoke_url) != _origin(base):
+        invoke = card_body["endpoints"]["invoke"]
+        # The card is the agent's JSON, so invoke may be any JSON value, and
+        # only a string can name an origin: anything else has the empty one.
+        invoke_origin = _origin(invoke if isinstance(invoke, str) else "")
+        if invoke_origin != _origin(base):
             emit(
                 "FAIL",
                 N_ORIGIN,
-                f"card_url={_origin(base)} invoke={_origin(invoke_url)}",
+                f"card_url={_origin(base)} invoke={invoke_origin}",
             )
         else:
             emit("PASS", N_ORIGIN, "")
@@ -657,9 +670,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
         # an operator could copy-paste the hint and shell-execute it.
         base_q = shlex.quote(base)
         # Extract the port from the URL for the lsof example so the
-        # hint reflects the actual port the operator is targeting.
-        parsed = urlparse(base)
-        display_port = parsed.port if parsed.port else 8080
+        # hint reflects the actual port the operator is targeting. A port
+        # that is not a number from 0 to 65535 names nothing to look up.
+        display_port = _urls.port(base) or 8080
         wrong_server = _looks_like_wrong_server(html_404_seen)
         if wrong_server:
             print(f"  hint: a process IS listening at {base}, but it's NOT your agent.")
