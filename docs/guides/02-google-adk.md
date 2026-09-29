@@ -437,10 +437,12 @@ agent = define_agent(
 )
 ```
 
-Four choices in there are deliberate. `ask` is a plain function, not an
-`async def`: the SDK runs a plain evaluator on the request's own thread, and
-an async one on the same event loop as your agent — where, in testing, a tool
-that blocked that loop held Gjallar's question for 25 seconds. The client is
+Four choices in there are deliberate. `ask` is a plain function, because the
+google-genai client it calls is: the SDK runs a plain evaluator on the
+request's own thread, clear of your agent's tasks. (An `async def` evaluator
+runs on an event loop of its own, apart from your agent's, and must then use
+a client your agent does not: an async client keeps its connections on the
+loop that first used it.) The client is
 built on first use because `genai.Client()` raises without a key, and at
 import that would stop an agent whose own model needs no Google key from
 starting at all. `gemini-3.5-flash` is ADK's own default, and Google now

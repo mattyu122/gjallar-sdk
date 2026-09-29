@@ -22,6 +22,7 @@ These tests pin four invariants:
 from __future__ import annotations
 
 import ast
+import re
 
 import pytest
 
@@ -413,7 +414,9 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     # the closing triple-quote is code we care about.
     body = rendered.split('"""', 2)[-1].replace("    eval_llm=eval_llm_from(ask, actions),\n", "")
     for kw in agent_level_kwargs:
-        assert kw not in body, (
+        # A whole keyword name only: openai-agents' ``model_provider=`` is not
+        # the agent-level ``provider=``.
+        assert not re.search(rf"(?<![\w.]){re.escape(kw)}", body), (
             f"Wrap template for {framework} leaked optional kwarg {kw!r} "
             f"into the rendered body. Rich metadata belongs in the "
             f"console UI at registration time, not in the deploy file. "

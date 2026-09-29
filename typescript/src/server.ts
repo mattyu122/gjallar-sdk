@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { A2A_VERSION, A2A_VERSION_HEADER, TASK_STATE_COMPLETED, describeParts, partText } from "./a2aWire.js";
 import { isSelfEvaluation } from "./evaluation.js";
 import { HarnessReject } from "./harness/errors.js";
+import { routesToEvaluator } from "./harness/pipeline.js";
 import { Callback, runWithCallback } from "./history.js";
 import { parseAnswers, runWithNeedRecording } from "./needs.js";
 import type { NeedInput } from "./needs.js";
@@ -17,7 +18,6 @@ import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
 import type { AgentContext } from "./models.js";
 import type { GjallarAgent } from "./agent.js";
-import type { HarnessPipeline } from "./harness/pipeline.js";
 
 // ---------------------------------------------------------------------------
 // Logging — minimal leveled `[gjallar]` logger on console (zero deps).
@@ -43,6 +43,14 @@ import type { HarnessPipeline } from "./harness/pipeline.js";
 // Sync (blocking) JS handlers block the event loop — that is a JavaScript
 // fact, not something the limiter can fix; write `async` handlers for
 // long-running work.
+//
+// Gjallar's self-evaluation question gets slots of its own when an evalLlm
+// answers it, as many as the tasks get: with the slots shared, a question
+// queued behind tasks that run for tens of seconds, and Gjallar allows about
+// 20. GJALLAR_HANDLER_CONCURRENCY=1 still means no callable runs twice at
+// once — one task at a time, one question at a time. A question the handler
+// itself answers takes a task slot, so a handler that must not run twice at
+// once never does.
 // ---------------------------------------------------------------------------
 
 export const HANDLER_CONCURRENCY_DEFAULT = 64;
@@ -113,10 +121,27 @@ export function getHandlerLimiter(): Semaphore {
   return handlerLimiter;
 }
 
-/** @internal Reset the module-level limiter (test seam mirroring the Python
+let evalLimiter: Semaphore | null = null;
+
+/** The evalLlm's slots: as many as the tasks get, and never theirs. */
+export function getEvalLimiter(): Semaphore {
+  if (evalLimiter === null) {
+    evalLimiter = new Semaphore(getHandlerLimiter().totalTokens);
+  }
+  return evalLimiter;
+}
+
+/** The slots one invocation waits for, by the rule the pipeline routes by:
+ * a question leaves the task slots only when the eval handler answers it. */
+function dispatchLimiter(agent: GjallarAgent, isEval: boolean): Semaphore {
+  return routesToEvaluator(agent, isEval) ? getEvalLimiter() : getHandlerLimiter();
+}
+
+/** @internal Reset the module-level limiters (test seam mirroring the Python
  * suite's `monkeypatch.setattr(server, "_handler_limiter", None)`). */
 export function resetHandlerLimiterForTests(): void {
   handlerLimiter = null;
+  evalLimiter = null;
 }
 
 interface DispatchArgs {
@@ -139,12 +164,13 @@ interface DispatchArgs {
  *
  * Both invoke routes MUST go through this helper: it is the single place that
  * guarantees the cheap guards run pre-limiter and are not re-run
- * (double-billed) inside the slot.
+ * (double-billed) inside the slot, and that picks the invocation's slots.
  */
 async function dispatchThroughPipeline(
-  pipeline: HarnessPipeline,
+  agent: GjallarAgent,
   args: DispatchArgs,
 ): Promise<string | NeedInput> {
+  const pipeline = await agent.pipeline();
   pipeline.checkCheap({
     message: args.message,
     ctx: args.ctx,
@@ -152,7 +178,7 @@ async function dispatchThroughPipeline(
     gjallarMeta: args.gjallarMeta,
     requestId: args.requestId,
   });
-  const limiter = getHandlerLimiter();
+  const limiter = dispatchLimiter(agent, args.isEval);
   await limiter.acquire();
   try {
     return await pipeline.run({
@@ -460,9 +486,8 @@ async function handleDirectMessage(
   try {
     // The tool form of needInput records into an AsyncLocalStorage opened
     // around dispatch (see needs.ts).
-    const pipeline = await agent.pipeline();
     responseText = await runWithNeedRecording(() =>
-      dispatchThroughPipeline(pipeline, {
+      dispatchThroughPipeline(agent, {
         message,
         ctx,
         clientIp,
@@ -733,10 +758,9 @@ async function handleMessageSend(
     // The composed harness pipeline runs the signature gate and routes eval
     // vs task internally before invoking the handler. The tool form of
     // needInput records into an AsyncLocalStorage opened here (needs.ts).
-    const pipeline = await agent.pipeline();
     responseText = await runWithCallback(callback, () =>
       runWithNeedRecording(() =>
-        dispatchThroughPipeline(pipeline, {
+        dispatchThroughPipeline(agent, {
           message: text,
           ctx,
           clientIp,
@@ -750,7 +774,7 @@ async function handleMessageSend(
     sendMessageSendError(res, rpcId, e, {
       requestId,
       intentLabel,
-      handlerLabel: isEval && agent.evalHandler ? "eval handler" : "invoke handler",
+      handlerLabel: routesToEvaluator(agent, isEval) ? "eval handler" : "invoke handler",
     });
     return;
   }

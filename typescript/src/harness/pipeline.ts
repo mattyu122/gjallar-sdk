@@ -29,6 +29,21 @@ export interface PipelineAgent {
   ): string | NeedInput | Promise<string | NeedInput>;
 }
 
+/**
+ * Whether Gjallar's question goes to the agent's eval handler: the one rule
+ * the pipeline routes by and the server picks the question's slots by
+ * (server.ts `dispatchLimiter`). If the two ever disagreed, a handler that
+ * must not run twice at once could answer a question from the evaluator's
+ * slots while it runs a task. Loose `!= null`: plain JavaScript may register
+ * `undefined`.
+ */
+export function routesToEvaluator(
+  agent: Pick<PipelineAgent, "evalHandler">,
+  isEval: boolean,
+): boolean {
+  return isEval && agent.evalHandler != null;
+}
+
 export interface PipelineCallArgs {
   readonly message: string;
   readonly ctx: AgentContextLike | null;
@@ -129,10 +144,9 @@ export function composePipeline(
       // which is routing-only and must never ask for anything.
       const textProtocol = cfg.autoNeeds && !args.isEval;
       if (textProtocol) ctx.message = withInstruction(ctx.message);
-      const reply =
-        args.isEval && agent.evalHandler != null
-          ? await agent.handleEvalInvoke(ctx.message, args.ctx)
-          : await agent.handleInvoke(ctx.message, args.ctx);
+      const reply = routesToEvaluator(agent, args.isEval)
+        ? await agent.handleEvalInvoke(ctx.message, args.ctx)
+        : await agent.handleInvoke(ctx.message, args.ctx);
       // A need is not a reply to filter or cap — it was bounded when it was
       // built — and one recorded through the tool form outranks whatever the
       // model wrote after calling it.

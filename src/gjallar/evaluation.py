@@ -49,6 +49,8 @@ import re
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
 
+from gjallar._loops import _note_crossed_loops
+
 logger = logging.getLogger(__name__)
 
 PROBE_HEADER = "GJALLAR SELF-EVALUATION REQUEST"
@@ -132,8 +134,11 @@ def eval_llm_from(
 
     ``capabilities`` is the card's list, as ids or as ``Capability`` /
     ``Action`` objects or ``{"id": ...}`` mappings. The verdict may name only
-    those. An ``async def ask`` gets an async evaluator, which the SDK awaits;
-    a plain one gets a plain one, which the SDK runs on a worker thread.
+    those. An ``async def ask`` gets an async evaluator, which the SDK awaits
+    on an event loop of its own, apart from your task handlers': give it an
+    async client of its own, never one a handler uses, since a client's
+    connections belong to the loop that opened them. A plain one gets a plain
+    one, which the SDK runs on a worker thread.
     Whatever ``ask`` returns or raises (any ``Exception``), the evaluator
     answers rather than raising: a raised error would go out as a JSON-RPC
     error and fail registration. Cancellation — ``KeyboardInterrupt``,
@@ -200,6 +205,7 @@ def verdict_from_reply(reply: str, capabilities: Iterable[Any]) -> str:
 def _model_failed(exc: Exception) -> str:
     # The type only: a provider's message can quote the customer's task.
     logger.warning("Self-evaluation unanswered: the model call failed (%s)", type(exc).__name__)
+    _note_crossed_loops(exc)
     return EVALUATION_UNAVAILABLE
 
 

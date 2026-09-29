@@ -30,15 +30,13 @@ handler declares it, so both shapes "just work" without extra configuration.
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import inspect
 import logging
 import os
-import threading
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
+from gjallar._loops import _BackgroundLoop, _eval_loop, _task_loop
 from gjallar.agent import GjallarAgent
 from gjallar.models import AgentContext
 from gjallar.needs import NeedInput
@@ -59,75 +57,9 @@ PUBLIC_URL_ENV = "GJALLAR_PUBLIC_URL"
 _UNSET: Any = object()
 
 
-# ---------------------------------------------------------------------------
-# Sync → async bridge
-#
-# GjallarAgent's `handle_invoke` is synchronous. FastAPI calls it from inside an
-# async request handler, which means by the time our wrapper runs the event
-# loop is already live on the calling thread — `asyncio.run()` explodes.
-#
-# We solve this once for the library: a single daemon worker thread runs a
-# dedicated event loop. Async user handlers are submitted to it with
-# `run_coroutine_threadsafe` and the calling thread blocks on the future.
-# The worker loop is lazy-initialized on first async call, so sync-only
-# agents pay zero cost.
-# ---------------------------------------------------------------------------
-
-_worker_loop: asyncio.AbstractEventLoop | None = None
-_worker_thread: threading.Thread | None = None
-_worker_lock = threading.Lock()
-
-
-def _ensure_worker_loop() -> asyncio.AbstractEventLoop:
-    global _worker_loop, _worker_thread
-    with _worker_lock:
-        # Recreate on THREAD death, not on `not loop.is_running()`: a loop
-        # whose thread has started but not yet entered run_forever reports
-        # is_running()==False, so a second concurrent first-caller would
-        # create a rival loop and orphan the first (requests run in parallel
-        # threadpool threads now). Thread liveness is stable from the moment
-        # start() returns, and a dead thread (loop crashed/stopped) still
-        # triggers recreation.
-        if _worker_loop is None or _worker_thread is None or not _worker_thread.is_alive():
-            _worker_loop = asyncio.new_event_loop()
-            _worker_thread = threading.Thread(
-                target=_worker_loop.run_forever,
-                name="gjallar-worker",
-                daemon=True,
-            )
-            _worker_thread.start()
-        return _worker_loop
-
-
-def _run_coroutine_blocking(coro: Awaitable[Any]) -> Any:
-    """Block the calling thread until ``coro`` resolves on the worker loop.
-
-    Safe to call from sync code running on an event-loop thread because the
-    worker loop is in a separate thread. Raises the coroutine's exception
-    verbatim if the future fails.
-
-    Context propagation: ``run_coroutine_threadsafe`` builds the driving Task
-    on the worker loop's thread, which copies THAT thread's (empty) context —
-    not the caller's. Without intervention, any ContextVar set on the request
-    thread (e.g. the history-callback token set in ``server.py``) would be
-    invisible to an ``async def`` handler, silently breaking ``history.fetch()``
-    for async handlers while it works for sync ones. We capture the caller's
-    context and re-apply it inside the worker task so both shapes behave
-    identically.
-    """
-    loop = _ensure_worker_loop()
-    parent_ctx = contextvars.copy_context()
-
-    async def _runner() -> Any:
-        for var, value in parent_ctx.items():
-            var.set(value)
-        return await coro
-
-    fut = asyncio.run_coroutine_threadsafe(_runner(), loop)
-    return fut.result()
-
-
-def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str | NeedInput]:
+def _wrap_handler(
+    handler: Handler, loop: _BackgroundLoop = _task_loop
+) -> Callable[[str, AgentContext], str | NeedInput]:
     """Adapt a user handler to the (message, ctx) -> str shape GjallarAgent wants.
 
     The user writes the simplest thing that works (``def f(message): ...``)
@@ -135,8 +67,9 @@ def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str | NeedI
 
     - sync vs async detected via ``inspect.iscoroutinefunction``
     - 1-arg vs 2-arg detected via ``inspect.signature``
-    - async handlers run on a dedicated worker loop so they work from any
-      calling context (sync scripts, FastAPI routes, tests using TestClient)
+    - async handlers run on ``loop``, a dedicated background loop, so they
+      work from any calling context (sync scripts, FastAPI routes, tests
+      using TestClient); a sync one runs on the calling thread
     """
 
     is_async = inspect.iscoroutinefunction(handler)
@@ -150,10 +83,7 @@ def _wrap_handler(handler: Handler) -> Callable[[str, AgentContext], str | NeedI
 
     def _adapter(message: str, ctx: AgentContext) -> str:
         args: tuple = (message, ctx) if wants_session else (message,)
-        if is_async:
-            result = _run_coroutine_blocking(cast(Awaitable[str], handler(*args)))
-        else:
-            result = handler(*args)
+        result = loop.run(cast(Awaitable[str], handler(*args))) if is_async else handler(*args)
 
         if isinstance(result, NeedInput):
             return result  # the SDK ends the invocation asking for it
@@ -231,7 +161,10 @@ def build_agent(
       one is ``gjallar.eval_llm_from(ask, capabilities)``: one plain
       model call in, and the SDK answers registration's bare ``probe``,
       checks the verdict in code, and says "unavailable" instead of
-      inventing one (see ``gjallar.evaluation``).
+      inventing one (see ``gjallar.evaluation``). It never waits for your
+      tasks: it has handler slots of its own, and an async one runs on an
+      event loop of its own — so it must not share an async client with
+      your handler.
 
       **SECURITY — the eval prompt contains untrusted user content.**
       The ``message`` passed to your ``eval_llm`` is built by Gjallar
@@ -322,9 +255,10 @@ def build_agent(
     # The callable that answers Gjallar's self-eval prompts. When present,
     # the flagged prompt (or, with no Gjallar metadata, one recognised by its
     # text) goes here instead of the main handler. When absent, it goes to
-    # the main handler — safe only for a model-only handler.
+    # the main handler — safe only for a model-only handler. An async one
+    # runs on its own loop, clear of the task handlers' (see gjallar._loops).
     if eval_llm is not None:
-        agent.register_eval_handler(_wrap_handler(eval_llm))
+        agent.register_eval_handler(_wrap_handler(eval_llm, _eval_loop))
 
     return agent
 

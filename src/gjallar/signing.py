@@ -206,7 +206,8 @@ _DID_TTL_S = 3600.0
 _DID_FAIL_TTL_S = 30.0
 _DID_MAX_BYTES = 64 * 1024
 # Per-issuer single-flight locks: SignatureGate.check runs concurrently in up
-# to GJALLAR_HANDLER_CONCURRENCY worker threads, and without coalescing a
+# to twice GJALLAR_HANDLER_CONCURRENCY worker threads (the task slots, plus the
+# eval_llm's own), and without coalescing a
 # cold/expired cache turns into a thundering herd — every concurrent request
 # issues its own blocking 5s DID fetch while holding a handler-limiter token,
 # stalling the whole pool for the duration. One lock per issuer_did (an agent

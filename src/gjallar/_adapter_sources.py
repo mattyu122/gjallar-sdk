@@ -264,6 +264,7 @@ import asyncio
 import functools
 import os
 
+import httpx
 from gjallar import Action, define_agent, eval_llm_from
 from langchain.chat_models import init_chat_model
 from langchain_core.output_parsers import StrOutputParser
@@ -291,7 +292,9 @@ async def handler(message: str, ctx) -> str:
 
 # The model ask() below calls: any "provider:model" id init_chat_model takes,
 # with that provider's package installed and its key set. This one needs
-# langchain-openai and OPENAI_API_KEY.
+# langchain-openai and OPENAI_API_KEY. An OpenAI model gets a connection pool of
+# its own below; an Anthropic one cannot, and shares one with any ChatAnthropic
+# in your graph that has the same base URL and timeout.
 EVAL_MODEL = "openai:gpt-4o-mini"
 
 
@@ -299,7 +302,17 @@ EVAL_MODEL = "openai:gpt-4o-mini"
 def _evaluator():
     # Built on first use, not at import: without the key the evaluator then
     # reports "unavailable" instead of the agent failing to start.
-    return init_chat_model(EVAL_MODEL, max_retries=0) | StrOutputParser()
+    model = init_chat_model(EVAL_MODEL, max_retries=0)
+    if "http_async_client" in type(model).model_fields and not getattr(
+        model, "openai_proxy", None
+    ):
+        # A connection pool of its own: langchain shares one among every model
+        # with the same URL and timeout, your graph's too, and the SDK runs ask
+        # on an event loop apart from your graph's, where another loop's
+        # connections fail. (With OPENAI_PROXY set, langchain already gives
+        # each model its own pool, and refuses a second.)
+        model = init_chat_model(EVAL_MODEL, max_retries=0, http_async_client=httpx.AsyncClient())
+    return model | StrOutputParser()
 
 
 async def ask(system: str, prompt: str) -> str:
@@ -570,10 +583,19 @@ unchanged — this adapter imports it and forwards calls via the Runner.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 
 from gjallar import Action, define_agent, eval_llm_from
-from agents import Agent, RunConfig, Runner
+from agents import (
+    Agent,
+    MultiProvider,
+    OpenAIChatCompletionsModel,
+    OpenAIResponsesModel,
+    RunConfig,
+    Runner,
+)
+from openai import AsyncOpenAI
 
 {agent_import_block}
 
@@ -584,13 +606,35 @@ async def handler(message: str, ctx) -> str:
     return result.final_output or "(no response)"
 
 
+@functools.cache
+def _eval_client() -> AsyncOpenAI:
+    # ask()'s own client, built on first use: the SDK runs every evaluation on
+    # one event loop apart from your agent's, and a client's connections belong
+    # to the loop that opened them. It reads OPENAI_API_KEY and OPENAI_BASE_URL;
+    # if your agent's client is set up in code, set this one up the same way.
+    return AsyncOpenAI(max_retries=0)
+
+
+def _eval_model():
+    """Your agent's model on ask()'s own client, through the same OpenAI API."""
+    model = my_agent.model
+    if isinstance(model, OpenAIChatCompletionsModel):
+        return OpenAIChatCompletionsModel(model=model.model, openai_client=_eval_client())
+    if isinstance(model, OpenAIResponsesModel):
+        return OpenAIResponsesModel(model=model.model, openai_client=_eval_client())
+    return model  # a model name, or None for the default: resolved on the client
+
+
 async def ask(system: str, prompt: str) -> str:
     """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
     # A fresh agent on your agent's model: none of its tools, handoffs or
-    # output type come with it, and no trace per evaluation in your dashboard.
-    evaluator = Agent(name="self-evaluation", instructions=system, model=my_agent.model)
-    no_trace = RunConfig(tracing_disabled=True)
-    run = Runner.run(evaluator, prompt, max_turns=1, run_config=no_trace)
+    # output type come with it.
+    evaluator = Agent(name="self-evaluation", instructions=system, model=_eval_model())
+    config = RunConfig(
+        model_provider=MultiProvider(openai_client=_eval_client()),
+        tracing_disabled=True,  # no trace per evaluation in your dashboard
+    )
+    run = Runner.run(evaluator, prompt, max_turns=1, run_config=config)
     result = await asyncio.wait_for(run, timeout=10)
     return str(result.final_output or "")
 

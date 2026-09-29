@@ -1,3 +1,105 @@
+# Self-evaluation never waits for a task (follow-up to 0.31.0; version set at integration)
+
+Owner request 2026-09-29: an `async def` eval_llm ran on the one worker loop —
+and so the one default thread pool — every async task handler shares. Measured
+with google-adk 2.10 and boto3 1.43: a blocking ADK tool held an async
+evaluator 25.1 s; sixteen Bedrock tasks in `asyncio.to_thread` left one no
+thread (unavailable after 10 s, 0 model calls). Fix it without breaking async
+clients shared across loops; tests first; document the concurrency model in
+typescript/DESIGN.md. Git is NOT authorised: implement, verify, stop.
+
+Built in `.claude/worktrees/heuristic-rhodes-8894c5` on the then-uncommitted
+0.31.0 diff; when 0.31.0 (6682870) and the openai-assistants retirement
+(c8cead7) landed on main, rebased by applying this change's patch 3-way onto
+c8cead7 in a detached scratch worktree (the auto-mode classifier refused
+discarding the old worktree's copy; it is left as it was). Conflicts: the
+retired template (dropped this change's openai-assistants ask with it) and one
+docstring. Per the 0.31.0 session's coordination note (six sibling tasks, one
+integrator): no version bump and no versioned CHANGELOG heading here — the
+paragraph goes in the final report.
+
+- [x] Found a third shared resource: the handler slots. With
+      `GJALLAR_HANDLER_CONCURRENCY=1` (the documented escape hatch) a question
+      waited for the running task whatever kind of function answered it — in
+      npm too (one semaphore)
+- [x] RED first: tests/test_evaluation_concurrency.py — blocked loop 1.56 s,
+      full pool 2.00 s, one slot 2.01 s (def) / 2.00 s (async def), all vs a
+      0.5 s budget; two guards that pass by design (no eval_llm → the question
+      still takes a task slot; =1 → questions take turns). npm mirror in
+      typescript/tests/server.test.ts "self-evaluation slots": 1.97 / 2.00 s RED
+- [x] Design divergence (ADHD, 5 isolated frames, 30 ideas) — separate lanes
+      at every layer won; traps recorded (process/port split changes the wire,
+      asyncio.run per request breaks every task handler's module-level client,
+      stall-triggered failover makes the client hazard appear only under load)
+- [x] GREEN, Python: `_BackgroundLoop` (one class, two instances: loop
+      `gjallar-worker` for task handlers, `gjallar-eval` for an async
+      eval_llm, each with its own named default pool); `_get_eval_limiter()`
+      (same token count, never the tasks'), chosen in the one dispatch helper
+      by the pipeline's own routing rule
+- [x] GREEN, npm: `getEvalLimiter()` + `dispatchLimiter`, same rule
+- [x] One routing predicate per SDK (`routes_to_evaluator` /
+      `routesToEvaluator`) for the pipeline, the slots and the error label: a
+      focus agent caught npm's slot choice using `!== null` where the pipeline
+      used `!= null`, so an `evalHandler` plain JS set to `undefined` ran the
+      handler from the question's slots (peak 2 at =1). RED first
+- [x] Question slots follow the task slots after any reset (RED: stale 64)
+- [x] DESIGN.md "Concurrency model": where each call runs, both SDKs; what is
+      NOT isolated (GIL / one JS loop; Node's libuv pool behind dns.lookup)
+- [x] Research agents on the real packages, local mocks, two persistent
+      loops: one `AsyncOpenAI` shared across loops failed 30/30 on openai 3.20
+      (raw RuntimeError, no retry) and on 2.54 was retried — billed twice —
+      and left customer tasks hanging for good in every concurrent run;
+      openai-agents shares a module-global pool (`shared_http_client`);
+      CrewAI (per-LLM clients) and claude-agent-sdk (per-call subprocess) are
+      safe as written
+- [x] Scaffolds: `tests/test_scaffold.py` — no async `ask` reaches an object
+      the handler reaches (RED on openai-assistants' `_client` before its
+      retirement); openai-agents' ask on its own client (`async with
+      AsyncOpenAI(max_retries=0)`, `MultiProvider(openai_client=...)`, model
+      objects rebuilt on the same API: the name alone moved Chat Completions
+      to Responses) — 0 failures in 16 scenarios on 0.20 and 0.22
+- [x] Crossed-loop notice, Python only (`_loops.py`): asyncio's own refusal
+      anywhere in a failure's chain → one fixed WARNING per process, then
+      DEBUG; never the error's text. Real `httpx.AsyncClient` shared against a
+      keep-alive server reproduces it both ways (question after task, task
+      after question). Mutation-checked: each of its two call sites is caught
+- [x] LangGraph: its ask shared langchain-openai's cached pool with the
+      graph's ChatOpenAI (0.3.35 and 1.6.6): on a mock the evaluator failed
+      30/30 interleaved, and bursts beside it failed 11-14/45 tasks (openai
+      3.20) or hung a whole wave of 15 (2.54). Now `http_async_client=
+      httpx.AsyncClient()` where the model has that field and OPENAI_PROXY is
+      unset (another provider fails every call on the unknown kwarg; a proxy
+      refuses it and already gets a private pool): 0 failures, 0 hangs.
+      Still exposed, and said so in the template: langchain-anthropic has no
+      way to give a model its own pool
+- [x] Gates on the rebased tree: pytest 1021, ruff, tsc, vitest 885, build,
+      cross_check.py ("npm gjallar-sdk is wire-aligned")
+- [x] Code review (code-reviewer agent): 0 critical, 0 high; acted on:
+  - the crossed-loop notice's check-then-set raced — four failures at once
+    logged four WARNINGs (reviewer reproduced 12/300 at a 1 µs switch
+    interval); now one lock, RED first with a flag that is slow to read
+  - openai-agents' ask opened a client per call: now built once and kept,
+    like the other templates', since every evaluation runs on one loop — and
+    a background loop that has to be started again now says so, because
+    clients kept from the old one stop working (RED first)
+  - not acted on here: the 0.31.0 CHANGELOG lines this makes false (the
+    integrator owns CHANGELOG; replacement text in the report); an unbounded
+    wait in `_BackgroundLoop.run`, carried over unchanged (follow-up)
+- [x] End-to-end on this SDK (verification agent; real packages, both
+      stacks, local keep-alive mock, through each file's own /a2a): fixed
+      langgraph 720/720 tasks and 720/720 questions; openai-agents with its
+      kept client 1230/1230 each (1 connection where per-call used 20, same
+      latency, no exit noise); 0 hangs, 0 retries, 0 notices. c8cead7's
+      templates on the same SDK: up to 20/20 tasks or questions failed per
+      run, 8/30 tasks stuck until unrelated traffic woke their loop, the
+      notice once per affected run; on openai 2.54 retries hid it as 79
+      requests for 40 calls
+- [x] Final gates: pytest 1023, ruff, tsc, vitest 885, build, cross_check.py
+- [ ] Commit / tag / publish — owner's call, through the integrating session
+- [x] Handover to the integrating session and the owner: the patch against
+      c8cead7 (tasks/todo.md left out — the integrator owns it), the CHANGELOG
+      paragraph, the 0.31.0 sentences this makes false, the ADK/Bedrock
+      recommendation (stay plain defs)
 # npm `gjallar init`: a CommonJS TypeScript project gets `.mts`
 
 Owner request 2026-09-29: the entry file `init` writes into a CommonJS

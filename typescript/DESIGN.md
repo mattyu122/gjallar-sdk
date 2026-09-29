@@ -37,7 +37,7 @@ this document has a bug (fix it).
 | `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (client-IP sliding window, LRU-bounded 10_000 keys), `InputGuard`, `OutputGuard` |
 | `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
 | `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort) |
-| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations) |
@@ -59,8 +59,11 @@ meaningless, so the TS port keeps the concept and structure but targets the JS
 ecosystem: **mastra, langgraph, langchain, vercel-ai, openai-agents,
 claude-agent-sdk, custom**, detected from the project's `package.json`.
 
-Still out of scope (no Node equivalent needed): the LLM helper (`llm.py`) and
-the analyzer. Two further Python modules have no port and are NOT oversights —
+Still out of scope (no Node equivalent needed): the LLM helper (`llm.py`), the
+analyzer, and `_loops.py` — the two background event loops Python runs async
+handlers on and its crossed-loop notice, where Node runs every handler on its
+one loop (see "Concurrency model"). Two further Python modules have no port and
+are NOT oversights —
 `telemetry.py` and `test_client.py`; both are recorded under "Accepted
 deviations" with what that costs.
 
@@ -306,6 +309,77 @@ handlers). Cheap guards (size/rate) run inline BEFORE semaphore acquisition so
 floods are shed while all slots are busy — same observable behavior as
 Python's `check_cheap`-before-limiter. Sync (blocking) JS handlers block the
 loop — document it, don't fight it.
+
+**Self-evaluation never waits for a task.** Gjallar allows about 20 s for its
+"can you do this?" question; a task can run for a minute. Whatever answers the
+question must therefore share nothing a task can hold. Where each call runs:
+
+| | Customer task | Question, `eval_llm` registered | Question, no `eval_llm` |
+|---|---|---|---|
+| Slots (`GJALLAR_HANDLER_CONCURRENCY`, default 64) | task slots | **its own**, same count | task slots |
+| Python, plain `def` | the request's worker thread | the request's worker thread | the request's worker thread |
+| Python, `async def` | loop `gjallar-worker` + its thread pool | **loop `gjallar-eval` + its own pool** | loop `gjallar-worker` |
+| Node, sync or async | the one event loop | the one event loop | the one event loop |
+
+- **Slots — both SDKs.** A question answered by `eval_llm`/`evalLlm` takes a
+  slot from its own limiter/semaphore, sized from the same env var. `=1` still
+  means no callable runs twice at once: one task at a time, one question at a
+  time. A question the handler itself answers takes a task slot, so a handler
+  that is not thread-safe never runs twice at once. The rule is the
+  pipeline's routing rule (question AND eval handler registered), applied in
+  the one dispatch helper both routes go through.
+- **Event loop and thread pool — Python only.** Async handlers run on a
+  background loop fed by `run_coroutine_threadsafe`, and the evaluator used to
+  share it with every async task handler. A task that blocked the
+  loop (ADK runs a synchronous tool on it by default) held an async evaluator
+  25 s; sixteen tasks waiting in `asyncio.to_thread` took every thread of its
+  default pool (`min(32, CPUs + 4)`, 5 on one vCPU — asyncio's DNS lookups use
+  it too), and the evaluator answered "unavailable". An async `eval_llm` now
+  runs on its own loop, which has its own pool. Node has one loop by design,
+  so it has no counterpart: a JS handler that blocks the loop stalls every
+  request, the HTTP server included.
+- **The cost — Python only: never share an async client between a handler and
+  an async `eval_llm`.** An async HTTP client keeps its connections, and the
+  asyncio objects that guard them, on the loop that opened them, and its pool
+  hands an idle connection to whichever loop asks next. Measured on a mock
+  (2026-09-29), one `AsyncOpenAI` used from both loops: openai 3.20 raised
+  `RuntimeError: ... is bound to a different event loop` unretried; openai
+  2.54 retried it — each failed attempt had already reached the model, so it
+  was billed twice — and in every concurrent run left the handler's calls
+  hanging for good. Libraries share pools behind the scenes too:
+  `with_options()` keeps the client's pool, langchain-openai reuses one async
+  pool for every `ChatOpenAI` with the same base URL and timeout, and
+  openai-agents runs every agent without an explicit client on one
+  module-global pool. So each Python scaffold's async `ask` opens its own
+  client, and `tests/test_scaffold.py` checks that no async `ask` reaches an
+  object the handler reaches (per-framework pools are pinned there too). An
+  evaluator's client may be built once and reused: every evaluation runs on
+  the one evaluator loop (`tests/test_evaluation_concurrency.py`). If that
+  loop's thread ever ends (an `ask` let `SystemExit` through, say), the next
+  call starts a new loop and logs that clients kept from the old one no
+  longer work until the agent restarts. The npm
+  scaffolds may share one client between handler and `ask`: with one loop
+  there is nothing to cross. That is an ecosystem difference with no effect
+  on the wire, not an accepted deviation.
+- **When a client crosses anyway — Python only.** A hand-written `ask` can
+  still share its handler's client. Where asyncio itself refused the other
+  loop's object (`... is bound to a different event loop`, `Task ... attached
+  to a different loop`), anywhere in the failure's chain, `_loops.py` logs one
+  fixed sentence — once per process at WARNING, then at DEBUG — naming the
+  cause and the fix. It is called where `eval_llm_from` swallows a failure
+  and where a background loop re-raises one, so a failing customer task is
+  named too; the wire reply is unchanged. It never logs the error's own text,
+  which quotes the object's repr. It is a smoke detector, not a guarantee:
+  under concurrent load most crossed calls hang or fail without asyncio's
+  words, and a client's retry can hide the rest. Node has no second loop, so
+  it has no counterpart.
+- **Not isolated, in either SDK.** CPU: a Python handler computing in pure
+  Python holds the GIL, and every thread — the evaluator's included — waits
+  for it; a JS handler computing holds the one loop. Only a separate process
+  would isolate that. In Node, the libuv pool (4 threads unless
+  `UV_THREADPOOL_SIZE` says otherwise) serves `fs`, `crypto`, `zlib` and the
+  `dns.lookup` behind every new connection, so a handler that fills it delays
+  the evaluator's connection to its model.
 
 ### uuid5 (agent.ts)
 `uuid5(name)` = sha1(namespaceBytes + utf8(name)), version/variant bits set

@@ -287,11 +287,12 @@ def test_ask_takes_the_system_prompt_and_the_question(framework):
 
 
 # Templates whose framework hands ask() a synchronous client. Their ask stays a
-# plain def, which the SDK runs on the request's own thread. An async ask
-# shares the one worker loop, and its thread pool, that async task handlers run
-# on: in testing a blocking ADK tool held the question 25 s there, and sixteen
-# busy Bedrock tasks left it no thread at all. The client's timeout ends a slow
-# model's call, because a reply that is not streamed arrives whole.
+# plain def, which the SDK runs on the request's own thread, clear of the task
+# handlers. The client's timeout ends a slow model's call, because a reply that
+# is not streamed arrives whole. As an async def the same client would need
+# asyncio.to_thread, and wait_for can stop waiting for that thread but not stop
+# it: a stalled model would keep a thread of the evaluator's pool busy past
+# the deadline.
 _SYNC_ASK_FRAMEWORKS = frozenset({"google-adk", "google-adk-handler", "bedrock"})
 
 
@@ -299,16 +300,17 @@ _SYNC_ASK_FRAMEWORKS = frozenset({"google-adk", "google-adk-handler", "bedrock"}
 def test_ask_is_bounded_without_waiting_behind_task_handlers(framework):
     """Gjallar allows about 20 s for the round, whatever else the agent is doing.
 
-    A plain ``ask`` runs on the request's own thread, clear of the task
-    handlers, and its client's timeout bounds it. An async one runs where they
-    do, so it carries a deadline on the whole call: a client's own timeout
-    bounds each read, and a reply trickled a few bytes at a time ran 24 s on
-    CrewAI's. npm asks carry the same deadline as an abort signal.
+    A plain ``ask`` runs on the request's own thread and its client's timeout
+    bounds it. An async one carries a deadline on the whole call: a client's
+    own timeout bounds each read, and a reply trickled a few bytes at a time
+    ran 24 s on CrewAI's. Either way it runs clear of the task handlers
+    (tests/test_evaluation_concurrency.py). npm asks carry the same deadline
+    as an abort signal.
     """
     ask = _ask(_render(framework))
 
     if framework in _SYNC_ASK_FRAMEWORKS:
-        assert isinstance(ask, ast.FunctionDef), "an async ask waits behind task handlers"
+        assert isinstance(ask, ast.FunctionDef), "a synchronous client belongs in a plain def ask"
         return
     assert isinstance(ask, ast.AsyncFunctionDef), framework
     deadlines = [
@@ -321,6 +323,59 @@ def test_ask_is_bounded_without_waiting_behind_task_handlers(framework):
     for call in deadlines:
         timeout = {kw.arg: kw.value for kw in call.keywords}.get("timeout", call.args[-1])
         assert isinstance(timeout, ast.Constant) and timeout.value == 10, ast.unparse(call)
+
+
+def _reached(function: str, tree: ast.Module) -> set[str]:
+    """Every name ``function`` reads, following calls into the file's own functions."""
+    functions = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    names: set[str] = set()
+    todo, done = [function], set()
+    while todo:
+        current = todo.pop()
+        if current in done:
+            continue
+        done.add(current)
+        for node in ast.walk(functions[current]):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                names.add(node.id)
+                if node.id in functions:
+                    todo.append(node.id)
+    return names
+
+
+def _built_at_import(tree: ast.Module) -> set[str]:
+    """Module-level names bound to what a call returned: a client, a model, a session."""
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            names |= {target.id for target in node.targets if isinstance(target, ast.Name)}
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.target, ast.Name)
+        ):
+            names.add(node.target.id)
+    return names
+
+
+@pytest.mark.parametrize("framework", sorted(_TOOL_RUNNING_FRAMEWORKS - _SYNC_ASK_FRAMEWORKS))
+def test_an_async_ask_shares_no_object_with_the_handler(framework):
+    """An async ``ask`` runs on the evaluator's own event loop, the handler on the tasks'.
+
+    An async client keeps its connections on the loop that first used it, so a
+    client both of them use fails intermittently — the OpenAI SDK retries,
+    then raises ``APIConnectionError``. Clients a library shares behind the
+    scenes are pinned per framework in _CONFIRMED_ASK_CALLS.
+    """
+    tree = ast.parse(_render(framework))
+
+    shared = _reached("ask", tree) & _reached("handler", tree) & _built_at_import(tree)
+
+    assert not shared, f"ask and the handler both use {sorted(shared)}"
 
 
 @pytest.mark.parametrize("framework", sorted(_TOOL_RUNNING_FRAMEWORKS))
@@ -398,14 +453,26 @@ _CONFIRMED_ASK_CALLS: dict[str, tuple[str, ...]] = {
         '{"role": "user", "content": prompt},',
         "return await asyncio.wait_for(_eval_llm().acall(messages), timeout=10)",
     ),
-    # openai-agents 0.22. A fresh Agent on the operator's model: ``clone()``
-    # sent their tools, a required tool_choice and their output schema. One
-    # turn; Runner.run takes no timeout, so wait_for; no trace per evaluation
-    # in the operator's OpenAI dashboard.
+    # openai-agents 0.22.3 and 0.20.0. A fresh Agent on the operator's model:
+    # ``clone()`` sent their tools, a required tool_choice and their output
+    # schema. On a client of its own: every agent without one shares a
+    # module-global connection pool (``shared_http_client``), and a model
+    # object carries its client — on a mock, ask read that pool from another
+    # loop and failed 30 of 30 times, and tasks running beside it failed too.
+    # Built once and kept, like the other templates' clients: every evaluation
+    # runs on the SDK's one evaluator loop, so its connections are reused. A
+    # model object is rebuilt on the same API: passing only its name moved
+    # Chat Completions onto Responses. One turn; Runner.run takes no timeout,
+    # so wait_for; no trace per evaluation in the operator's OpenAI dashboard.
     "openai-agents": (
-        'evaluator = Agent(name="self-evaluation", instructions=system, model=my_agent.model)',
-        "no_trace = RunConfig(tracing_disabled=True)",
-        "run = Runner.run(evaluator, prompt, max_turns=1, run_config=no_trace)",
+        "@functools.cache\ndef _eval_client() -> AsyncOpenAI:",
+        "return AsyncOpenAI(max_retries=0)",
+        "return OpenAIChatCompletionsModel(model=model.model, openai_client=_eval_client())",
+        "return OpenAIResponsesModel(model=model.model, openai_client=_eval_client())",
+        'evaluator = Agent(name="self-evaluation", instructions=system, model=_eval_model())',
+        "model_provider=MultiProvider(openai_client=_eval_client()),",
+        "tracing_disabled=True,",
+        "run = Runner.run(evaluator, prompt, max_turns=1, run_config=config)",
         "result = await asyncio.wait_for(run, timeout=10)",
         'return str(result.final_output or "")',
     ),
@@ -414,12 +481,25 @@ _CONFIRMED_ASK_CALLS: dict[str, tuple[str, ...]] = {
     # key it raises. StrOutputParser, not ``reply.text``: on langchain-core 0.3
     # that is a method, and every evaluation would come back unavailable. The
     # client's timeout bounds each read (a trickled body ran 19.7 s); wait_for
-    # bounds the call.
+    # bounds the call. On a connection pool of its own: langchain-openai (0.3.35
+    # and 1.6.6) caches one pool per base URL and timeout for every ChatOpenAI,
+    # the graph's included, and on a mock the evaluator read it from its own
+    # loop and failed 30 of 30 times while bursts of tasks beside it failed or
+    # hung. ``http_async_client`` only where the model has the field: another
+    # provider takes the unknown kwarg and fails every call with a TypeError.
+    # Not with OPENAI_PROXY set, which refuses it — langchain then gives each
+    # model its own proxied pool already.
     "langgraph": (
+        "import httpx",
         "from langchain.chat_models import init_chat_model",
         "from langchain_core.output_parsers import StrOutputParser",
         'EVAL_MODEL = "openai:gpt-4o-mini"',
-        "return init_chat_model(EVAL_MODEL, max_retries=0) | StrOutputParser()",
+        "model = init_chat_model(EVAL_MODEL, max_retries=0)",
+        'if "http_async_client" in type(model).model_fields and not getattr(\n'
+        '        model, "openai_proxy", None\n'
+        "    ):",
+        "model = init_chat_model(EVAL_MODEL, max_retries=0, http_async_client=httpx.AsyncClient())",
+        "return model | StrOutputParser()",
         'call = _evaluator().ainvoke([("system", system), ("user", prompt)])',
         "return await asyncio.wait_for(call, timeout=10)",
     ),

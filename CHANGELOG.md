@@ -42,15 +42,13 @@ file into the prompt.
 
 Where the framework's client is synchronous — google-genai for ADK, boto3 for
 Bedrock — `ask` is a plain function, which the SDK runs on the request's own
-thread. As an `async def` it ran on the event loop and thread pool the agent's
-own tasks share: a tool blocking that loop held the question 25 seconds, and
-sixteen busy Bedrock tasks left it no thread at all. The client's timeout ends
-a slow model's call, since a reply that is not streamed arrives whole. Every
-other `ask`, in both packages, is async and puts a 10-second deadline on the
-whole call, because a client's own timeout bounds only each read: a reply
+thread. As an `async def` the same client would need a worker thread, and a
+deadline can stop waiting for that thread but cannot stop it: a stalled model
+would keep an evaluator's thread busy past the deadline. The client's timeout
+ends a slow model's call, since a reply that is not streamed arrives whole.
+Every other `ask`, in both packages, is async and puts a 10-second deadline on
+the whole call, because a client's own timeout bounds only each read: a reply
 trickled a few bytes at a time ran 24 seconds on one, past Gjallar's 20.
-An async `ask` still waits behind anything that blocks the event loop the SDK
-runs async code on, as every async evaluator and task handler already does.
 Retries are off wherever the call lets them be: a retried timeout doubled or
 tripled the wait. Where the model's key may not be set, the client is built on
 first use, so a missing key makes the evaluator answer
@@ -127,6 +125,23 @@ with `"module": "commonjs"` still rejects any ESM file; `nodenext` and
 `bundler` accept it.) The CommonJS warnings name `.mts` / `.ts` for
 TypeScript, and a fresh scaffold with `--out` records the file it actually
 wrote in package.json's `main` and `start`.
+
+**Gjallar's question no longer waits behind your agent's tasks.** An
+`async def` evaluator ran on the one event loop, and the one thread pool,
+every async task handler shares: in testing a blocking ADK tool held the
+question 25 seconds, and sixteen busy Bedrock tasks left it no thread at all,
+past Gjallar's 20-second round. With `GJALLAR_HANDLER_CONCURRENCY=1` it waited
+for the running task whatever kind of function answered it, in both packages.
+An async evaluator now runs on an event loop of its own (`gjallar-eval`, with
+its own pool), and a question answered by `eval_llm` takes slots of its own —
+the same number as tasks, never theirs — in pip and npm (`typescript/DESIGN.md`,
+"Concurrency model"). An async client keeps its connections on the loop that
+first used it, so an evaluator must not share one with the handler: the
+LangGraph `ask` gives an OpenAI model a connection pool of its own (langchain
+shares one per URL and timeout, the graph's included; an Anthropic model
+cannot be given one, and the template says so), and the OpenAI Agents `ask`
+runs on a client of its own. When a client is shared across loops anyway,
+pip logs one fixed warning per process naming the cause.
 
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword

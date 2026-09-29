@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from gjallar import a2a_wire
 from gjallar.evaluation import is_self_evaluation
+from gjallar.harness import routes_to_evaluator
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
@@ -35,12 +36,21 @@ from gjallar.needs import NeedInput, _close_recording, _open_recording, parse_an
 # buffered body (up to max_body_bytes) in an unbounded FIFO. Only the
 # signature gate (blocking DID fetch) and the handler itself run in the
 # thread; card fetches never touch the pool and stay live regardless.
+#
+# Gjallar's self-evaluation question gets slots of its own when an eval_llm
+# answers it, as many as the tasks get: with the slots shared, a question
+# queued behind tasks that run for tens of seconds, and Gjallar allows about
+# 20. GJALLAR_HANDLER_CONCURRENCY=1 still means no callable runs twice at once
+# — one task at a time, one question at a time. A question the handler itself
+# answers takes a task slot, so a handler that is not thread-safe never runs
+# twice at once either.
 _HANDLER_CONCURRENCY_DEFAULT = 64
 _handler_limiter: anyio.CapacityLimiter | None = None
+_eval_limiter: anyio.CapacityLimiter | None = None
 
 
 def _get_handler_limiter() -> anyio.CapacityLimiter:
-    global _handler_limiter
+    global _handler_limiter, _eval_limiter
     if _handler_limiter is None:
         raw = os.environ.get("GJALLAR_HANDLER_CONCURRENCY", "")
         try:
@@ -60,11 +70,31 @@ def _get_handler_limiter() -> anyio.CapacityLimiter:
                 )
             tokens = _HANDLER_CONCURRENCY_DEFAULT
         _handler_limiter = anyio.CapacityLimiter(tokens)
+        _eval_limiter = None  # rebuilt from these slots' count when next needed
     return _handler_limiter
 
 
+def _get_eval_limiter() -> anyio.CapacityLimiter:
+    """The eval_llm's slots: as many as the tasks get, and never theirs."""
+    global _eval_limiter
+    # Task slots first: building them (on first use, or after a reset) drops
+    # any question slots sized for the old count.
+    tokens = _get_handler_limiter().total_tokens
+    if _eval_limiter is None:
+        _eval_limiter = anyio.CapacityLimiter(tokens)
+    return _eval_limiter
+
+
+def _dispatch_limiter(agent: GjallarAgent, *, is_eval: bool) -> anyio.CapacityLimiter:
+    """The slots one invocation waits for, by the rule the pipeline routes by:
+    a question leaves the task slots only when the eval handler answers it."""
+    if routes_to_evaluator(agent, is_eval):
+        return _get_eval_limiter()
+    return _get_handler_limiter()
+
+
 async def _dispatch_through_pipeline(
-    pipeline: Any,
+    agent: GjallarAgent,
     *,
     message: str,
     ctx: AgentContext,
@@ -89,8 +119,9 @@ async def _dispatch_through_pipeline(
 
     Both invoke routes MUST go through this helper: it is the single place
     that guarantees the cheap guards run pre-limiter and are not re-run
-    (double-billed) inside the thread.
+    (double-billed) inside the thread, and that picks the invocation's slots.
     """
+    pipeline = agent._pipeline()
     pipeline.check_cheap(
         message=message,
         ctx=ctx,
@@ -109,7 +140,7 @@ async def _dispatch_through_pipeline(
             is_eval=is_eval,
             skip_cheap_guards=True,
         ),
-        limiter=_get_handler_limiter(),
+        limiter=_dispatch_limiter(agent, is_eval=is_eval),
     )
 
 
@@ -340,7 +371,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         needs_reset = _open_recording()
         try:
             response_text = await _dispatch_through_pipeline(
-                agent._pipeline(),
+                agent,
                 message=message,
                 ctx=ctx,
                 client_ip=client_ip,
@@ -518,7 +549,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # The composed harness pipeline runs the signature gate and routes
             # eval vs task internally before invoking the handler.
             response_text = await _dispatch_through_pipeline(
-                agent._pipeline(),
+                agent,
                 message=text,
                 ctx=ctx,
                 client_ip=client_ip,
@@ -559,7 +590,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # on the wire so we don't leak handler-side detail.
             logger.exception(
                 "Agent %s failed (message/send, intent=%s) req=%s",
-                "eval handler" if is_eval and agent._eval_handler else "invoke handler",
+                "eval handler" if routes_to_evaluator(agent, is_eval) else "invoke handler",
                 "self_evaluate" if is_eval else "task",
                 request_id,
             )

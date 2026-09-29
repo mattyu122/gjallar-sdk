@@ -1,12 +1,13 @@
 /**
  * Tests for the SDK's HTTP wire layer — the /a2a JSON-RPC dispatcher.
- * Mirrors ../tests/test_server_wire.py and ../tests/test_server_concurrency.py
+ * Mirrors ../tests/test_server_wire.py, ../tests/test_server_concurrency.py and
+ * ../tests/test_evaluation_concurrency.py
  * (the Node-portable subset), exercised against real ephemeral-port servers.
  */
 
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { GjallarAgent } from "../src/agent.js";
 import { HarnessConfig } from "../src/harness/config.js";
@@ -14,6 +15,7 @@ import {
   HANDLER_CONCURRENCY_DEFAULT,
   Semaphore,
   createGjallarApp,
+  getEvalLimiter,
   getHandlerLimiter,
   parseMessageSendEnvelope,
   resetHandlerLimiterForTests,
@@ -683,6 +685,18 @@ describe("handler concurrency", () => {
     );
   });
 
+  it("a question's slots are sized like the tasks' but are never theirs", () => {
+    delete process.env["GJALLAR_HANDLER_CONCURRENCY"];
+    resetHandlerLimiterForTests();
+    expect(getEvalLimiter().totalTokens).toBe(HANDLER_CONCURRENCY_DEFAULT);
+    expect(getEvalLimiter()).not.toBe(getHandlerLimiter());
+
+    process.env["GJALLAR_HANDLER_CONCURRENCY"] = "7";
+    resetHandlerLimiterForTests();
+    expect(getEvalLimiter().totalTokens).toBe(7);
+    expect(getHandlerLimiter().totalTokens).toBe(7);
+  });
+
   it("garbage env warns but unset stays silent", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -721,6 +735,205 @@ describe("handler concurrency", () => {
     expect(order).toEqual(["waiter", "racer"]);
     // Every token was returned; the pool never overshot its bound.
     expect(sem.inFlight).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Self-evaluation slots — mirrors the slot tests of
+// ../tests/test_evaluation_concurrency.py. Gjallar allows about 20 s for its
+// "can you do this?" question, and a task can hold a slot for tens of
+// seconds. (Python's other two tests there, a blocked event loop and a full
+// thread pool, have no Node counterpart: Node runs every handler on its one
+// event loop — see DESIGN.md "Concurrency model".)
+// ---------------------------------------------------------------------------
+
+const EVAL_REPLY = "the evaluator answered";
+// A held task or question gives up on its own after this, so a regression
+// fails the test instead of hanging it.
+const HOLD_CAP_MS = 2000;
+
+function heldUntilReleased(): { held: Promise<void>; release: () => void } {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    const cap = setTimeout(resolve, HOLD_CAP_MS);
+    release = () => {
+      clearTimeout(cap);
+      resolve();
+    };
+  });
+  return { held, release };
+}
+
+/** A handler that records how many of its calls ever overlapped. The first
+ * call waits for `release()`; every later call returns at once. */
+class TurnTaking {
+  active = 0;
+  peak = 0;
+  calls = 0;
+  readonly firstCallRunning: Promise<void>;
+  private markFirstCallRunning!: () => void;
+  private readonly gate = heldUntilReleased();
+
+  constructor(private readonly reply: string) {
+    this.firstCallRunning = new Promise<void>((resolve) => {
+      this.markFirstCallRunning = resolve;
+    });
+  }
+
+  release(): void {
+    this.gate.release();
+  }
+
+  readonly handle = async (): Promise<string> => {
+    this.active += 1;
+    this.calls += 1;
+    this.peak = Math.max(this.peak, this.active);
+    const first = this.calls === 1;
+    try {
+      if (first) {
+        this.markFirstCallRunning();
+        await this.gate.held;
+      }
+      return this.reply;
+    } finally {
+      this.active -= 1;
+    }
+  };
+}
+
+const replyText = (r: { json: Record<string, any> }): string =>
+  r.json["result"]["artifacts"][0]["parts"][0]["text"];
+
+describe("self-evaluation slots", () => {
+  const savedEnv = process.env["GJALLAR_HANDLER_CONCURRENCY"];
+
+  beforeEach(() => {
+    // The escape hatch for a handler that is not safe to run twice at once.
+    process.env["GJALLAR_HANDLER_CONCURRENCY"] = "1";
+    resetHandlerLimiterForTests();
+  });
+
+  afterEach(() => {
+    if (savedEnv === undefined) {
+      delete process.env["GJALLAR_HANDLER_CONCURRENCY"];
+    } else {
+      process.env["GJALLAR_HANDLER_CONCURRENCY"] = savedEnv;
+    }
+    resetHandlerLimiterForTests();
+  });
+
+  it.each([
+    ["sync", (): string => EVAL_REPLY],
+    [
+      "async",
+      async (): Promise<string> => {
+        await sleep(0);
+        return EVAL_REPLY;
+      },
+    ],
+  ])("a %s evalLlm answers while a task holds the only handler slot", async (_kind, evalLlm) => {
+    const task = heldUntilReleased();
+    let markTaskRunning!: () => void;
+    const taskRunning = new Promise<void>((resolve) => {
+      markTaskRunning = resolve;
+    });
+    const agent = buildAgent({
+      name: "Busy",
+      signatureMode: "open",
+      handler: async () => {
+        markTaskRunning();
+        await task.held;
+        return "task done";
+      },
+      evalLlm,
+    });
+    await withServer(agent, async (base) => {
+      const running = postJson(`${base}/a2a`, messageSend("Book a table", {}, "task-1"));
+      await taskRunning;
+      const t0 = performance.now();
+      const answered = await postJson(`${base}/a2a`, intentEvalRequest("Can you do this task?"));
+      const elapsed = performance.now() - t0;
+      task.release();
+      expect(replyText(await running)).toBe("task done");
+      expect(replyText(answered)).toBe(EVAL_REPLY);
+      // With the slots shared, the question queued until the task finished.
+      expect(elapsed).toBeLessThan(BUDGET_MS);
+    });
+  });
+
+  async function secondCallWhileFirstHolds(
+    agent: GjallarAgent,
+    subject: TurnTaking,
+    first: unknown,
+    second: unknown,
+  ): Promise<number> {
+    let callsBeforeRelease = -1;
+    await withServer(agent, async (base) => {
+      const held = postJson(`${base}/a2a`, first);
+      await subject.firstCallRunning;
+      const waiting = postJson(`${base}/a2a`, second);
+      await sleep(BUDGET_MS);
+      callsBeforeRelease = subject.calls;
+      subject.release();
+      await held;
+      await waiting;
+    });
+    return callsBeforeRelease;
+  }
+
+  it("the question takes its turn when the handler answers it", async () => {
+    // Without evalLlm the handler answers the question; a lane of its own
+    // would run a handler declared not thread-safe twice at once.
+    const handler = new TurnTaking("handled");
+    const agent = buildAgent({ name: "Serial", signatureMode: "open", handler: handler.handle });
+    const callsBeforeRelease = await secondCallWhileFirstHolds(
+      agent,
+      handler,
+      messageSend("Book a table", {}, "task-1"),
+      intentEvalRequest("Can you do this task?"),
+    );
+    expect(callsBeforeRelease).toBe(1);
+    expect(handler.peak).toBe(1);
+    expect(handler.calls).toBe(2);
+  });
+
+  it("the question takes its turn when plain JavaScript registered no evaluator", async () => {
+    // `registerEvalHandler(flag ? fn : undefined)` stores undefined: the
+    // pipeline then hands the question to the handler, so the question must
+    // wait for the handler's slot as well — one rule decides both.
+    const handler = new TurnTaking("handled");
+    const agent = buildAgent({ name: "Serial", signatureMode: "open", handler: handler.handle });
+    agent.registerEvalHandler(undefined as never);
+    const callsBeforeRelease = await secondCallWhileFirstHolds(
+      agent,
+      handler,
+      messageSend("Book a table", {}, "task-1"),
+      intentEvalRequest("Can you do this task?"),
+    );
+    expect(callsBeforeRelease).toBe(1);
+    expect(handler.peak).toBe(1);
+    expect(handler.calls).toBe(2);
+  });
+
+  it("questions take turns on one slot", async () => {
+    // One slot still means one evaluator call at a time: it may not be
+    // thread-safe either.
+    const evaluator = new TurnTaking(EVAL_REPLY);
+    const agent = buildAgent({
+      name: "Serial",
+      signatureMode: "open",
+      handler: () => "handled",
+      evalLlm: evaluator.handle,
+    });
+    const callsBeforeRelease = await secondCallWhileFirstHolds(
+      agent,
+      evaluator,
+      intentEvalRequest("Can you do this task?"),
+      intentEvalRequest("Can you do this task?"),
+    );
+    expect(callsBeforeRelease).toBe(1);
+    expect(evaluator.peak).toBe(1);
+    expect(evaluator.calls).toBe(2);
   });
 });
 

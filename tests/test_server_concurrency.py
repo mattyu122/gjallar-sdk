@@ -102,6 +102,27 @@ def test_handler_limiter_is_dedicated_and_env_tunable(monkeypatch):
     assert server._get_handler_limiter().total_tokens == 64
 
 
+def test_the_questions_slots_are_sized_like_the_tasks_but_never_theirs(monkeypatch):
+    """An eval_llm gets as many slots as the tasks, from the same env var.
+
+    Sized when the task slots are, whatever order the two are first asked for
+    in — including after a test resets only the task slots, as the tests
+    above do.
+    """
+    from gjallar import server
+
+    monkeypatch.delenv("GJALLAR_HANDLER_CONCURRENCY", raising=False)
+    monkeypatch.setattr(server, "_handler_limiter", None)
+    monkeypatch.setattr(server, "_eval_limiter", None)
+    assert server._get_eval_limiter().total_tokens == 64
+    assert server._get_eval_limiter() is not server._get_handler_limiter()
+
+    monkeypatch.setenv("GJALLAR_HANDLER_CONCURRENCY", "7")
+    monkeypatch.setattr(server, "_handler_limiter", None)
+    assert server._get_eval_limiter().total_tokens == 7
+    assert server._get_handler_limiter().total_tokens == 7
+
+
 def test_handler_limiter_garbage_env_warns_but_unset_is_silent(monkeypatch, caplog):
     """A typo'd GJALLAR_HANDLER_CONCURRENCY must be LOUD: it is the documented
     escape hatch (=1) for non-thread-safe handlers, so silently falling back
@@ -167,42 +188,37 @@ def test_rate_rejected_flood_is_shed_while_handler_slots_saturated(monkeypatch):
     )
 
 
-def test_worker_loop_is_singleton_under_concurrent_first_use():
-    """Concurrent first async invocations must share ONE worker loop.
+def test_background_loop_is_singleton_under_concurrent_first_use():
+    """Concurrent first async invocations must share ONE loop.
 
     The old re-check (`not _worker_loop.is_running()`) raced a loop whose
     thread had started but not yet entered run_forever: the second caller
     saw is_running()==False and created a rival loop, orphaning the first
-    (adversarial-review finding, 2026-07-03).
+    (adversarial-review finding, 2026-07-03). The task handlers' loop and the
+    evaluator's are both this class, started cold here.
     """
     import threading
 
-    from gjallar import simple
+    from gjallar import _loops
 
-    # Force a cold start regardless of earlier tests.
-    old_loop, old_thread = simple._worker_loop, simple._worker_thread
-    simple._worker_loop = None
-    simple._worker_thread = None
-    try:
-        barrier = threading.Barrier(12)
-        loops = []
-        lock = threading.Lock()
+    cold = _loops._BackgroundLoop("gjallar-test")
+    barrier = threading.Barrier(12)
+    loops = []
+    lock = threading.Lock()
 
-        def grab():
-            barrier.wait()
-            loop = simple._ensure_worker_loop()
-            with lock:
-                loops.append(loop)
+    def grab():
+        barrier.wait()
+        loop = cold.loop()
+        with lock:
+            loops.append(loop)
 
-        threads = [threading.Thread(target=grab) for _ in range(12)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+    threads = [threading.Thread(target=grab) for _ in range(12)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    loops[0].call_soon_threadsafe(loops[0].stop)
 
-        assert len({id(loop) for loop in loops}) == 1, (
-            f"{len({id(loop) for loop in loops})} distinct worker loops created"
-        )
-    finally:
-        simple._worker_loop = old_loop
-        simple._worker_thread = old_thread
+    assert len({id(loop) for loop in loops}) == 1, (
+        f"{len({id(loop) for loop in loops})} distinct loops created"
+    )

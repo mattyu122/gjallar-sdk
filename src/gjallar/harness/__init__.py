@@ -113,6 +113,17 @@ class GuardContext:
     request_id: str
 
 
+def routes_to_evaluator(agent, is_eval: bool) -> bool:
+    """Whether Gjallar's question goes to the agent's eval handler.
+
+    The one rule the pipeline routes by and the server picks the question's
+    slots by (``server._dispatch_limiter``). If the two ever disagreed, a
+    handler that is not thread-safe could answer a question from the
+    evaluator's slots while it runs a task.
+    """
+    return is_eval and agent._eval_handler is not None
+
+
 def compose(agent, cfg: HarnessConfig):
     """Build the ordered guard pipeline bound to an agent + config.
 
@@ -211,7 +222,7 @@ def compose(agent, cfg: HarnessConfig):
             text_protocol = cfg.auto_needs and not is_eval
             if text_protocol:
                 guard_ctx.message = needs.with_instruction(guard_ctx.message)
-            if is_eval and agent._eval_handler is not None:
+            if routes_to_evaluator(agent, is_eval):
                 reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
             else:
                 reply = agent.handle_invoke(guard_ctx.message, ctx)

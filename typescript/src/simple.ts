@@ -59,14 +59,15 @@ export type Handler = (message: string, ctx: AgentContext) => unknown;
 // naturally onto TypeScript optionals: `undefined` = not provided, `null` =
 // explicit disable. No sentinel object is needed.
 
-// Port note: Python bridges async handlers onto a dedicated worker-loop
-// thread (`_ensure_worker_loop` / `_run_coroutine_blocking`) because its
-// dispatch path is synchronous. Node's dispatch is natively async — `await`
-// handles sync and async handlers uniformly — so the worker loop, its
-// singleton lock, and the contextvar re-application have no port. The
-// AsyncLocalStorage callback context set in server.ts propagates across
-// `await` boundaries on its own, which is the behavior those Python
-// mechanisms existed to preserve.
+// Port note: Python bridges async handlers onto dedicated background-loop
+// threads (`_BackgroundLoop`: one for task handlers, one for an async
+// `eval_llm`) because its dispatch path is synchronous. Node's dispatch is
+// natively async — `await` handles sync and async handlers uniformly — so the
+// loops, their singleton lock, and the contextvar re-application have no
+// port, and task handlers and `evalLlm` share Node's one event loop (DESIGN.md
+// "Concurrency model"). The AsyncLocalStorage callback context set in
+// server.ts propagates across `await` boundaries on its own, which is the
+// behavior those Python mechanisms existed to preserve.
 
 /**
  * Adapt a user handler to the `(message, ctx) => string` shape
@@ -126,7 +127,8 @@ export interface BuildAgentOptions {
    * system prompt). The quickest correct one is
    * `evalLlmFrom(ask, capabilities)`: one plain model call in, and the SDK
    * answers registration's bare `probe`, checks the verdict in code, and
-   * says "unavailable" instead of inventing one (see evaluation.ts).
+   * says "unavailable" instead of inventing one (see evaluation.ts). It
+   * never waits for your tasks: it has handler slots of its own.
    *
    * **SECURITY — the eval prompt contains untrusted user content.** The
    * `message` passed to your `evalLlm` is built by Gjallar from the
