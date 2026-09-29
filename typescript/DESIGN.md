@@ -39,14 +39,16 @@ this document has a bug (fix it).
 | `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort) |
 | `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
+| `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
+| `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations) |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
-| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands; owns `verify` + `publish` inline, delegates the rest to `commands/` |
+| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too |
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json` merged, **always sets `"type": "module"`**, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()` |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
-| `index.ts` | `__init__.py` | re-export the public surface; `VERSION = "0.24.0"` |
+| `index.ts` | `__init__.py` | re-export the public surface; `VERSION`, the same number as Python's `__version__` (checked by `../tests/test_version_parity.py`) |
 
 **CLI parity: all 6 Python commands are implemented** (login, logout, init,
 verify, spec, publish).
@@ -81,7 +83,15 @@ undefined/omitted) for absent industry/location/languages so JSON carries
   no fallback; the request is refused with `-32602`.
 - session id = `message.contextId ?? params.sessionId ?? randomUUID()`;
   taskId = `message.taskId ?? params.taskId ?? randomUUID()` (all coerced to String).
-- eval = `params.metadata?.gjallar?.intent === "self_evaluate"`.
+- eval = the flag, `params.metadata?.gjallar?.intent === "self_evaluate"`,
+  or — only when the message carries no Gjallar metadata (`metadata.gjallar`
+  absent, not an object, or `{}`) — `isSelfEvaluation(text)`: the question's
+  header (`GJALLAR SELF-EVALUATION REQUEST`) AND both task markers (0.30.0),
+  logged at INFO when it fires. With Gjallar metadata the flag alone routes:
+  Gjallar flags every question and never a customer's task, so a signed task
+  shaped like the question stays a task. A customer who quotes the header
+  alone still reaches the main handler. An eval goes to `evalLlm` when one is
+  registered, else to the main handler.
 - Proof-of-life INFO logging: metadata only, NO message content (msg preview
   only at debug). Same log wording spirit; keep `[gjallar]`-style logger.
 - Success envelope: `{jsonrpc:"2.0", id, result: buildTaskResult({taskId, text: reply})}`
@@ -128,9 +138,90 @@ publicUrl must be absolute http(s) with a hostname.
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28)
 
 These are intentional and do not affect conformant Gjallar traffic:
+
+- **Self-evaluation verdicts: Python's rules, not CPython's limits.**
+  `evaluation.ts` reads a model's reply by Python's rules wherever
+  JavaScript's differ — `pyRawDecode` for the json scanner (`JSON.parse`
+  cannot stop at the end of a value and refuses `NaN`), `str.isspace()`
+  whitespace (JavaScript's `\s` adds U+FEFF and lacks U+001C–U+001F and
+  U+0085), code points for the 8,000-character reply cut and the
+  300-character reasoning cap, `float()` for a string confidence (`Number`
+  reads `""` as 0 and `"0x1"` as 1), and `round()`'s ties-to-even (`toFixed`
+  breaks ties upward). Checked against the Python SDK (CPython 3.11) on
+  7,109 replies, hand-written and mutated: identical bytes or the same
+  refusal on every one. What remains:
+  - A value nested deeper than 1000 levels is not read here: the decoder
+    throws `JsonTooDeep` and the evaluator moves on to the next `{`, as
+    Python does on its `RecursionError`. The limit is Node's: the decoder
+    recurses, and V8's default stack overflows at a few thousand levels.
+    CPython's depends on its version — near 1000 on 3.11, as here, but past
+    the 8,000 characters a reply is read to on 3.12+. So on 3.12+ a verdict
+    beside a field nested more than 1000 levels deep is sent, and here it
+    is refused. No verdict a model writes nests past a few levels.
+  - An integer confidence beyond float range (a 400-digit literal) is
+    `EVALUATION_UNAVAILABLE` in both, logged here as not finite and in
+    Python as not a number (its `float()` overflows). An integer literal
+    over 4300 digits, which CPython refuses to convert, is read here as a
+    float.
+  - A confidence string in non-ASCII digits (`"٠.٥"`) is refused here, as
+    not a number; Python's `float()` reads it. No model writes one, and
+    mapping every script's digits is code with no caller.
+  - Every failure of `ask` — a throw or a rejection, an `AbortError`
+    included — is answered `EVALUATION_UNAVAILABLE`. Python catches only
+    `Exception`, so `KeyboardInterrupt`, `SystemExit` and
+    `asyncio.CancelledError` propagate. JavaScript has no counterpart to let
+    through: a promise cannot be cancelled from outside, a signal to the
+    process does not arrive as an exception, and the SDK hands `ask` no
+    abort signal, so an `AbortError` comes from the operator's own
+    `AbortController` — their model call ending without an answer, which is
+    what `EVALUATION_UNAVAILABLE` says. Re-throwing it would fail
+    registration instead.
+  - A promise returned by a plain `ask` function is awaited. Python awaits
+    an `async def ask` but answers `EVALUATION_UNAVAILABLE` when a plain
+    function returns an awaitable, which its plain evaluator, run on a
+    worker thread, cannot await. To a JavaScript caller an async function
+    and a plain one returning a promise are the same, so refusing the
+    second would refuse ordinary code.
+
+- **`gjallar verify` prints the pip CLI's report, check for check and line for
+  line** — the same verdicts, names, detail column, summary, "Not tested" note,
+  hints and "ready to publish" footer; `tests/cli.test.ts` holds it to
+  transcripts the pip CLI printed. URLs are read as `urllib.parse` reads them,
+  as written, not as the WHATWG `URL` class normalises them. What remains:
+  - The commands it tells you to run are Node's — `node gjallar_deploy.js`
+    where pip's say `python gjallar_deploy.py`. A failed connection is named by
+    fetch (`TypeError: fetch failed: connect ECONNREFUSED …`) where httpx names
+    its own exception, and a body that is not JSON quotes V8's parser, not
+    CPython's. Each budget is one deadline for the whole call
+    (`AbortSignal.timeout`); httpx applies it to the connect and to each read
+    separately, so a reply that trickles in can outlast it there.
+  - Bodies are read with `JSON.parse`, not a port of `json.loads`. A body
+    carrying `NaN` or `Infinity`, which `json.loads` accepts, fails as non-JSON
+    here; no envelope either SDK builds contains one. `JSON.parse` also keeps
+    no difference between `1` and `1.0`, rounds integers past 2^53 and moves
+    integer-like keys first, so where a detail line quotes the agent's own body
+    — a JSON-RPC error's members, the reply to an unknown method — such numbers
+    and keys print as JavaScript holds them, and the self-evaluation check
+    counts an error code of `-32000.0` as an integer. The quoting is otherwise
+    Python's `repr()`, escapes included; which characters are printable follows
+    the JS engine's Unicode tables rather than CPython's.
+  - A reply shaped so that Python's verify raises — a body that is JSON but not
+    an object, an `error` member that is not an object, a card that is not an
+    object or whose `endpoints` is not one, an invoke URL with an unbalanced
+    `[` — is a FAIL of that one check here, and the other checks still run.
+    Python stops with a traceback. So does a URL to verify whose port is not a
+    number from 0 to 65535 (`:abc` in its first request, `:99999` in the
+    closing hint); here each check that calls the agent fails, and the hint
+    prints. The same
+    fail-soft choice as the malformed-envelope tolerance below: importing the
+    crash buys nothing.
+  - A card that is the JSON literal `null` is a FAIL here. Python's verify
+    prints no card line for it at all and can finish "no problems found", exit
+    0 — its `if parsed is not None` drops the check. That is a bug in the
+    Python command, not a behaviour to port; fixed there, the two agree.
 
 - **`AgentContext.answers` is optional here, a defaulted field in Python.**
   Both read as "no answers" on a first send and carry the same

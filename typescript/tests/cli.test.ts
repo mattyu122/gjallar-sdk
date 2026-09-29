@@ -338,109 +338,552 @@ describe("cmdPublish", () => {
 });
 
 // --- cmdVerify (stubbed fetch) ------------------------------------------------
+//
+// The expected output is Python's. Every transcript and line below is what the
+// pip CLI's real `cmd_verify` printed for the same agent — the pip CLI is the
+// ground truth — with the ecosystem swaps DESIGN.md accepts: the npm CLI says
+// `node gjallar_deploy.js` where pip's says `python gjallar_deploy.py`, and a
+// failed connection is named by fetch rather than by httpx.
 
-function happyFetchStub(baseOrigin: string): typeof fetch {
-  const card = {
-    gjallar: "1.0",
-    name: "Bella",
-    endpoints: { invoke: `${baseOrigin}/a2a` },
-  };
+/** The strict gate's own refusal: it names the missing signature. */
+const MISSING_PROOF = {
+  jsonrpc: "2.0",
+  id: "x",
+  error: {
+    code: -32001,
+    message: "request carried no invocationProof",
+    data: { reason: "missing_proof" },
+  },
+};
+const HELLO_REPLY = {
+  jsonrpc: "2.0",
+  id: "_",
+  result: { artifacts: [{ parts: [{ text: "hello" }] }], taskId: "t" },
+};
+const METHOD_NOT_FOUND = { jsonrpc: "2.0", id: "_", error: { code: -32601, message: "nope" } };
+
+const jsonResponse = (status: number, body: unknown): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+interface StubAgent {
+  /** The card's `endpoints.invoke`; `${base}/a2a` when absent. */
+  invoke?: string;
+  /** The body answering the smoke probe (JSON-RPC id `verify-msg`). */
+  smoke?: unknown;
+  /** The body answering the unknown-method probe. */
+  unknown?: unknown;
+  /**
+   * How the agent treats a message/send that carries no invocation proof:
+   * `strict` refuses verify's dedicated unsigned probe (as if the others had
+   * been signed), `signed-only` refuses every one as a deployed strict agent
+   * does, `open` answers, and `bare401` is a proxy refusing everyone with no
+   * Gjallar envelope. Default `strict`.
+   */
+  unsigned?: "strict" | "signed-only" | "open" | "bare401";
+}
+
+/** The agents the Python transcripts ran against, behind a stubbed fetch. */
+function agentFetch(base: string, agent: StubAgent = {}): typeof fetch {
+  const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: agent.invoke ?? `${base}/a2a` } };
+  const unsigned = agent.unsigned ?? "strict";
   return (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.endsWith("/.well-known/gjallar.json")) {
-      return new Response(JSON.stringify(card), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
+    if (url.endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+    if (!url.endsWith("/a2a")) throw new Error(`unexpected fetch: ${url}`);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    if (body["method"] !== "message/send") {
+      return jsonResponse(200, agent.unknown ?? METHOD_NOT_FOUND);
     }
-    if (url.endsWith("/a2a")) {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      // A strict signature gate rejects the one deliberately unsigned probe.
-      // The open-gate (WARN) and odd-status (FAIL) branches live in
-      // verify.test.ts; here the agent is simply healthy.
-      if (body["id"] === "verify-unsigned") {
-        return new Response(JSON.stringify({ error: "unsigned" }), {
-          status: 401,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (body["method"] === "message/send") {
-        return new Response(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: body["id"],
-            result: { artifacts: [{ parts: [{ kind: "text", text: "hello" }] }], taskId: "t" },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: body["id"],
-          error: { code: -32601, message: "Method not found" },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
+    const unsignedProbe = body["id"] === "verify-unsigned";
+    if (unsigned === "signed-only" || (unsignedProbe && unsigned === "strict")) {
+      return jsonResponse(401, MISSING_PROOF);
     }
-    throw new Error(`unexpected fetch: ${url}`);
+    if (unsignedProbe && unsigned === "bare401") return jsonResponse(401, { error: "unsigned" });
+    if (body["id"] === "verify-msg") return jsonResponse(200, agent.smoke ?? HELLO_REPLY);
+    return jsonResponse(200, HELLO_REPLY);
   }) as typeof fetch;
 }
 
-describe("cmdVerify", () => {
-  it("passes every check against a healthy, strict localhost agent", async () => {
-    vi.stubGlobal("fetch", happyFetchStub("http://localhost:8080"));
-    const rc = await cmdVerify({ url: "http://localhost:8080" });
+/** A host where every route is somebody else's HTML 404 — a port squatter. */
+const squatterFetch = (async () =>
+  new Response("<html><body>404 Not Found</body></html>", {
+    status: 404,
+    headers: { "content-type": "text/html" },
+  })) as typeof fetch;
+
+/** Verify `base` through `fetchImpl`, the card fetch timed at 0.0s as the
+ * Python transcripts were (their clock was frozen the same way). */
+async function verifyVia(base: string, fetchImpl: typeof fetch): Promise<number> {
+  vi.stubGlobal("fetch", fetchImpl);
+  vi.spyOn(performance, "now").mockReturnValue(0);
+  return cmdVerify({ url: base });
+}
+
+/** Printed lines, as stdout carries them. */
+const transcript = (...lines: string[]): string => `${lines.join("\n")}\n`;
+
+/** Python: `"  " + "─" * 62`. */
+const RULE = `  ${"─".repeat(62)}`;
+
+/** The line verify printed for one check, or "" when it printed none. */
+const checkLine = (name: string): string =>
+  stdout()
+    .split("\n")
+    .find((l) => /^ {2}\[[A-Z]{4}\] /.test(l) && l.slice(9).startsWith(name)) ?? "";
+
+describe("cmdVerify prints what the pip CLI prints", () => {
+  it("a healthy strict agent: every check ok, then where to publish it", async () => {
+    const rc = await verifyVia("http://localhost:8080", agentFetch("http://localhost:8080"));
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · http://localhost:8080",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [PASS] replies to a real message                      (5 chars back)",
+        "  [PASS] answers registration's self-evaluation check",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [PASS] card points back to this same address",
+        "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
+        "",
+        "verify: no problems found · 7 ok, 0 failed",
+        "",
+        "  ready to publish",
+        "",
+        "    paste this card URL at https://gjallarai.com/connect",
+        "      http://localhost:8080/.well-known/gjallar.json",
+        "",
+        "    or from this terminal — note this puts you live:",
+        "      gjallar publish http://localhost:8080 --email you@example.com",
+        "",
+        "    (the form wants the card URL above; the command wants the",
+        "     base URL — they are deliberately different)",
+      ),
+    );
     expect(rc).toBe(0);
-    const out = stdout();
-    expect(out).toContain("[PASS] card fetch");
-    expect(out).toContain("[PASS] message/send");
-    expect(out).toContain("[PASS] unknown-method returns -32601");
-    expect(out).toContain("[PASS] HTTPS check skipped (localhost)");
-    expect(out).toContain("[PASS] card origin matches invoke origin");
-    expect(out).toContain("[PASS] signature gate");
-    expect(out).toContain("verify: 6 passed, 0 warned, 0 failed");
   });
 
-  it("requires HTTPS for remote agents", async () => {
-    vi.stubGlobal("fetch", happyFetchStub("http://remote.example.com"));
-    const rc = await cmdVerify({ url: "http://remote.example.com" });
+  it("an open agent: the gate is worth a look, and publishing is still offered", async () => {
+    const rc = await verifyVia(
+      "http://localhost:8080",
+      agentFetch("http://localhost:8080", { unsigned: "open" }),
+    );
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · http://localhost:8080",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [PASS] replies to a real message                      (5 chars back)",
+        "  [PASS] answers registration's self-evaluation check",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [PASS] card points back to this same address",
+        "  [WARN] who can call your agent                        anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls",
+        "",
+        "verify: worth a look · 6 ok, 1 worth a look, 0 failed",
+        "",
+        "  ready to publish",
+        "",
+        "    paste this card URL at https://gjallarai.com/connect",
+        "      http://localhost:8080/.well-known/gjallar.json",
+        "",
+        "    or from this terminal — note this puts you live:",
+        "      gjallar publish http://localhost:8080 --email you@example.com",
+        "",
+        "    (the form wants the card URL above; the command wants the",
+        "     base URL — they are deliberately different)",
+      ),
+    );
+    expect(rc).toBe(0);
+  });
+
+  // Cloudflare Access, an ALB rule or basic auth left on the route answers
+  // 401 with no Gjallar envelope. The agent never sees the request, so the
+  // network cannot reach it either — a failure, never a healthy gate.
+  it("a proxy refusing everyone: the gate fails, and publishing is not offered", async () => {
+    const rc = await verifyVia(
+      "http://localhost:8080",
+      agentFetch("http://localhost:8080", { unsigned: "bare401" }),
+    );
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · http://localhost:8080",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [PASS] replies to a real message                      (5 chars back)",
+        "  [PASS] answers registration's self-evaluation check",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [PASS] card points back to this same address",
+        "  [FAIL] who can call your agent                        nobody — something in front of the agent refused us, not the agent itself",
+        "",
+        "verify: PROBLEMS FOUND · 6 ok, 1 failed",
+      ),
+    );
     expect(rc).toBe(1);
-    expect(stdout()).toContain("[FAIL] HTTPS required for remote agents");
   });
 
-  it("hints 'nothing responding' when every probe fails to connect", async () => {
-    vi.stubGlobal("fetch", (async () => {
+  // A correctly configured production agent (GJALLAR_PUBLIC_URL set, strict
+  // signatures) refuses every call verify makes, naming the missing signature.
+  // That is verify's limit, not the agent's fault: not tested, said plainly,
+  // and exit 0.
+  it("a signed-only agent: two checks not tested, and why", async () => {
+    const rc = await verifyVia(
+      "https://bella.example.com",
+      agentFetch("https://bella.example.com", { unsigned: "signed-only" }),
+    );
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · https://bella.example.com",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [SKIP] replies to a real message                      NOT TESTED — this agent only accepts signed calls",
+        "  [SKIP] answers registration's self-evaluation check   NOT TESTED — this agent only accepts signed calls",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS",
+        "  [PASS] card points back to this same address",
+        "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
+        "",
+        "verify: no problems found · 5 ok, 2 not tested, 0 failed",
+        "",
+        "  Not tested: your agent accepts only calls signed by the Gjallar",
+        "  network, and this command has no signing key — so our message",
+        "  never reached your handler. That is the correct setting for a",
+        "  deployed agent. But nothing above tells you whether your handler",
+        "  actually answers; do not read the ok's as if it did.",
+        "",
+        "  To prove that yourself, run the same build with no public URL,",
+        "  which leaves the signature requirement off:",
+        "    PORT=8088 node gjallar_deploy.js",
+        "    gjallar verify http://localhost:8088",
+        "",
+        "  ready to publish",
+        "",
+        "    paste this card URL at https://gjallarai.com/connect",
+        "      https://bella.example.com/.well-known/gjallar.json",
+        "",
+        "    or from this terminal — note this puts you live:",
+        "      gjallar publish https://bella.example.com --email you@example.com",
+        "",
+        "    (the form wants the card URL above; the command wants the",
+        "     base URL — they are deliberately different)",
+      ),
+    );
+    expect(rc).toBe(0);
+  });
+
+  // A login in front of /a2a refuses every call with no Gjallar envelope, so
+  // nothing may be read as the agent's own gate turning verify away — not by
+  // the reply check, not by the self-evaluation check, not by the gate check.
+  it("a route behind someone else's login: nothing is mistaken for the agent's gate", async () => {
+    const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: "https://bella.example.com/a2a" } };
+    const behindLogin = (async (input: string | URL) =>
+      String(input).endsWith("/.well-known/gjallar.json")
+        ? jsonResponse(200, card)
+        : jsonResponse(401, { error: "unsigned" })) as typeof fetch;
+    const rc = await verifyVia("https://bella.example.com", behindLogin);
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · https://bella.example.com",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [FAIL] replies to a real message                      status 401",
+        "  [FAIL] answers registration's self-evaluation check   status 401",
+        "  [FAIL] speaks the Gjallar protocol                    status 401 (expected 200 with JSON-RPC error body)",
+        "  [PASS] served over HTTPS",
+        "  [PASS] card points back to this same address",
+        "  [FAIL] who can call your agent                        nobody — something in front of the agent refused us, not the agent itself",
+        "",
+        "verify: PROBLEMS FOUND · 3 ok, 4 failed",
+      ),
+    );
+    expect(rc).toBe(1);
+  });
+
+  // The agent's own gate answers, but for a reason an unsigned caller cannot
+  // have caused — its issuer never resolved, so a signed call from the network
+  // would be refused too. Only `missing_proof` makes a check "not tested";
+  // this is broken, and every check it touches says so.
+  it("a misconfigured gate: refusals naming another reason are failures, not untested", async () => {
+    const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: "https://bella.example.com/a2a" } };
+    const refusal = {
+      jsonrpc: "2.0",
+      id: "x",
+      error: { code: -32001, message: "issuer did not resolve", data: { reason: "issuer_unresolved" } },
+    };
+    const misconfigured = (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return body["method"] === "message/send" ? jsonResponse(401, refusal) : jsonResponse(200, METHOD_NOT_FOUND);
+    }) as typeof fetch;
+    const rc = await verifyVia("https://bella.example.com", misconfigured);
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · https://bella.example.com",
+        RULE,
+        "  [PASS] agent card loads                               (0.0s)",
+        "  [FAIL] replies to a real message                      status 401",
+        "  [FAIL] answers registration's self-evaluation check   status 401",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS",
+        "  [PASS] card points back to this same address",
+        "  [FAIL] who can call your agent                        the gate is misconfigured: issuer_unresolved",
+        "",
+        "verify: PROBLEMS FOUND · 4 ok, 3 failed",
+      ),
+    );
+    expect(rc).toBe(1);
+  });
+
+  // The agent is up and answering; only its card is not where the network
+  // looks. The "your agent is not running" hint would send the operator after
+  // the wrong fault, so it waits for the reply check to fail too.
+  it("a running agent with no card: only the card check fails, and no not-running hint", async () => {
+    const running = agentFetch("https://bella.example.com");
+    const noCard = (async (input: string | URL, init?: RequestInit) =>
+      String(input).endsWith("/.well-known/gjallar.json")
+        ? jsonResponse(404, { detail: "Not Found" })
+        : running(input, init)) as typeof fetch;
+    const rc = await verifyVia("https://bella.example.com", noCard);
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · https://bella.example.com",
+        RULE,
+        "  [FAIL] agent card loads                               (0.0s) status 404",
+        "  [PASS] replies to a real message                      (5 chars back)",
+        "  [PASS] answers registration's self-evaluation check",
+        "  [PASS] speaks the Gjallar protocol",
+        "  [PASS] served over HTTPS",
+        "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
+        "",
+        "verify: PROBLEMS FOUND · 5 ok, 1 failed",
+      ),
+    );
+    expect(rc).toBe(1);
+  });
+
+  it("a port squatter: every check fails, and the hint says the port is somebody else's", async () => {
+    const rc = await verifyVia("http://localhost:8080", squatterFetch);
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · http://localhost:8080",
+        RULE,
+        "  [FAIL] agent card loads                               (0.0s) status 404",
+        "  [FAIL] replies to a real message                      status 404",
+        "  [FAIL] answers registration's self-evaluation check   status 404",
+        "  [FAIL] speaks the Gjallar protocol                    status 404 (expected 200 with JSON-RPC error body)",
+        "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [FAIL] who can call your agent                        status 404",
+        "",
+        "verify: PROBLEMS FOUND · 1 ok, 5 failed",
+        "",
+        "  hint: a process IS listening at http://localhost:8080, but it's NOT your agent.",
+        "        every check got HTTP 404 with an HTML body — that's a",
+        "        web server / proxy / stale dev server, not a Gjallar agent.",
+        "",
+        "        find the squatter and kill it (or use a different port):",
+        "          lsof -i :8080                # what's on the port?",
+        "          kill <pid>                   # stop the squatter",
+        "          # then in your agent's directory:",
+        "          node gjallar_deploy.js",
+        "",
+        "        prefer to use a different port for your agent?",
+        "          PORT=8081 node gjallar_deploy.js      # in agent terminal",
+        "          gjallar verify http://localhost:8081  # in this terminal",
+      ),
+    );
+    expect(rc).toBe(1);
+  });
+
+  it("nothing listening: every check fails, and the hint says to start the agent", async () => {
+    const refused = (async () => {
       const err = new TypeError("fetch failed");
       (err as { cause?: unknown }).cause = new Error("connect ECONNREFUSED 127.0.0.1:8080");
       throw err;
-    }) as typeof fetch);
-    const rc = await cmdVerify({ url: "http://localhost:8080" });
+    }) as typeof fetch;
+    const rc = await verifyVia("http://localhost:8080", refused);
+    const failed = "TypeError: fetch failed: connect ECONNREFUSED 127.0.0.1:8080";
+    expect(stdout()).toBe(
+      transcript(
+        "",
+        "  gjallar verify · http://localhost:8080",
+        RULE,
+        `  [FAIL] agent card loads                               ${failed}`,
+        `  [FAIL] replies to a real message                      ${failed}`,
+        `  [FAIL] answers registration's self-evaluation check   ${failed}`,
+        `  [FAIL] speaks the Gjallar protocol                    ${failed}`,
+        "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [FAIL] who can call your agent                        agent unreachable",
+        "",
+        "verify: PROBLEMS FOUND · 1 ok, 5 failed",
+        "",
+        "  hint: nothing Gjallar-shaped is responding at http://localhost:8080.",
+        "        your agent runs as a long-lived foreground process — if",
+        "        you closed that terminal or Ctrl-C'd it, the agent died.",
+        "",
+        "        in your agent's project directory, open a SECOND terminal",
+        "        and start it there (leave it running):",
+        "          node gjallar_deploy.js       # or node main.js",
+        "",
+        "        single-terminal alternative (background the process):",
+        "          node gjallar_deploy.js > /tmp/agent.log 2>&1 &",
+        "          sleep 2 && gjallar verify http://localhost:8080",
+      ),
+    );
     expect(rc).toBe(1);
-    const out = stdout();
-    expect(out).toContain("[FAIL] card fetch TypeError: fetch failed: connect ECONNREFUSED");
-    expect(out).toContain("hint: nothing Gjallar-shaped is responding at http://localhost:8080");
   });
+});
 
-  it("hints 'NOT your agent' when every probe gets an HTML 404 (port squatter)", async () => {
-    vi.stubGlobal("fetch", (async () =>
-      new Response("<html><body>404 Not Found</body></html>", {
-        status: 404,
-        headers: { "content-type": "text/html" },
-      })) as typeof fetch);
-    const rc = await cmdVerify({ url: "http://localhost:8080" });
+describe("cmdVerify — HTTPS and the card's origin", () => {
+  it("requires HTTPS for a remote agent", async () => {
+    const rc = await verifyVia("http://remote.example.com", agentFetch("http://remote.example.com"));
+    expect(checkLine("served over HTTPS")).toBe(
+      "  [FAIL] served over HTTPS                              a remote agent must use https",
+    );
     expect(rc).toBe(1);
-    const out = stdout();
-    expect(out).toContain("hint: a process IS listening at http://localhost:8080, but it's NOT your agent.");
-    expect(out).toContain("lsof -i :8080");
   });
 
   it("fails the origin check when the card's invoke URL points elsewhere", async () => {
-    vi.stubGlobal("fetch", happyFetchStub("https://other.example.com"));
-    const rc = await cmdVerify({ url: "http://localhost:8080" });
+    const rc = await verifyVia(
+      "http://localhost:8080",
+      agentFetch("http://localhost:8080", { invoke: "https://other.example.com/a2a" }),
+    );
+    expect(checkLine("card points back to this same address")).toBe(
+      "  [FAIL] card points back to this same address          card_url=http://localhost:8080 invoke=https://other.example.com",
+    );
     expect(rc).toBe(1);
-    expect(stdout()).toContain(
-      "[FAIL] card origin matches invoke origin card_url=http://localhost:8080 invoke=https://other.example.com",
+  });
+
+  // Python compares origins as written (urllib.parse): the case of the host,
+  // an explicit default port and user info all count. The WHATWG URL parser
+  // would normalise each of them away and pass what the pip CLI fails.
+  it.each([
+    ["https://Bella.example.com/a2a", "https://Bella.example.com"],
+    ["https://bella.example.com:443/a2a", "https://bella.example.com:443"],
+    ["https://ops@bella.example.com/a2a", "https://ops@bella.example.com"],
+  ])("compares the card's origin as written (%s)", async (invoke, shown) => {
+    const base = "https://bella.example.com";
+    const rc = await verifyVia(base, agentFetch(base, { invoke }));
+    expect(checkLine("card points back to this same address")).toBe(
+      `  [FAIL] card points back to this same address          card_url=https://bella.example.com invoke=${shown}`,
+    );
+    expect(rc).toBe(1);
+  });
+
+  // Python reads the host as written: `127.1` is not one of its loopback
+  // names, though the WHATWG parser expands it to 127.0.0.1. A host's case
+  // never matters.
+  it.each([
+    ["http://127.1:8080", "  [FAIL] served over HTTPS                              a remote agent must use https"],
+    ["http://LOCALHOST:8080", "  [PASS] served over HTTPS                              skipped — localhost"],
+    ["http://[::1]:8080", "  [PASS] served over HTTPS                              skipped — localhost"],
+  ])("judges localhost by the host as written (%s)", async (base, line) => {
+    await verifyVia(base, agentFetch(base));
+    expect(checkLine("served over HTTPS")).toBe(line);
+  });
+
+  it("names the port the squatter is on, as written in the URL", async () => {
+    await verifyVia("http://localhost:80", squatterFetch);
+    expect(stdout()).toContain("          lsof -i :80                # what's on the port?\n");
+  });
+});
+
+describe("cmdVerify — what the agent said, reported as Python reports it", () => {
+  const base = "https://bella.example.com";
+  const reply = (parts: unknown[]): unknown => ({
+    jsonrpc: "2.0",
+    id: "_",
+    result: { artifacts: [{ parts }] },
+  });
+
+  it("names an absent JSON-RPC error member as Python's None", async () => {
+    await verifyVia(base, agentFetch(base, { smoke: { jsonrpc: "2.0", id: "_", error: {} } }));
+    expect(checkLine("replies to a real message")).toBe(
+      "  [FAIL] replies to a real message                      JSON-RPC error None: None",
+    );
+  });
+
+  it("prints a JSON-RPC error's members as Python's str() does", async () => {
+    const smoke = { jsonrpc: "2.0", id: "_", error: { code: "E1", message: { d: [1, null] } } };
+    await verifyVia(base, agentFetch(base, { smoke }));
+    expect(checkLine("replies to a real message")).toBe(
+      "  [FAIL] replies to a real message                      JSON-RPC error E1: {'d': [1, None]}",
+    );
+  });
+
+  it("quotes an unexpected unknown-method reply as Python's repr()", async () => {
+    const unknown = {
+      jsonrpc: "2.0",
+      id: "verify-unk",
+      result: {
+        text: "line1\nline2\t'q'",
+        quote: `it's "x"`,
+        only_single: "it's",
+        n: null,
+        yes: true,
+        no: false,
+        nums: [1, -2, 2.5, 0.1],
+        chars: ["é", " ", "​", "😀", "\x7f", "\x1b", "\\", " "],
+      },
+    };
+    await verifyVia(base, agentFetch(base, { unknown }));
+    expect(checkLine("speaks the Gjallar protocol")).toBe(
+      "  [FAIL] speaks the Gjallar protocol                    got {'jsonrpc': '2.0', 'id': 'verify-unk', 'result': " +
+        `{'text': "line1\\nline2\\t'q'", 'quote': 'it\\'s "x"', 'only_single': "it's", 'n': None, ` +
+        "'yes': True, 'no': False, 'nums': [1, -2, 2.5, 0.1], " +
+        "'chars': ['é', '\\xa0', '\\u200b', '😀', '\\x7f', '\\x1b', '\\\\', '\\u2028']}}",
+    );
+  });
+
+  it("escapes a carriage return, an astral format character and a lone surrogate as Python does", async () => {
+    const unknown = { jsonrpc: "2.0", id: "verify-unk", result: { more: ["\r", "\u{e0001}", "\ud800"] } };
+    await verifyVia(base, agentFetch(base, { unknown }));
+    expect(checkLine("speaks the Gjallar protocol")).toBe(
+      "  [FAIL] speaks the Gjallar protocol                    got {'jsonrpc': '2.0', 'id': 'verify-unk', " +
+        "'result': {'more': ['\\r', '\\U000e0001', '\\ud800']}}",
+    );
+  });
+
+  it.each<[string, unknown[], string]>([
+    // Python counts code points: 👍🏽 is two, not the four UTF-16 units.
+    ["counts characters as Python does", [{ text: "👍🏽ok" }], "[PASS] replies to a real message                      (4 chars back)"],
+    // str.strip() takes the ASCII separators and U+0085 as whitespace...
+    [
+      "treats Python's whitespace as empty",
+      [{ text: "\x1c\x1d\x85" }],
+      "[WARN] replies to a real message                      answered with an empty reply — the endpoint is up but returned no text",
+    ],
+    // ...and not U+FEFF, which JavaScript's trim() would remove.
+    ["keeps what Python does not strip", [{ text: "﻿" }], "[PASS] replies to a real message                      (1 chars back)"],
+  ])("%s", async (_what, parts, line) => {
+    await verifyVia(base, agentFetch(base, { smoke: reply(parts) }));
+    expect(checkLine("replies to a real message")).toBe(`  ${line}`);
+  });
+
+  // Python joins the artifact's text parts with str.join, which raises on a
+  // part whose text is not a string — null included; only an absent text is
+  // read as "". verify then reads the next place a reply can be: here the
+  // input-required question in status.message.
+  it.each([5, null])("reads past an artifact whose text parts Python could not join (text %s)", async (odd) => {
+    const smoke = {
+      jsonrpc: "2.0",
+      id: "_",
+      result: {
+        artifacts: [{ parts: [{ text: "hi" }, { text: odd }] }],
+        status: { message: { parts: [{ text: "from status" }] } },
+      },
+    };
+    await verifyVia(base, agentFetch(base, { smoke }));
+    expect(checkLine("replies to a real message")).toBe(
+      "  [PASS] replies to a real message                      (11 chars back)",
     );
   });
 });

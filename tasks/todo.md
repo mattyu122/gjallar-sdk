@@ -1,3 +1,135 @@
+# 0.30.0 (cont.) — the npm `gjallar verify` behaves like the pip one
+
+Owner request 2026-09-28: `typescript/src/commands/verify.ts` must behave like
+`src/gjallar/_verify_cmd.py` (the ground truth); the four differences found in
+the review round below are not accepted deviations. Git is NOT authorised:
+implement, verify, stop. Expectations come from the real Python `cmd_verify`
+run on the same scenarios, pasted as literals.
+
+- [x] Tests first (verify.test.ts, cli.test.ts), each RED before its fix
+      (53 RED on the first run, every one for the missing behaviour):
+  - [x] the reply check SKIPs an agent whose own gate names `missing_proof`
+  - [x] the signature gate passes only `missing_proof`; another reason or no
+        Gjallar envelope fails; the probe reads the reason from the body
+  - [x] reader-facing check names, the detail column (55), the 62-wide rule
+  - [x] summary line, "Not tested" block, "ready to publish" footer, hint and
+        gate wording (publish's warning shares the accepted-calls hint;
+        publish.test.ts now pins the words, as test_publish.py does)
+  - [x] detail text echoing the agent: `None` for an absent error member,
+        Python's repr of the unknown-method body, code-point counts, Python
+        whitespace, a non-text part fails the artifact like Python's join
+  - [x] URLs compared as written (`urllib.parse`), not WHATWG-normalised:
+        origin check, localhost test, the squatter hint's port
+- [x] Implement until green; mutation check: 14 realistic regressions, each
+      turns the suite red
+- [x] DESIGN.md "Accepted deviations": what stays different, and why
+- [x] CHANGELOG 0.30.0: the npm verify now grades like the pip one
+- [x] Gates: pytest, ruff, tsc, vitest, build, cross_check; both CLIs run
+      against the same live agents and their output diffed
+- [ ] Commit / tag / publish — needs owner approval
+
+## Review — npm verify parity (2026-09-28)
+
+- Review round (code-reviewer, APPROVE, 0 critical/high), every finding
+  acted on: the end-of-run printing moved to `commands/verify-report.ts`
+  (verify.ts 760 → 655 lines); a misconfigured gate (a refusal naming
+  another reason) and a running agent with no card are now transcript
+  tests; DESIGN.md records the unreadable-port crash. Mutation check: 16
+  realistic regressions, each turns the suite red.
+- Gates, after the review round: pytest 902 passed (1 warning, the same
+  Pydantic deprecation as before); ruff check clean, ruff format 70 files
+  clean; tsc exit 0; vitest 22 files / 789 passed (750 before); build exit
+  0; cross_check "OK — npm gjallar-sdk is wire-aligned" incl. "unsigned
+  rejected (401, missing_proof)".
+- Live: the pip and npm CLIs verified the same four real agents (pip open,
+  pip strict, npm open, npm strict) — output identical byte for byte after
+  normalising only the card timing and `python`→`node` in the run commands;
+  exit codes equal. The strict agents: 2 not tested, exit 0 (npm used to
+  print `[FAIL] message/send status 401`, exit 1).
+- Found, not fixed (Python side, out of scope): Python's verify passes an
+  agent whose card is the JSON literal `null` — no card line, "no problems
+  found", exit 0 — and raises a traceback on several malformed replies
+  (recorded in DESIGN.md). Commit 593d001's message says the footer is
+  "suppressed on localhost and while the gate still accepts unsigned calls";
+  the Python code never suppressed it, and the port follows the code.
+  `docs/protocols/GJALLAR-migration-http-shim.md` still lists five old check
+  names.
+
+# 0.30.0 — say when the default self-evaluation breaks, and ship a ready evaluator
+
+Owner decision 2026-09-28 ("即刻做"), from the deploy_agents investigation: five
+of six production agents sent Gjallar's "can you do this?" question to a
+handler that ran tools on it and replied in prose, so Gjallar routed them on
+its own guess. Git is NOT authorised: implement, verify, stop.
+
+- [x] Docs: without `eval_llm` the question reaches the normal handler, which is
+      safe only for a model that does nothing else — said wherever developers
+      read it: README, TS README, docs/README, glossary, guides 01/02/03/04/07
+      + guides/README, a2a-protocol, broadcast-discovery-pattern, all three
+      GJALLAR-spec copies (packaged two still byte-identical), both SKILL.md
+      copies (new phase 4h + report line + reference; "Install 0.30 or
+      later"). Website (gjallar-web, en + zh-TW): Docs, Deploy, landing,
+      dashboard guide, the registration panel (a JSON-RPC error fails it),
+      agentPrompt.ts re-synced. gjallar-api: its "how to register" help text
+      and the EvaluateRequest docstring stopped saying "no extra code".
+- [x] `gjallar.evaluation`: `eval_llm_from(ask, capabilities)` — answers the
+      registration `probe`, reads only the task, checks the verdict in code,
+      says "unavailable" instead of inventing one. Tests first
+      (tests/test_evaluation.py: RED on import, then green). Partial-fit
+      scoring is left to Gjallar's own question, not hard-coded.
+- [x] Router: a question arriving with NO Gjallar metadata (header + both
+      markers) is routed like a flagged one; a message that carries Gjallar
+      metadata is routed by the flag alone, and a customer quoting the header
+      is still a customer (tests first — the unflagged test RED, the guards
+      green before the change)
+- [x] Python docstrings (agent.py, simple.py, server.py, package docstring)
+- [x] TypeScript parity: evaluation.ts, pyRawDecode (CPython raw_decode port),
+      server.ts routing, root exports, vitest mirror, DESIGN.md deviations
+      (1000-level depth cap, non-ASCII digits, huge integers, TS awaits any
+      thenable). Fuzzed: 7,109 replies, 0 Python/TS mismatches.
+- [x] Robustness round (found by the port's fuzzing): the evaluator never
+      raises — RecursionError (3.11), OverflowError, non-text replies, async
+      ask; replies read to MAX_REPLY_CHARS=8000 (100 KB of braces: 36 s →
+      0.04 s). Tests first (9 RED).
+- [x] 0.29.2 → 0.30.0 in all four stamps + package-lock (only its two
+      version lines moved); one CHANGELOG (the repo has no separate npm one)
+- [x] Gates (2026-09-28): pytest 872 passed; ruff check + format clean (70
+      files); tsc exit 0; vitest 22 files / 720 passed; build exit 0;
+      cross_check "OK — npm gjallar-sdk is wire-aligned" incl. self-eval
+      routing
+- [x] Review round, every finding fixed. Code: text recognition narrowed to
+      messages with no Gjallar metadata (a Gjallar task that quotes the
+      question stays a task). Docs: evaluation_task wording (word-matching vs
+      model evaluators), the 03-examples evaluate note, leftover "cheap path"
+      comments in agent/simple (both languages), MIGRATION's 0.8.0 row, the
+      website's Deploy label + a zh sentence + the landing sample, gjallar-api's
+      internal docs + invoker docstring + help-bot seed text.
+- [x] `gjallar verify` sends registration's own self-evaluation call — a new
+      third check in both languages, graded as registration.py grades it, on
+      its 20 s budget (tests first: Python 26 RED, TS 28 RED). Proven on a
+      served agent: an eval_llm that raises now FAILS verify (exit 1) where it
+      used to print "ready to publish". Every doc that counted or listed
+      verify's checks updated, sample outputs replaced with a real run.
+- [ ] Commit / tag / publish — needs owner approval
+
+## Review — final gates (2026-09-28, after the review round)
+
+- SDK: pytest 902 passed (1 warning: Pydantic deprecation at
+  capabilities.py:140, a file this change does not touch); ruff check clean,
+  ruff format 70 files clean; tsc exit 0; vitest 22 files / 750 passed;
+  build exit 0; cross_check "OK — npm gjallar-sdk is wire-aligned".
+- gjallar-web: typecheck 0, lint 0, vitest 74 files / 693 passed,
+  agentPrompt.ts current with SKILL.md.
+- gjallar-api: 6101 passed, 16 deselected (eval); lint findings in the three
+  touched Python files unchanged from HEAD (0 / 8 / 2).
+- Real verify run against a served agent: no eval_llm and eval_llm_from both
+  pass the new check; a raising eval_llm fails it, exit 1.
+- Found, not fixed (out of scope, offered as a separate task): the npm
+  `verify` fails a signed-only agent's reply check ("status 401") where
+  Python marks it not tested, passes any 401/403 at the signature gate, and
+  prints different check names and summary wording. Not recorded in
+  DESIGN.md.
+
 # 0.22.0 — one scaffolding command, no login to use it
 
 Two rounds of work, both folded into the still-unpublished 0.22.0 (neither

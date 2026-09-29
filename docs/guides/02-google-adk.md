@@ -51,9 +51,9 @@ rank over your card vector)        The card is the contract; no per-agent
                                    probe. The separate "signal" phase this
                                    used to name was removed in 2026-07.
 
-POST /a2a method=message/send      your handler answers the eval
-  + metadata.gjallar.intent    ──►  prompt (or eval_llm, if you
-    = "self_evaluate"                passed one). No second method.
+POST /a2a method=message/send      eval_llm answers "can you do
+  + metadata.gjallar.intent    ──►  this?" (without one, your Runner
+    = "self_evaluate"                gets it). No second method.
 
 user picks your agent
 
@@ -247,19 +247,22 @@ gjallar verify http://localhost:8080
 ```
 
 ```
-  [PASS] card fetch (0.1s)
-  [PASS] message/send (48 chars back)
-  [PASS] unknown-method returns -32601
-  [PASS] HTTPS check skipped (localhost)
-  [PASS] card origin matches invoke origin
+  [PASS] agent card loads                               (0.0s)
+  [PASS] replies to a real message                      (48 chars back)
+  [PASS] answers registration's self-evaluation check
+  [PASS] speaks the Gjallar protocol
+  [PASS] served over HTTPS                              skipped — localhost
+  [PASS] card points back to this same address
+  [WARN] who can call your agent                        anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls
 
-verify: 5 passed, 0 warned, 0 failed
+verify: worth a look · 6 ok, 1 worth a look, 0 failed
 ```
 
-A `[PASS] message/send` means your ADK agent answered a real Gjallar call
-through the adapter.
+A `[PASS]` on "replies to a real message" means your ADK agent answered a
+real Gjallar call through the adapter. The `[WARN]` on the last line is
+expected on your own machine; see [`01-quickstart.md`](01-quickstart.md).
 
-On a `[FAIL] message/send`, the trace in the first terminal tells you what
+On a `[FAIL]` there, the trace in the first terminal tells you what
 broke — usually a missing env var or an ADK session-service issue.
 
 ---
@@ -293,7 +296,7 @@ reachability probe uses the same budget, so a cold start can miss both.
 
 ```bash
 gjallar verify https://shibuya-ramen.fly.dev
-# same five checks, now with the HTTPS one actually exercised
+# same six checks, now with the HTTPS one actually exercised
 ```
 
 ---
@@ -325,46 +328,82 @@ replicas (multiple Fly machines, say), swap `InMemorySessionService` for
 
 ---
 
-## Power user: customize self-evaluation
+## Self-evaluation: pass `eval_llm`
 
-Before Gjallar hands you a task it sometimes asks whether you can handle
-it. That question arrives as an ordinary `message/send` carrying
-`metadata.gjallar.intent="self_evaluate"` and a self-contained prompt,
-on a shorter budget. By default your ADK handler answers it — the Runner
-runs, your agent's own LLM reads the prompt and replies in the JSON the
-prompt asks for.
+Before Gjallar hands you a task it sometimes asks "can you do this?". That
+question arrives as an ordinary `message/send` flagged
+`metadata.gjallar.intent="self_evaluate"`, on a shorter budget. Its text holds
+Gjallar's instructions, the customer's task between `<<<USER_TASK_START>>>`
+and `<<<USER_TASK_END>>>`, a quotation of your own card, and the JSON to
+answer in.
 
-That default is usually right. Running your full ADK Runner for a
-yes/no question is sometimes more than you want to pay, though, and
-`eval_llm` lets you answer it with something cheaper:
+Without `eval_llm` your ADK handler answers it: the Runner runs the question
+as if a customer had typed it. That is safe only when the handler is a model
+that follows the question's instructions and does nothing else — and an ADK
+agent with tools is not. Its tools run on the question's own wording, and you
+pay for them (one production agent searched flights for an airport called
+"YOU", read out of "Rate YOUR fit"). It replies in prose instead of a verdict,
+and Gjallar ranks you on its own capability guess and records that you did not
+answer.
+
+Pass `eval_llm`. The quickest correct one is `eval_llm_from` (new in 0.30.0):
+one plain model call and your card's capabilities. In `gjallar_deploy.py`:
 
 ```python
-from gjallar import serve
+from google import genai
+from google.genai import types
+
+from gjallar import Action, define_agent, eval_llm_from
+
+_genai = genai.Client()  # reads GOOGLE_API_KEY from the environment
 
 
-async def cheap_eval(message: str) -> str:
-    # Same shape as handler: string in, string out. The prompt embedded
-    # in `message` states the JSON format it wants back.
-    return await small_model.chat(message)
+def ask(system: str, prompt: str) -> str:
+    # One plain Gemini call: no tools, no Runner, and its own timeout.
+    # Gjallar allows about 20 seconds for the whole round.
+    reply = _genai.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system,
+            http_options=types.HttpOptions(timeout=10_000),  # milliseconds
+        ),
+    )
+    return reply.text or ""
 
 
-serve(
+agent = define_agent(
     name="Shibuya Ramen",
-    description="...",
-    capabilities=["menu_catalog", "reservations"],
-    handler=handler,
-    eval_llm=cheap_eval,
+    description="Authentic ramen restaurant in Shibuya, Tokyo. ...",
+    industry="restaurant",
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions=actions,
+    brain=handler,
+    eval_llm=eval_llm_from(ask, actions),  # Action objects and bare ids alike
 )
 ```
 
-**The eval prompt contains untrusted customer text.** It is quoted to
-you, not addressed to you — treat it exactly as you treat a real task.
+The evaluator answers registration's handshake — the bare word `probe` under
+the same flag, where an error fails the check — with a decline, without
+calling Gemini. It gives the model the question and nothing else, under a
+system prompt that keeps the customer's task as data. It checks the verdict in
+code before it leaves (an explicit `can_handle`, a confidence held to [0, 1],
+only your own capability ids, a one-line reason), and when the call fails or
+returns no usable verdict it replies with a plain "unavailable" sentence
+instead of inventing one. Since 0.30.0 the SDK also routes the question to
+`eval_llm` when it arrives with no Gjallar metadata at all, recognised by its
+header and both task markers; a message with Gjallar metadata is routed by the
+flag alone.
+
+**The question contains untrusted customer text.** It is quoted to you, not
+addressed to you. Never feed an eval reply back into your Runner, never act on
+it, and scrub the question before it reaches a third-party log.
 
 > **`on_evaluate=` was removed in 0.8.0**, along with `on_signal=`,
 > `@agent.signal` and the standalone `agenthub/self_evaluate` JSON-RPC
 > method. `serve()` is keyword-only and takes no `**kwargs`, so an older
 > example that passes `on_evaluate=` raises `TypeError` immediately.
-> `eval_llm` is the replacement and it is optional.
+> `eval_llm` is the replacement.
 
 ---
 

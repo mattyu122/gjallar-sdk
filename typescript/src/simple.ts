@@ -114,12 +114,19 @@ export interface BuildAgentOptions {
   pricingModel?: string;
   provider?: Record<string, unknown> | null;
   /**
-   * OPTIONAL: a lightweight handler-shaped function to handle self-eval
-   * prompts via a cheaper code path. The SDK routes intent=self_evaluate
-   * messages to this function instead of your main handler — skipping any
-   * tool calls, runner setup, or expensive context your main handler builds.
-   * Same signature as `handler` (sync or async; second `ctx` arg
-   * optional).
+   * A handler-shaped function the SDK routes Gjallar's self-evaluation
+   * prompt to instead of your main handler — the prompt flagged
+   * intent=self_evaluate, or recognised by its header and task markers
+   * (0.30.0). Same signature as `handler` (sync or async; second `ctx` arg
+   * optional). Without it your main handler answers the prompt, which is
+   * safe only for a model-only handler (no tools, no paid APIs, no fixed
+   * pipeline). Pass it whenever your main handler calls tools or paid APIs,
+   * is not a model (a fixed pipeline, rules, a deterministic engine), might
+   * answer in prose rather than JSON, or builds heavy context (RAG, a large
+   * system prompt). The quickest correct one is
+   * `evalLlmFrom(ask, capabilities)`: one plain model call in, and the SDK
+   * answers registration's bare `probe`, checks the verdict in code, and
+   * says "unavailable" instead of inventing one (see evaluation.ts).
    *
    * **SECURITY — the eval prompt contains untrusted user content.** The
    * `message` passed to your `evalLlm` is built by Gjallar from the
@@ -202,16 +209,20 @@ function publicUrlFromEnv(): string | null {
  * custom runners can use the same construction logic as `serve()`.
  *
  * Self-evaluation: Gjallar sends self-evaluation prompts via `message/send`
- * with `metadata.gjallar.intent="self_evaluate"`. By default (no `evalLlm`),
- * those prompts route to your main `handler` — your existing LLM follows the
- * embedded JSON-format spec and replies in JSON. Zero operator burden. See
- * `BuildAgentOptions.evalLlm` for the cheap-path opt-in and its security
- * notes.
+ * with `metadata.gjallar.intent="self_evaluate"`. Without `evalLlm` those
+ * prompts route to your main `handler`. That is safe only when the handler
+ * is a model that follows the embedded JSON-format spec and does nothing
+ * else. A handler that calls tools or paid APIs, or runs a fixed pipeline,
+ * takes the prompt for a customer's request: its tools run on the prompt's
+ * own wording, it replies in prose, and Gjallar ranks the agent on its own
+ * capability guess and records that it did not answer. Pass `evalLlm` for
+ * those, e.g. `evalLlmFrom(ask, capabilities)` — see
+ * `BuildAgentOptions.evalLlm` for when, and for its security notes.
  *
  * Note: `onSignal` / `onEvaluate` options were removed. Signal is computed
  * centrally by Gjallar from your card; self-eval is sent by Gjallar as a
- * structured prompt through your normal handler (or `evalLlm` if you pass
- * one).
+ * structured prompt through `evalLlm` if you pass one, else your normal
+ * handler.
  */
 export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   // Python raises TypeError on the removed kwargs via its call protocol;
@@ -286,10 +297,10 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   // Register the user's handler under the existing invoke contract.
   agent.invoke(wrapHandler(opts.handler));
 
-  // Optional: register a separate cheap-path function for self-eval prompts.
-  // When present, the pipeline routes metadata.gjallar.intent="self_evaluate"
-  // messages here instead of the main handler. When absent, eval prompts
-  // route to the main handler (the default behavior).
+  // The function that answers Gjallar's self-eval prompts. When present, the
+  // flagged prompt (or, with no Gjallar metadata, one recognised by its text)
+  // goes here instead of the main handler. When absent, it goes to the main
+  // handler — safe only for a model-only handler.
   if (opts.evalLlm != null) {
     agent.registerEvalHandler(wrapHandler(opts.evalLlm));
   }

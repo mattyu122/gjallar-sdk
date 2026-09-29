@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from gjallar import a2a_wire
+from gjallar.evaluation import is_self_evaluation
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
@@ -439,20 +440,33 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         #   Gjallar flags self-evaluation prompts with
         #   ``params.metadata.gjallar.intent == "self_evaluate"``. When
         #   the operator passed ``eval_llm=`` to serve(), we route to
-        #   their cheap eval handler — skipping any tool calls / runner
+        #   their eval handler — skipping any tool calls / runner
         #   setup / large context the main handler would build. When no
         #   eval handler is registered (the 0.8.0a1 default), route
-        #   eval prompts to the main handler exactly as before.
+        #   eval prompts to the main handler, which is safe only when that
+        #   handler is a model and nothing else (see gjallar.evaluation).
         #
         # The intent flag lives in metadata, not in the message text
         # itself, so the agent's main handler (when used for evals)
         # doesn't see protocol-level noise — just the prompt the LLM
-        # needs to follow.
+        # needs to follow. A message with NO Gjallar metadata is also read
+        # by its text (0.30.0): the question copied by another caller used to
+        # reach the main handler as a customer's request, whose tools then
+        # ran on the question's own wording. A message that carries Gjallar
+        # metadata is routed by the flag alone — Gjallar flags every question
+        # and never a customer's task, so reading the text there would let a
+        # task shaped like the question be answered with a verdict.
         # An explicit ``"metadata": null`` is no metadata, not a crash.
         metadata = params.get("metadata")
         gjallar_meta = metadata.get("gjallar") if isinstance(metadata, dict) else None
         gjallar_meta = gjallar_meta if isinstance(gjallar_meta, dict) else {}
-        is_eval = gjallar_meta.get("intent") == "self_evaluate"
+        flagged = gjallar_meta.get("intent") == "self_evaluate"
+        recognised = not gjallar_meta and is_self_evaluation(text)
+        if recognised:
+            logger.info(
+                "message/send routed as Gjallar's question by its text (no Gjallar metadata)"
+            )
+        is_eval = flagged or recognised
         # Answers to a need this agent raised, on a continuation of that
         # task (see gjallar.needs). Empty on a first send.
         ctx = replace(ctx, answers=parse_answers(gjallar_meta))
@@ -595,10 +609,10 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
     # separate JSON-RPC method. Gjallar now sends self-evaluation
     # prompts via ``message/send`` (with intent flagged in
-    # ``metadata.gjallar.intent``). By default the agent's main handler
-    # processes the prompt and its LLM follows the embedded JSON-format
-    # spec. As of 0.8.0a2, agents can optionally pass ``eval_llm=`` to
-    # ``serve()`` for a cheaper code path that skips the main handler
-    # on eval prompts.
+    # ``metadata.gjallar.intent``). Without ``eval_llm=`` the agent's
+    # main handler processes the prompt, which is safe only for a
+    # model-only handler: one that runs tools takes it for a customer's
+    # request. ``eval_llm=`` (0.8.0a2) routes the prompt past the main
+    # handler; ``gjallar.eval_llm_from`` (0.30.0) builds a checked one.
 
     return app

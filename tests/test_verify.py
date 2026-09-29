@@ -1,22 +1,29 @@
-"""gjallar verify — the signature-gate rung.
+"""gjallar verify — the signature-gate rung and the self-evaluation rung.
 
-The other rungs are covered in ``tests/test_cli.py``; this file owns the rung
-added in 0.21: one deliberately UNSIGNED ``message/send``, where a rejection is
-the good outcome. The mock agent tells the unsigned probe apart from the smoke
-probe by its JSON-RPC ``id``, so the two can answer differently — which is
-exactly what a strict agent would do if the smoke probe were signed.
+The other rungs are covered in ``tests/test_cli.py``; this file owns two:
+
+* the rung added in 0.21: one deliberately UNSIGNED ``message/send``, where a
+  rejection is the good outcome. The mock agent tells the unsigned probe apart
+  from the smoke probe by its JSON-RPC ``id``, so the two can answer
+  differently — which is exactly what a strict agent would do if the smoke
+  probe were signed.
+* registration's self-evaluation check, sent as registration sends it. Those
+  tests run a REAL SDK agent, because the claim under test is where the SDK
+  routes the flagged message — to ``eval_llm``, which the smoke probe never
+  reaches.
 """
 
 from __future__ import annotations
 
 import json
+import uuid
 from contextlib import ExitStack
 from unittest.mock import patch
 
 import httpx
 import pytest
 
-from gjallar import _verify_cmd
+from gjallar import _verify_cmd, a2a_wire
 from gjallar._verify_cmd import (
     UNSIGNED_TIMED_OUT_HINT,
     GateProbe,
@@ -96,15 +103,21 @@ def _agent(base: str, *, unsigned_status: int = 200, unsigned_hangs: bool = Fals
     return handler
 
 
-def _run_verify(base: str, handler, capsys):
-    client = httpx.Client(transport=httpx.MockTransport(handler))
+def _run_verify_on(client: httpx.Client, base: str, capsys, *, budgets: dict | None = None):
+    """Run ``cmd_verify`` with every request it makes answered by ``client``.
+
+    ``budgets``, when given, records each ``/a2a`` call's timeout under its
+    JSON-RPC id, so a test can hold a probe to the budget it was promised.
+    """
 
     def _get(*a, **kw):
         kw.pop("timeout", None)
         return client.get(*a, **kw)
 
     def _post(*a, **kw):
-        kw.pop("timeout", None)
+        timeout = kw.pop("timeout", None)
+        if budgets is not None:
+            budgets[kw["json"].get("id")] = timeout
         return client.post(*a, **kw)
 
     with ExitStack() as stack:
@@ -112,6 +125,10 @@ def _run_verify(base: str, handler, capsys):
         stack.enter_context(patch.object(httpx, "post", _post))
         rc = _verify_cmd.cmd_verify(_Args(base))
     return rc, capsys.readouterr().out
+
+
+def _run_verify(base: str, handler, capsys, **kw):
+    return _run_verify_on(httpx.Client(transport=httpx.MockTransport(handler)), base, capsys, **kw)
 
 
 # --- the verdict table -----------------------------------------------------
@@ -275,3 +292,214 @@ def test_signature_gate_runs_after_the_existing_rungs(capsys):
     assert names[-1].startswith("who can call your agent")
     assert names[0].startswith("agent card loads")
     assert any(n.startswith("replies to a real message") for n in names[:-1])
+
+
+# --- the self-evaluation rung ------------------------------------------------
+#
+# Registration's reachability check sends ``message/send`` with the literal text
+# ``probe`` flagged ``intent=self_evaluate``, and fails the agent on a non-200,
+# a non-JSON body or a JSON-RPC error. The SDK routes that flagged message to
+# ``eval_llm`` (the main handler when none is registered). The smoke probe
+# carries no intent, so an evaluator that raised used to pass verify and then
+# fail registration.
+
+EVAL_NAME = "answers registration's self-evaluation check"
+
+
+def _rpc_reply(**member) -> httpx.Response:
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": "probe", **member})
+
+
+def _gate_refusal(status: int) -> httpx.Response:
+    """The strict gate's own refusal: it names the missing signature."""
+    return httpx.Response(
+        status,
+        json={
+            "jsonrpc": "2.0",
+            "id": "probe",
+            "error": {
+                "code": -32001,
+                "message": "request carried no invocationProof",
+                "data": {"reason": "missing_proof"},
+            },
+        },
+    )
+
+
+def test_self_evaluation_probe_is_registrations_body_without_the_proof():
+    payload = _verify_cmd.self_evaluation_payload()
+    task_id = payload["params"]["message"]["taskId"]
+    # What registration's _build_signed_invoke_probe sends, minus the signature.
+    assert payload == a2a_wire.build_message_send_body(
+        message="probe",
+        task_id=task_id,
+        message_id="probe",
+        context_id=None,
+        gjallar_meta={"intent": "self_evaluate"},
+        rpc_id="probe",
+    )
+    assert "invocationProof" not in json.dumps(payload)
+
+
+def test_self_evaluation_probe_mints_a_fresh_task_id_like_registration():
+    first = _verify_cmd.self_evaluation_payload()["params"]["message"]["taskId"]
+    second = _verify_cmd.self_evaluation_payload()["params"]["message"]["taskId"]
+    assert uuid.UUID(first) and uuid.UUID(second)
+    assert first != second
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_self_evaluation_refused_by_the_agents_own_gate_is_not_tested(status):
+    assert _verify_cmd.self_evaluation_verdict(_gate_refusal(status)) == (
+        "SKIP",
+        _verify_cmd.REPLY_UNTESTED_HINT,
+    )
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 500])
+def test_self_evaluation_fails_on_any_other_non_200(status):
+    """A bare 401/403 does not name the missing signature, so it is not the
+    agent's gate turning verify away — registration fails it like any other."""
+    response = httpx.Response(status, json={"error": "nope"})
+    assert _verify_cmd.self_evaluation_verdict(response) == ("FAIL", f"status {status}")
+
+
+def test_self_evaluation_fails_on_a_body_that_is_not_json():
+    response = httpx.Response(
+        200, content=b"<html>hi</html>", headers={"content-type": "text/html"}
+    )
+    status, detail = _verify_cmd.self_evaluation_verdict(response)
+    assert status == "FAIL"
+    assert detail.startswith("non-JSON response: ")
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (
+            {"code": -32000, "message": "Internal handler error (RuntimeError)"},
+            "JSON-RPC error -32000: Internal handler error (RuntimeError)",
+        ),
+        ({"message": "boom"}, "JSON-RPC error: boom"),
+        ({"code": -32000}, "JSON-RPC error -32000"),
+        ("boom", "JSON-RPC error: boom"),
+    ],
+)
+def test_self_evaluation_fails_on_a_json_rpc_error_and_says_registration_would_too(error, label):
+    assert _verify_cmd.self_evaluation_verdict(_rpc_reply(error=error)) == (
+        "FAIL",
+        f"{label} — registration fails an agent that errors on this check",
+    )
+
+
+def test_self_evaluation_passes_on_a_result():
+    reply = _rpc_reply(result={"artifacts": [{"parts": [{"text": "{}"}]}]})
+    assert _verify_cmd.self_evaluation_verdict(reply) == ("PASS", "")
+
+
+@pytest.mark.parametrize("error", [None, {}, "", 0])
+def test_self_evaluation_passes_whatever_registration_passes(error):
+    """Registration reads ``if rpc_error:`` and nothing else, so an empty error
+    member is no error to it. The shape of the reply is rung 2's question."""
+    assert _verify_cmd.self_evaluation_verdict(_rpc_reply(error=error)) == ("PASS", "")
+
+
+def test_the_self_evaluation_check_runs_right_after_the_smoke_probe(capsys):
+    base = "https://verify.example.com"
+    _, out = _run_verify(base, _agent(base, unsigned_status=401), capsys)
+    names = [ln.strip().split("] ", 1)[1] for ln in out.splitlines() if ln.strip().startswith("[")]
+    assert names[1].startswith("replies to a real message")
+    assert names[2].startswith(EVAL_NAME)
+
+
+def test_the_self_evaluation_check_gives_up_when_registration_does(capsys):
+    """gjallar-api waits ``gjallar_evaluate_timeout`` (20 s) for this call; a
+    longer budget here would pass an evaluator registration then times out."""
+    base = "https://verify.example.com"
+    budgets: dict = {}
+    _run_verify(base, _agent(base, unsigned_status=401), capsys, budgets=budgets)
+    assert budgets["probe"] == _verify_cmd._EVAL_TIMEOUT_S == 20
+
+
+# ...against a real SDK agent -------------------------------------------------
+
+
+def _verify_agent(agent, base: str, capsys):
+    from starlette.testclient import TestClient
+
+    return _run_verify_on(TestClient(agent.create_app()), base, capsys)
+
+
+def _build(**kw):
+    from gjallar import build_agent
+
+    return build_agent(name="Bella", capabilities=["reservations"], **kw)
+
+
+def test_an_eval_llm_that_raises_fails_verify_though_the_handler_answers(capsys):
+    evaluated: list[str] = []
+
+    def broken_evaluator(message: str) -> str:
+        evaluated.append(message)
+        raise RuntimeError("the evaluator is broken")
+
+    agent = _build(handler=lambda m: "a table for four", eval_llm=broken_evaluator)
+    rc, out = _verify_agent(agent, "https://verify.example.com", capsys)
+    # The unflagged smoke probe never reaches eval_llm, so it still passes.
+    assert "[PASS] replies to a real message" in out
+    assert f"[FAIL] {EVAL_NAME}" in out
+    assert "registration fails an agent that errors on this check" in out
+    assert evaluated == ["probe"]
+    assert "ready to publish" not in out
+    assert rc == 1
+
+
+def test_an_eval_llm_that_answers_passes(capsys):
+    evaluated: list[str] = []
+
+    def evaluator(message: str) -> str:
+        evaluated.append(message)
+        return '{"confidence": 0.9, "can_handle": true}'
+
+    agent = _build(handler=lambda m: "a table for four", eval_llm=evaluator)
+    rc, out = _verify_agent(agent, "https://verify.example.com", capsys)
+    assert f"[PASS] {EVAL_NAME}" in out
+    assert evaluated == ["probe"]
+    assert rc == 0
+
+
+def test_without_an_eval_llm_the_main_handler_answers_the_check(capsys):
+    received: list[str] = []
+
+    def handler(message: str) -> str:
+        received.append(message)
+        return "a table for four"
+
+    rc, out = _verify_agent(_build(handler=handler), "https://verify.example.com", capsys)
+    assert f"[PASS] {EVAL_NAME}" in out
+    assert "probe" in received
+    assert rc == 0
+
+
+def test_a_signed_only_agent_leaves_the_check_untested(capsys):
+    from gjallar.harness import HarnessConfig
+
+    base = "https://bella.example.com"
+    evaluated: list[str] = []
+
+    def evaluator(message: str) -> str:
+        evaluated.append(message)
+        return "{}"
+
+    agent = _build(
+        handler=lambda m: "a table for four",
+        eval_llm=evaluator,
+        harness=HarnessConfig(signature_mode="strict", public_url=base),
+    )
+    rc, out = _verify_agent(agent, base, capsys)
+    eval_line = next(ln for ln in out.splitlines() if EVAL_NAME in ln)
+    assert eval_line.strip().startswith("[SKIP]")
+    assert _verify_cmd.REPLY_UNTESTED_HINT in eval_line
+    assert evaluated == [], "the gate turned the unsigned probe away before eval_llm"
+    assert "2 not tested" in out
+    assert rc == 0

@@ -26,12 +26,13 @@ There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Candidate se
 
 As of **0.8.0** the Gjallar-defined `agenthub/self_evaluate` JSON-RPC method was
 **removed**. Self-evaluation now travels inside `message/send`, flagged by
-`params.metadata.gjallar.intent="self_evaluate"`: Gjallar embeds a structured
-prompt + JSON-format spec in the message text, the agent's normal handler
-processes it, and Gjallar parses the JSON reply server-side. Operators implement
-nothing extra (optionally pass `serve(eval_llm=fn)` for a cheaper dedicated
-handler). Agents/clients that still send `agenthub/self_evaluate` get the
-standard `-32601` (Method not found).
+`params.metadata.gjallar.intent="self_evaluate"`: Gjallar embeds its "can you
+do this?" question — instructions, the customer's task, a quotation of the
+agent's card, and the JSON format — in the message text, and parses the JSON
+reply server-side. Without `serve(eval_llm=...)` the agent's normal handler
+receives it, which is safe only when that handler is a model that does nothing
+else; see *Self-evaluation* below. Agents/clients that still send
+`agenthub/self_evaluate` get the standard `-32601` (Method not found).
 
 Source of truth for the wire format: `gjallar-api/app/services/agents/a2a_wire.py`
 — every envelope Gjallar builds or reads goes through that module, and it is
@@ -178,32 +179,45 @@ why it survives the cut.
 
 ## Self-evaluation — inside `message/send` (0.8.0+)
 
-There is **no** `agenthub/self_evaluate` method (removed in 0.8.0). When Gjallar
-wants a candidate's self-assessment during the broadcast funnel, it sends a
-normal `message/send` carrying `params.metadata.gjallar.intent="self_evaluate"`.
-The message text contains a structured prompt that asks the agent to reply in a
-specific JSON shape, e.g.:
+There is **no** `agenthub/self_evaluate` method (removed in 0.8.0). Before
+routing a task during the broadcast funnel, Gjallar asks each candidate "can
+you do this?" with a normal `message/send` carrying
+`params.metadata.gjallar.intent="self_evaluate"`. The message text holds
+Gjallar's instructions under the header `GJALLAR SELF-EVALUATION REQUEST`, the
+customer's task between `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a
+quotation of the agent's own card, and the JSON to reply with:
 
 ```json
 {
   "confidence": 0.92,
+  "can_handle": true,
   "reasoning": "Contract review is my primary specialty",
-  "capabilities_matched": ["contract_review", "consultation"],
-  "estimated_steps": 2
+  "capabilities_matched": ["contract_review", "consultation"]
 }
 ```
 
-The agent's **normal handler** processes this like any other message — its LLM
-follows the embedded instructions and emits the JSON in its reply text. Gjallar
-parses that reply server-side (`parse_eval_response` in
-`agents/agent_evaluator.py`); on a
-parse failure it falls back to a capability-intersection default, so the agent
-stays in the running without overstating fitness. Budget is 20s
-(`gjallar_evaluate_timeout`) vs 120s for real tasks.
+Gjallar parses the reply text server-side (`parse_eval_response` in
+`agents/agent_evaluator.py`). Budget is 20s (`gjallar_evaluate_timeout`) vs
+120s for real tasks.
 
-Operators implement nothing extra. For a cheaper dedicated path, pass
-`serve(eval_llm=fn)` — the SDK routes `intent="self_evaluate"` calls to `fn`
-instead of the main handler (see the quickstart).
+**Who answers it.** Without `eval_llm` the SDK hands the question to the
+agent's normal handler. That is safe only when the handler is a model that
+follows the embedded instructions and does nothing else. A handler that calls
+tools or paid APIs, runs a fixed pipeline, or might answer in prose takes the
+question for a customer's request: its tools run on the question's own wording
+(and the operator pays for them), and its reply is prose. Gjallar, finding no
+verdict — as on a timeout or an error — ranks the agent on its own capability
+guess and records that it did not answer.
+
+Such agents pass `serve(eval_llm=...)` (npm: `evalLlm`), and the SDK routes the
+question to that callable instead of the main handler — when flagged, and from
+0.30.0 also when it arrives with no Gjallar metadata at all, recognised by its
+header and both task markers. `eval_llm_from(ask, capabilities)` (npm: `evalLlmFrom`) builds a
+checked one from one plain model call: it answers registration's `probe`
+handshake without the model, keeps the customer's task as data, checks the
+verdict in code, and says "unavailable" instead of inventing one (see the
+quickstart). The question is untrusted customer text: never act on an eval
+reply or feed it back into the main handler.
 
 ---
 

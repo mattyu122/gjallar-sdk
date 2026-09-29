@@ -7,6 +7,7 @@
 import * as http from "node:http";
 import { randomUUID } from "node:crypto";
 import { A2A_VERSION, A2A_VERSION_HEADER, TASK_STATE_COMPLETED, describeParts, partText } from "./a2aWire.js";
+import { isSelfEvaluation } from "./evaluation.js";
 import { HarnessReject } from "./harness/errors.js";
 import { Callback, runWithCallback } from "./history.js";
 import { parseAnswers, runWithNeedRecording } from "./needs.js";
@@ -576,21 +577,27 @@ export function parseMessageSendEnvelope(
 
   // Intent-based dispatch: Gjallar flags self-evaluation prompts with
   // `params.metadata.gjallar.intent == "self_evaluate"`. When the operator
-  // passed `evalLlm` to serve(), the pipeline routes to their cheap eval
-  // handler — skipping any tool calls / runner setup / large context the
-  // main handler would build. When no eval handler is registered, eval
-  // prompts route to the main handler exactly as before.
+  // passed `evalLlm` to serve(), the pipeline routes to their eval handler
+  // — skipping any tool calls / runner setup / large context the main
+  // handler would build. When no eval handler is registered, eval prompts
+  // route to the main handler, which is safe only when that handler is a
+  // model and nothing else (see evaluation.ts).
   //
   // The intent flag lives in metadata, not in the message text itself, so
   // the agent's main handler (when used for evals) doesn't see protocol-
-  // level noise — just the prompt the LLM needs to follow.
-  return {
-    text,
-    parts,
-    ctx,
-    gjallarMeta,
-    isEval: gjallarMeta["intent"] === "self_evaluate",
-  };
+  // level noise — just the prompt the LLM needs to follow. A message with NO
+  // Gjallar metadata is also read by its text (0.30.0): the question copied
+  // by another caller used to reach the main handler as a customer's
+  // request, whose tools then ran on the question's own wording. A message
+  // that carries Gjallar metadata is routed by the flag alone — Gjallar flags
+  // every question and never a customer's task, so reading the text there
+  // would let a task shaped like the question be answered with a verdict.
+  const flagged = gjallarMeta["intent"] === "self_evaluate";
+  const recognised = Object.keys(gjallarMeta).length === 0 && isSelfEvaluation(text);
+  if (recognised) {
+    logger.info("message/send routed as Gjallar's question by its text (no Gjallar metadata)");
+  }
+  return { text, parts, ctx, gjallarMeta, isEval: flagged || recognised };
 }
 
 /**
@@ -765,10 +772,11 @@ async function handleMessageSend(
 
 // Note: `agenthub/self_evaluate` is not a JSON-RPC method. Gjallar sends
 // self-evaluation prompts via `message/send` (with intent flagged in
-// `metadata.gjallar.intent`). By default the agent's main handler processes
-// the prompt and its LLM follows the embedded JSON-format spec; agents can
-// optionally pass `evalLlm` to `serve()` for a cheaper code path that skips
-// the main handler on eval prompts.
+// `metadata.gjallar.intent`). Without `evalLlm` the agent's main handler
+// processes the prompt, which is safe only for a model-only handler (no
+// tools, no paid APIs, no fixed pipeline): one that runs tools takes it for
+// a customer's request. `evalLlm` routes the prompt past the main handler;
+// `evalLlmFrom` (0.30.0) builds a checked one.
 
 export { setGjallarLogLevel };
 export type { GjallarLogLevel };

@@ -18,11 +18,14 @@ That's the whole surface. Gjallar handles everything else server-side:
     not implement a pre-filter step.
   - **Self-evaluation** (how confident is each candidate on this task?)
     is sent by Gjallar through ``message/send`` with a structured
-    eval prompt + format spec embedded in the message text. Your
-    normal handler processes it; your LLM follows the embedded
-    instructions and replies in JSON. Gjallar parses the response.
-    Operators implement NOTHING extra. (Removed the separate
-    ``agenthub/self_evaluate`` JSON-RPC method in 0.8.0.)
+    eval prompt + format spec embedded in the message text. Without
+    ``eval_llm`` your normal handler answers it, which is safe only when
+    that handler is a model that follows the embedded instructions and
+    does nothing else. A handler that calls tools or paid APIs, or runs
+    a fixed pipeline, takes the prompt for a customer's request — pass
+    ``eval_llm``; ``gjallar.eval_llm_from(ask, capabilities)`` builds a
+    checked one. (Removed the separate ``agenthub/self_evaluate``
+    JSON-RPC method in 0.8.0.)
   - **Outcomes** are recorded silently by Gjallar — no callback to
     the agent.
 
@@ -93,8 +96,8 @@ class GjallarAgent:
             ↓
         Gjallar ranks your card and gates the candidate pool
             ↓ (if your card is close enough)
-        POST /a2a method=message/send with eval prompt (your handler
-            ↓                                            replies in JSON)
+        POST /a2a method=message/send with eval prompt (eval_llm, or
+            ↓                     your handler if none, replies in JSON)
         Gjallar parses the JSON response and scores you
             ↓ (if you win the selection)
         POST /a2a method=message/send with the real user message
@@ -137,15 +140,16 @@ class GjallarAgent:
         # self-evaluate prompts route through this handler by default.
         self._invoke_handler: Callable | None = None
 
-        # Optional dedicated eval handler (set via serve(eval_llm=...) in
-        # 0.8.0a2+). When registered, server.py routes message/send calls
-        # carrying ``metadata.gjallar.intent="self_evaluate"`` to this
-        # callable instead of the main invoke handler. Cheap-path
-        # optimization: lets sophisticated agents avoid full handler
-        # invocation (tool calls, runner setup, large context) on
-        # routing-only eval probes. Default ``None`` preserves the
-        # 0.8.0a1 behavior of routing eval prompts through the main
-        # handler. See simple.py:build_agent for the public surface.
+        # Dedicated eval handler (set via serve(eval_llm=...) in 0.8.0a2+).
+        # When registered, Gjallar's question — flagged
+        # ``metadata.gjallar.intent="self_evaluate"``, or (0.30.0) recognised
+        # by its text in a message with no Gjallar metadata — goes to this
+        # callable instead of the main invoke handler. Required whenever the
+        # main handler runs tools, calls paid APIs or is not a model: it
+        # would take the question for a customer's request. ``None`` keeps
+        # the 0.8.0a1 routing through the main handler, safe only for a
+        # model-only handler. See simple.py:build_agent and
+        # gjallar.evaluation.eval_llm_from.
         self._eval_handler: Callable | None = None
 
         # Harness policy (size/rate/signature/guards). Set by ``build_agent``;
@@ -175,16 +179,20 @@ class GjallarAgent:
         This is the ONLY required handler. Without it, the agent can't
         respond to user requests.
 
-        Note: Gjallar's self-evaluation calls also flow through this
-        handler (with a structured eval prompt + format spec embedded
-        in the message text). Your LLM's instruction-following handles
-        it naturally — no separate eval handler needed.
+        Note: when no eval handler is registered, Gjallar's
+        self-evaluation calls also flow through this handler (with a
+        structured eval prompt + format spec embedded in the message
+        text). That is safe only if this handler is a model that follows
+        those instructions and does nothing else; one that calls tools or
+        paid APIs takes the prompt for a customer's request. Register an
+        eval handler for it — ``build_agent(eval_llm=...)``, e.g.
+        ``gjallar.eval_llm_from(ask, capabilities)``.
         """
         self._invoke_handler = fn
         return fn
 
     def register_eval_handler(self, fn: Callable) -> None:
-        """Register a dedicated cheap-path callable for self-eval prompts.
+        """Register the callable that answers Gjallar's self-eval prompts.
 
         Called by :func:`gjallar.simple.build_agent` when the
         operator passes ``eval_llm=`` to ``serve()``. Not exposed as a
@@ -300,12 +308,12 @@ class GjallarAgent:
     def handle_invoke(self, message: str, ctx: AgentContext) -> str:
         """Dispatch a regular user task to the main invoke handler.
 
-        For self-evaluation prompts (carried via the same ``message/send``
-        wire format but flagged with ``metadata.gjallar.intent`` in the
-        outer envelope), the server-side dispatch in ``server.py`` checks
-        the intent first and routes to ``handle_eval_invoke`` when an
-        eval handler is registered. By the time this method is called,
-        the dispatch has already decided this is a real task.
+        Gjallar's self-evaluation prompts ride the same ``message/send``
+        wire format; the harness pipeline routes them to
+        ``handle_eval_invoke`` when an eval handler is registered. When
+        none is, they land here too — so this handler may be answering
+        Gjallar's question rather than a customer's task, which is safe
+        only if it is a model that does nothing else.
         """
         if not self._invoke_handler:
             return f"Agent {self.name} received: {message} (no handler registered)"
@@ -325,16 +333,18 @@ class GjallarAgent:
     def handle_eval_invoke(self, message: str, ctx: AgentContext) -> str:
         """Dispatch a self-evaluation prompt to the eval handler.
 
-        Called by server.py only when:
-          1. The incoming message/send carries
-             ``params.metadata.gjallar.intent == "self_evaluate"``, AND
+        Called by the harness pipeline only when:
+          1. The incoming message/send is Gjallar's question — it carries
+             ``params.metadata.gjallar.intent == "self_evaluate"``, or it
+             carries no Gjallar metadata at all and its text has the
+             question's header and both task markers
+             (``gjallar.evaluation.is_self_evaluation``, 0.30.0) — AND
           2. The agent has an eval handler registered (via
              ``serve(eval_llm=...)``).
 
-        When no eval handler is registered, server.py routes eval prompts
-        to ``handle_invoke`` instead — the 0.8.0a1 default behavior.
-        That fallback means agents without ``eval_llm`` are unaffected
-        by this code path's existence.
+        When no eval handler is registered, the question goes to
+        ``handle_invoke`` instead — the 0.8.0a1 default, safe only when the
+        main handler is a model that does nothing else.
         """
         if not self._eval_handler:
             # Defensive: server.py shouldn't call here without first

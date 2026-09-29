@@ -1,26 +1,46 @@
 /**
  * `gjallar verify` — check a running agent against the Gjallar unified
- * contract. Mirrors the registration-time checks in gjallar-api's
- * registration.py so a verify-passing agent is also a registration-passing
- * agent. Port of the Python SDK's `_verify_cmd.py`.
+ * contract. Port of the Python SDK's `_verify_cmd.py`.
  *
- * Five checks: card fetch, `message/send`, unknown method -> -32601, HTTPS +
- * card origin, and the signature gate — one deliberately UNSIGNED
- * `message/send`: a 401/403 means the agent enforces the network's invocation
- * proof (strict); a 200 means it will answer anyone, which is a WARN pointing
- * at `GJALLAR_PUBLIC_URL`. A warn-mode agent dispatches the unsigned call to
- * its brain exactly like rung 2, so the probe gets rung 2's time budget, and a
- * probe that gets no answer after the card was fetched is a WARN too — the
- * card already proved the agent reachable, so "unreachable" would be false.
+ * Overlaps the registration-time checks in gjallar-api's registration.py — the
+ * card fetch and the `/a2a` call, which rung 3 sends exactly as registration
+ * does — but is NOT the same list: registration also requires capabilities and
+ * a description, and reads the domain's RDAP age and DNS records, none of which
+ * this command can see. Passing here is good evidence for registration, not a
+ * guarantee of it.
+ *
+ * Six checks:
+ *
+ *  1. card fetch
+ *  2. `message/send` — unflagged, so it exercises the main handler only
+ *  3. registration's self-evaluation call — the text `probe` flagged
+ *     `intent=self_evaluate`, which reaches `evalLlm` (the main handler when
+ *     none is registered). Graded as registration grades it, on registration's
+ *     own time budget: a non-200, a non-JSON body or a JSON-RPC `error` fails.
+ *     Unsigned, so a signed-only agent leaves it untested
+ *  4. unknown method -> -32601
+ *  5. HTTPS + card origin
+ *  6. the signature gate — one deliberately UNSIGNED `message/send`: a 401/403
+ *     whose body names `missing_proof` means the agent enforces the network's
+ *     invocation proof (strict); the same status without that reason is
+ *     something in front of the agent refusing everyone, a FAIL; a 200 means
+ *     it will answer anyone, which is a WARN pointing at `GJALLAR_PUBLIC_URL`.
+ *     A warn-mode agent dispatches the unsigned call to its brain exactly like
+ *     rung 2, so the probe gets rung 2's time budget, and a probe that gets no
+ *     answer after the card was fetched is a WARN too — the card already
+ *     proved the agent reachable, so "unreachable" would be false.
  *
  * Removed in 0.20.0: the `--probes` section, which ran the operator's own
  * capability probes — their question, their answer key, their machine. Nothing
  * downstream ever saw the result. What remains is the check that means
  * something to a third party, because the registry independently repeats it:
  * the endpoint answers a real call.
+ *
+ * The output is the pip CLI's, line for line; typescript/DESIGN.md lists the
+ * few places it is not, and why.
  */
 
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 
 import { buildMessageSendBody, versionHeaders } from "../a2aWire.js";
 import { ensureLogin } from "../account-gate.js";
@@ -34,10 +54,18 @@ import {
   origin,
   postJson,
   print,
-  pyRepr,
-  shellQuote,
+  pyReprJson,
+  pyStr,
   stripTrailingSlashes,
 } from "../cli-shared.js";
+import { pyStrip } from "../evaluation.js";
+import {
+  printAgentNotRunningHint,
+  printNotTestedNote,
+  printReadyToPublish,
+  summaryLine,
+} from "./verify-report.js";
+import type { CheckResult } from "./verify-report.js";
 
 // ===========================================================================
 // gjallar verify
@@ -47,30 +75,77 @@ export interface VerifyArgs {
   url: string;
 }
 
-// Transport budget for every `message/send` verify sends — the smoke probe and
-// the unsigned probe alike. Both reach the operator's brain on a warn-mode
-// agent (the gate only logs there), so a shorter budget on the unsigned probe
-// would fail agents whose handler takes 10-30 s while rung 2 passed them.
+// Transport budget for the smoke probe and the unsigned probe alike. Both reach
+// the operator's brain on a warn-mode agent (the gate only logs there), so a
+// shorter budget on the unsigned probe would fail agents whose handler takes
+// 10-30 s while rung 2 passed them. The self-evaluation call has its own.
 export const SEND_TIMEOUT_MS = 30_000;
+
+// Registration's budget for its self-evaluation call — gjallar-api's
+// `settings.gjallar_evaluate_timeout`. Rung 3 gives up when registration
+// would, so an evaluator slow enough to fail registration cannot pass here on
+// rung 2's longer budget.
+export const EVAL_TIMEOUT_MS = 20_000;
 
 // Signature-gate probe. The HTTP statuses a strict SignatureGate answers an
 // unsigned call with; anything else is either "accepted" (200) or "not an
 // agent we understand".
 const UNSIGNED_REJECTED: readonly number[] = [401, 403];
 
+// Column the detail text starts at — the longest check name plus the tag.
+const DETAIL_COL = 55;
+
+// The one refusal that means the agent's own gate did its job. Every other
+// reason string reaches this probe only if something ahead of the gate is
+// broken, and an absent reason means the refusal never came from a Gjallar
+// agent at all — an unsigned call short-circuits at the missing-proof branch
+// of `harness/signature.ts`, so no other reason is reachable from here.
+const GATE_HEALTHY_REASON = "missing_proof";
+
+// Display names. Each says what the developer gets, not what was measured:
+// error codes and protocol nouns belong in the detail line, where someone
+// debugging will look, and nowhere near the name someone is skimming.
+export const N_CARD = "agent card loads";
+export const N_REPLY = "replies to a real message";
+export const N_EVAL = "answers registration's self-evaluation check";
+export const N_PROTO = "speaks the Gjallar protocol";
+export const N_HTTPS = "served over HTTPS";
+export const N_ORIGIN = "card points back to this same address";
+export const N_GATE = "who can call your agent";
+
 export const UNSIGNED_ACCEPTED_HINT =
-  "unsigned calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent";
+  "anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls";
 export const UNSIGNED_TIMED_OUT_HINT =
-  "unsigned probe timed out — could not tell whether the gate is enforced";
+  "no answer in time — could not tell who is allowed to call it";
+export const GATE_NO_ENVELOPE_HINT =
+  "nobody — something in front of the agent refused us, not the agent itself";
+export const REPLY_UNTESTED_HINT = "NOT TESTED — this agent only accepts signed calls";
+export const EVAL_ERRORED_HINT = "registration fails an agent that errors on this check";
 
 /** Transport for the unsigned probe — the seam publish and verify share so
- * both stay unit-testable without a network. */
+ * both stay unit-testable without a network. The body is read because the
+ * refusal says who refused. */
 export type UnsignedProbePost = (
   url: string,
   body: Record<string, unknown>,
   timeoutMs: number,
   extraHeaders?: Record<string, string>,
-) => Promise<{ status: number }>;
+) => Promise<{ status: number; text(): Promise<string> }>;
+
+/**
+ * What one unsigned call learned: the status, and who answered it.
+ *
+ * `reason` is `error.data.reason` from the agent's own rejection body, and
+ * null when the response carried no Gjallar error envelope. That distinction
+ * is the whole point of the type: a bare 401 cannot tell an agent's own
+ * signature check apart from a load balancer refusing every caller before the
+ * agent is reached, and those two need opposite advice. `status` is null when
+ * no response came back at all.
+ */
+export interface GateProbe {
+  readonly status: number | null;
+  readonly reason: string | null;
+}
 
 /**
  * A `message/send` request carrying NO invocation proof.
@@ -89,16 +164,17 @@ export function unsignedSendPayload(): Record<string, unknown> {
 }
 
 /**
- * POST one unsigned `message/send` to `base/a2a`; resolve to its HTTP status.
+ * POST one unsigned `message/send` to `base/a2a` and read the refusal.
  *
- * Resolves to `null` when the agent could not be reached at all — that is the
- * card-fetch rung's finding, not this one's. `httpPost` is injectable so
- * publish and verify share one probe and both stay unit-testable.
+ * A `status` of null means the agent could not be reached at all — that is
+ * the card-fetch rung's finding, not this one's. `httpPost` is injectable so
+ * publish and verify share one probe and both stay unit-testable without a
+ * network.
  */
-export async function probeUnsignedSend(
+export async function probeGate(
   base: string,
   httpPost: UnsignedProbePost = postJson,
-): Promise<number | null> {
+): Promise<GateProbe> {
   try {
     const resp = await httpPost(
       `${stripTrailingSlashes(base)}/a2a`,
@@ -110,32 +186,58 @@ export async function probeUnsignedSend(
       // The two must stay distinguishable.
       versionHeaders(),
     );
-    return resp.status;
+    // Read here, inside the try: httpx reads the whole body before `post`
+    // returns, so a body that breaks off is no response at all in Python.
+    return { status: resp.status, reason: gateReason(await resp.text()) };
   } catch {
-    return null;
+    return { status: null, reason: null };
   }
 }
 
 /**
- * Map an unsigned-probe status to a verify `[status, detail]` pair.
+ * The status alone, for callers that do not need to know why.
  *
- * A strict gate rejects before dispatch, so 401/403 is the only PASS. A 200 is
- * the agent answering a caller who proved nothing — a WARN rather than a FAIL
- * because a local `gjallar dev` run legitimately runs in warn mode.
+ * `gjallar publish` asks this probe one question — did the agent answer a
+ * caller who proved nothing? — so it keeps the narrow view.
+ */
+export async function probeUnsignedSend(
+  base: string,
+  httpPost: UnsignedProbePost = postJson,
+): Promise<number | null> {
+  return (await probeGate(base, httpPost)).status;
+}
+
+/**
+ * Map an unsigned probe to a verify `[status, detail]` pair.
  *
- * `null` means the probe got no HTTP response. Whether that is a FAIL depends
- * on what rung 1 saw: if the card fetch already succeeded the agent is
+ * A strict gate rejects before dispatch, so a 401/403 that NAMES the missing
+ * signature is the only PASS. The same status with any other reason means the
+ * gate is answering wrongly, and with no reason at all means something ahead
+ * of the agent is answering instead. A 200 is the agent answering a caller who
+ * proved nothing — a WARN rather than a FAIL because a local `gjallar dev` run
+ * legitimately runs in warn mode.
+ *
+ * A null status means the probe got no HTTP response. Whether that is a FAIL
+ * depends on what rung 1 saw: if the card fetch already succeeded the agent is
  * reachable and the probe most likely timed out inside the brain, which this
  * rung cannot grade — a WARN, so a slow handler never flips a passing verify
  * to exit 1 on timing alone. Only when the card fetch also failed is the agent
  * really unreachable.
  */
 export function signatureGateVerdict(
-  status: number | null,
+  probe: GateProbe,
   cardFetched: boolean,
 ): [status: string, detail: string] {
+  const { status, reason } = probe;
   if (status !== null && UNSIGNED_REJECTED.includes(status)) {
-    return ["PASS", "strict — unsigned calls rejected"];
+    if (reason === GATE_HEALTHY_REASON) {
+      return ["PASS", "only the Gjallar network — it turned us away"];
+    }
+    // A Gjallar envelope, but refusing for a cause an unsigned caller cannot
+    // have triggered. The gate is answering, and answering wrongly — a signed
+    // call from the network would fare no better.
+    if (reason) return ["FAIL", `the gate is misconfigured: ${reason}`];
+    return ["FAIL", GATE_NO_ENVELOPE_HINT];
   }
   if (status === 200) {
     return ["WARN", UNSIGNED_ACCEPTED_HINT];
@@ -143,14 +245,108 @@ export function signatureGateVerdict(
   if (status === null) {
     return cardFetched ? ["WARN", UNSIGNED_TIMED_OUT_HINT] : ["FAIL", "agent unreachable"];
   }
+  if (reason) return ["FAIL", `the gate is misconfigured: ${reason} (status ${status})`];
   return ["FAIL", `status ${status}`];
 }
 
+/**
+ * Registration's self-evaluation call, built as registration builds it.
+ *
+ * gjallar-api's `_build_signed_invoke_probe` sends the literal text `probe`
+ * flagged `intent=self_evaluate`, with message and JSON-RPC ids of `probe` and
+ * a fresh uuid task id. This is that body minus the invocation proof, which
+ * verify holds no key to make.
+ */
+export function selfEvaluationPayload(): Record<string, unknown> {
+  return buildMessageSendBody({
+    message: "probe",
+    taskId: randomUUID(),
+    messageId: "probe",
+    rpcId: "probe",
+    gjallarMeta: { intent: "self_evaluate" },
+  });
+}
+
+/**
+ * `error.data.reason` from a response body, or null. The body is whatever a
+ * stranger's infrastructure returned — HTML, empty, JSON of any shape — so any
+ * surprise means "no Gjallar envelope here", never an exception.
+ */
+function gateReason(text: string): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const err = isDict(body) ? body["error"] : undefined;
+  const data = isDict(err) ? err["data"] : undefined;
+  const reason = isDict(data) ? data["reason"] : undefined;
+  return typeof reason === "string" && reason ? reason : null;
+}
+
+/** The agent's own strict gate turned the call away, naming the missing
+ * signature — verify cannot sign, so what lies behind the gate is untested,
+ * not broken. */
+function refusedByOwnGate(status: number, text: string): boolean {
+  return UNSIGNED_REJECTED.includes(status) && gateReason(text) === GATE_HEALTHY_REASON;
+}
+
+/** Python truthiness, which registration's `if rpc_error:` applies: an empty
+ * object or array is falsy there, though truthy in JS. */
+function pyTruthy(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (isDict(value)) return Object.keys(value).length > 0;
+  return Boolean(value);
+}
+
+/** `JSON-RPC error <code>: <message>`, naming only the parts the agent sent.
+ * Like registration, a non-object error member is itself the message. */
+function rpcErrorLabel(err: unknown): string {
+  const code = isDict(err) ? err["code"] : undefined;
+  const message = isDict(err) ? err["message"] : err;
+  let label = "JSON-RPC error";
+  if (typeof code === "number" && Number.isInteger(code)) label += ` ${code}`;
+  if (typeof message === "string" && message) label += `: ${message}`;
+  return label;
+}
+
+/**
+ * Grade the self-evaluation call exactly as registration grades it.
+ *
+ * Registration fails the agent on a non-200, on a body that is not JSON, and
+ * on a JSON-RPC `error` member that is truthy (it tests `if rpc_error:`).
+ * Every other 200 passes, because registration reads nothing else — so this
+ * rung reads nothing else either; whether the reply is well-formed is rung 2's
+ * question. The one exception is the agent's own strict gate naming the missing
+ * signature: that says verify cannot sign, not that the agent is broken, so the
+ * call is untested.
+ */
+export function selfEvaluationVerdict(
+  status: number,
+  text: string,
+): [status: string, detail: string] {
+  if (refusedByOwnGate(status, text)) return ["SKIP", REPLY_UNTESTED_HINT];
+  if (status !== 200) return ["FAIL", `status ${status}`];
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch (exc) {
+    return ["FAIL", `non-JSON response: ${excLabel(exc)}`];
+  }
+  const err = isDict(body) ? body["error"] : undefined;
+  if (pyTruthy(err)) return ["FAIL", `${rpcErrorLabel(err)} — ${EVAL_ERRORED_HINT}`];
+  return ["PASS", ""];
+}
+
 /** The text of `parts` run together, taking any part that has a `text`; ""
- * when `parts` is not a list. */
+ * when `parts` is not a list. Also "" when a part's `text` is not a string:
+ * Python's `str.join` raises there, and the caller moves on to the next place
+ * a reply can be, exactly as it does for an empty one. */
 function joinedText(parts: unknown): string {
   if (!Array.isArray(parts)) return "";
-  return parts.map((pt) => (isDict(pt) && typeof pt["text"] === "string" ? pt["text"] : "")).join("");
+  const texts = parts.filter(isDict).map((pt) => ("text" in pt ? pt["text"] : ""));
+  return texts.every((t) => typeof t === "string") ? texts.join("") : "";
 }
 
 /**
@@ -206,39 +402,39 @@ async function probeCardFetch(
     const elapsed = (performance.now() - t0) / 1000;
     ctx.noteHtml404(r);
     if (r.status !== 200) {
-      ctx.emit("FAIL", "card fetch", `(${elapsed.toFixed(1)}s) status ${r.status}`);
+      ctx.emit("FAIL", N_CARD, `(${elapsed.toFixed(1)}s) status ${r.status}`);
       return null;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch (exc) {
-      ctx.emit("FAIL", "card fetch", `(${elapsed.toFixed(1)}s) invalid JSON: ${excLabel(exc)}`);
+      ctx.emit("FAIL", N_CARD, `(${elapsed.toFixed(1)}s) invalid JSON: ${excLabel(exc)}`);
       return null;
     }
     const endpoints = isDict(parsed) ? parsed["endpoints"] : undefined;
     if (!isDict(parsed) || !isDict(endpoints) || !("invoke" in endpoints)) {
-      ctx.emit("FAIL", "card fetch", "(missing endpoints.invoke)");
+      ctx.emit("FAIL", N_CARD, "(missing endpoints.invoke)");
       return null;
     }
     if (elapsed > CARD_FAIL_S) {
       ctx.emit(
         "FAIL",
-        "card fetch",
+        N_CARD,
         `(${elapsed.toFixed(1)}s - exceeds ${CARD_FAIL_S.toFixed(1)}s budget)`,
       );
       return null;
     }
     if (elapsed > CARD_WARN_S) {
-      ctx.emit("WARN", "card fetch", `(${elapsed.toFixed(1)}s - slow)`);
+      ctx.emit("WARN", N_CARD, `(${elapsed.toFixed(1)}s - slow)`);
     } else if (elapsed > CARD_OK_S) {
-      ctx.emit("WARN", "card fetch", `(${elapsed.toFixed(1)}s)`);
+      ctx.emit("WARN", N_CARD, `(${elapsed.toFixed(1)}s)`);
     } else {
-      ctx.emit("PASS", "card fetch", `(${elapsed.toFixed(1)}s)`);
+      ctx.emit("PASS", N_CARD, `(${elapsed.toFixed(1)}s)`);
     }
     return parsed;
   } catch (exc) {
-    ctx.emit("FAIL", "card fetch", excLabel(exc));
+    ctx.emit("FAIL", N_CARD, excLabel(exc));
     return null;
   }
 }
@@ -259,8 +455,15 @@ async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void
     );
     const text = await r.text();
     ctx.noteHtml404(r);
+    if (refusedByOwnGate(r.status, text)) {
+      // The agent named the missing signature, so this is its own gate doing
+      // its job. verify carries no signing key and never can, so the handler
+      // is unreachable from here — untested, not broken.
+      ctx.emit("SKIP", N_REPLY, REPLY_UNTESTED_HINT);
+      return;
+    }
     if (r.status !== 200) {
-      ctx.emit("FAIL", "message/send", `status ${r.status}`);
+      ctx.emit("FAIL", N_REPLY, `status ${r.status}`);
       return;
     }
     // Defensive JSON parse: a 200 OK can still carry an HTML body if the
@@ -271,46 +474,69 @@ async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void
       const parsed: unknown = JSON.parse(text);
       body = isDict(parsed) ? parsed : {};
     } catch (exc) {
-      ctx.emit("FAIL", "message/send", `non-JSON response: ${excLabel(exc)}`);
+      ctx.emit("FAIL", N_REPLY, `non-JSON response: ${excLabel(exc)}`);
       return;
     }
     if (body["jsonrpc"] !== "2.0") {
-      ctx.emit("FAIL", "message/send", "response not JSON-RPC 2.0");
+      ctx.emit("FAIL", N_REPLY, "response not JSON-RPC 2.0");
     } else if ("error" in body) {
       const err = isDict(body["error"]) ? body["error"] : {};
-      ctx.emit("FAIL", "message/send", `JSON-RPC error ${err["code"]}: ${err["message"]}`);
+      ctx.emit("FAIL", N_REPLY, `JSON-RPC error ${pyStr(err["code"])}: ${pyStr(err["message"])}`);
     } else if (!("result" in body)) {
-      ctx.emit("FAIL", "message/send", "response has neither result nor error");
+      ctx.emit("FAIL", N_REPLY, "response has neither result nor error");
     } else {
       // The shape being right is not the same as the agent having answered.
       // This is the one thing verify can honestly prove to a third party — a
       // real call got a real reply — so check the reply is actually there.
       // WARN, not FAIL: a handler may legitimately say nothing to a nonsense
       // input, and this command reports facts rather than inventing a refusal.
+      // Python's whitespace and Python's count, which is of code points.
       const reply = extractReply(body);
-      if (reply.trim()) {
-        ctx.emit("PASS", "message/send", `(${reply.length} chars back)`);
+      if (pyStrip(reply)) {
+        ctx.emit("PASS", N_REPLY, `(${[...reply].length} chars back)`);
       } else {
         ctx.emit(
           "WARN",
-          "message/send",
+          N_REPLY,
           "answered with an empty reply — the endpoint is up but returned no text",
         );
       }
     }
   } catch (exc) {
-    ctx.emit("FAIL", "message/send", excLabel(exc));
+    ctx.emit("FAIL", N_REPLY, excLabel(exc));
   }
 }
 
 /**
- * Probe 3 — an unknown JSON-RPC method must answer HTTP 200 with a -32601
+ * Probe 3 — registration's self-evaluation call: the one registration makes
+ * before it lists an agent, flagged so the SDK hands it to `evalLlm` — a path
+ * probe 2's unflagged message never reaches. Registration's verdict and
+ * registration's budget, not probe 2's.
+ */
+async function probeSelfEvaluation(base: string, ctx: VerifyProbeCtx): Promise<void> {
+  try {
+    const r = await postJson(
+      `${base}/a2a`,
+      selfEvaluationPayload(),
+      EVAL_TIMEOUT_MS,
+      versionHeaders(),
+    );
+    const text = await r.text();
+    ctx.noteHtml404(r);
+    const [status, detail] = selfEvaluationVerdict(r.status, text);
+    ctx.emit(status, N_EVAL, detail);
+  } catch (exc) {
+    ctx.emit("FAIL", N_EVAL, excLabel(exc));
+  }
+}
+
+/**
+ * Probe 4 — an unknown JSON-RPC method must answer HTTP 200 with a -32601
  * error body. A non-200 here means there is no JSON-RPC server at this URL at
  * all (most often the operator's agent isn't running and something else is
  * answering — Vite, an nginx default, a different dev server).
  */
 async function probeUnknownMethod(base: string, ctx: VerifyProbeCtx): Promise<void> {
-  const NAME = "unknown-method returns -32601";
   try {
     const r = await postJson(
       `${base}/a2a`,
@@ -321,112 +547,48 @@ async function probeUnknownMethod(base: string, ctx: VerifyProbeCtx): Promise<vo
     const text = await r.text();
     ctx.noteHtml404(r);
     if (r.status !== 200) {
-      ctx.emit("FAIL", NAME, `status ${r.status} (expected 200 with JSON-RPC error body)`);
+      ctx.emit("FAIL", N_PROTO, `status ${r.status} (expected 200 with JSON-RPC error body)`);
       return;
     }
-    let body: Record<string, unknown>;
+    let body: unknown;
     try {
-      const parsed: unknown = JSON.parse(text);
-      body = isDict(parsed) ? parsed : {};
+      body = JSON.parse(text);
     } catch (exc) {
-      ctx.emit("FAIL", NAME, `non-JSON response: ${excLabel(exc)}`);
+      ctx.emit("FAIL", N_PROTO, `non-JSON response: ${excLabel(exc)}`);
       return;
     }
-    const err = isDict(body["error"]) ? body["error"] : {};
+    const err = isDict(body) && isDict(body["error"]) ? body["error"] : {};
     if (err["code"] === -32601) {
-      ctx.emit("PASS", NAME, "");
+      ctx.emit("PASS", N_PROTO, "");
     } else {
-      ctx.emit("FAIL", NAME, `got ${JSON.stringify(body)}`);
+      ctx.emit("FAIL", N_PROTO, `got ${pyReprJson(body)}`);
     }
   } catch (exc) {
-    ctx.emit("FAIL", NAME, excLabel(exc));
+    ctx.emit("FAIL", N_PROTO, excLabel(exc));
   }
 }
 
-/** Probe 4 — transport security, and that the card points at its own origin. */
+/** Probe 5 — transport security, and that the card points at its own origin. */
 function probeTransportAndOrigin(
   base: string,
   cardBody: Record<string, unknown> | null,
   ctx: VerifyProbeCtx,
 ): void {
   if (isLocalhost(base)) {
-    ctx.emit("PASS", "HTTPS check skipped (localhost)", "");
+    ctx.emit("PASS", N_HTTPS, "skipped — localhost");
   } else if (!base.startsWith("https://")) {
-    ctx.emit("FAIL", "HTTPS required for remote agents", "");
+    ctx.emit("FAIL", N_HTTPS, "a remote agent must use https");
   } else {
-    ctx.emit("PASS", "HTTPS check", "");
+    ctx.emit("PASS", N_HTTPS, "");
   }
 
   if (cardBody === null) return;
   const endpoints = cardBody["endpoints"] as Record<string, unknown>;
   const invokeUrl = String(endpoints["invoke"]);
   if (origin(invokeUrl) !== origin(base)) {
-    ctx.emit(
-      "FAIL",
-      "card origin matches invoke origin",
-      `card_url=${origin(base)} invoke=${origin(invokeUrl)}`,
-    );
+    ctx.emit("FAIL", N_ORIGIN, `card_url=${origin(base)} invoke=${origin(invokeUrl)}`);
   } else {
-    ctx.emit("PASS", "card origin matches invoke origin", "");
-  }
-}
-
-/**
- * When card fetch + message/send BOTH fail with the most common symptom
- * (non-200 / non-JSON), the operator's agent almost certainly isn't running at
- * the URL they passed. Print an actionable hint instead of leaving them to
- * puzzle out the trace.
- *
- * Distinguishes "nothing on port" (fetch failure) from "wrong server on port"
- * (a real HTTP 404 with an HTML body — a process IS there, it just isn't the
- * agent), because the fixes differ: start the agent vs. find and kill the
- * squatter first.
- */
-function printAgentNotRunningHint(
-  base: string,
-  results: ReadonlyArray<[status: string, name: string, detail: string]>,
-  html404Seen: readonly boolean[],
-): void {
-  const cardFailed = results.some(([s, name]) => s === "FAIL" && name.includes("card fetch"));
-  const invokeFailed = results.some(([s, name]) => s === "FAIL" && name === "message/send");
-  if (!cardFailed || !invokeFailed) return;
-
-  print();
-  const baseQ = shellQuote(base);
-  let displayPort = 8080;
-  try {
-    const p = new URL(base).port;
-    if (p) displayPort = Number(p);
-  } catch {
-    /* keep default */
-  }
-
-  if (html404Seen.some(Boolean)) {
-    print(`  hint: a process IS listening at ${base}, but it's NOT your agent.`);
-    print("        every probe got HTTP 404 with an HTML body — that's a");
-    print("        web server / proxy / stale dev server, not a Gjallar agent.");
-    print();
-    print("        find the squatter and kill it (or use a different port):");
-    print(`          lsof -i :${displayPort}                # what's on the port?`);
-    print("          kill <pid>                   # stop the squatter");
-    print("          # then in your agent's directory:");
-    print("          node gjallar_deploy.js");
-    print();
-    print("        prefer to use a different port for your agent?");
-    print("          PORT=8081 node gjallar_deploy.js      # in agent terminal");
-    print("          gjallar verify http://localhost:8081  # in this terminal");
-  } else {
-    print(`  hint: nothing Gjallar-shaped is responding at ${base}.`);
-    print("        your agent runs as a long-lived foreground process — if");
-    print("        you closed that terminal or Ctrl-C'd it, the agent died.");
-    print();
-    print("        in your agent's project directory, open a SECOND terminal");
-    print("        and start it there (leave it running):");
-    print("          node gjallar_deploy.js       # or node main.js");
-    print();
-    print("        single-terminal alternative (background the process):");
-    print("          node gjallar_deploy.js > /tmp/agent.log 2>&1 &");
-    print(`          sleep 2 && gjallar verify ${baseQ}`);
+    ctx.emit("PASS", N_ORIGIN, "");
   }
 }
 
@@ -438,9 +600,9 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
 
   const base = stripTrailingSlashes(args.url);
   print(`\n  gjallar verify · ${base}`);
-  print("  ───────────────────────────────────────────────");
+  print(`  ${"─".repeat(62)}`);
 
-  const results: Array<[status: string, name: string, detail: string]> = [];
+  const results: CheckResult[] = [];
 
   // Track per-probe "the response was an HTML 404" so the end-of-run hint can
   // distinguish "no server" from "wrong server on port".
@@ -452,9 +614,11 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
 
   const emit = (status: string, name: string, detail = ""): void => {
     results.push([status, name, detail]);
-    let line = `  [${status}] ${name}`;
-    if (detail) line = `${line} ${detail}`;
-    print(line);
+    const line = `  [${status}] ${name}`;
+    // Pad to a fixed column so the names form one scannable column and the
+    // details another. Unpadded, "replies to a real message NOT TESTED"
+    // reads as a single run-on phrase.
+    print(detail ? `${line.padEnd(DETAIL_COL)} ${detail}` : line);
   };
 
   /** Record whether the response was an HTML 404 (port-collision tell). */
@@ -473,28 +637,28 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   const ctx: VerifyProbeCtx = { emit, noteHtml404 };
   const cardBody = await probeCardFetch(base, ctx);
   await probeMessageSend(base, ctx);
+  await probeSelfEvaluation(base, ctx);
   await probeUnknownMethod(base, ctx);
   probeTransportAndOrigin(base, cardBody, ctx);
 
-  // Probe 5 — signature gate. Does the agent reject a call that carries no
+  // Probe 6 — signature gate. Does the agent reject a call that carries no
   // invocation proof? This is the one rung where a rejection is the good
   // outcome. It reports what the gate does; it does not change how the other
   // rungs call the agent. A fetched card tells the verdict the agent is
   // reachable, so a silent probe is graded as a timeout rather than as an
   // unreachable agent.
-  const [gateStatus, gateDetail] = signatureGateVerdict(
-    await probeUnsignedSend(base),
-    cardBody !== null,
-  );
-  emit(gateStatus, "signature gate", gateDetail);
+  const [gateStatus, gateDetail] = signatureGateVerdict(await probeGate(base), cardBody !== null);
+  emit(gateStatus, N_GATE, gateDetail);
 
-  const nPass = results.filter(([s]) => s === "PASS").length;
-  const nWarn = results.filter(([s]) => s === "WARN").length;
-  const nFail = results.filter(([s]) => s === "FAIL").length;
   print();
-  print(`verify: ${nPass} passed, ${nWarn} warned, ${nFail} failed`);
-
-  printAgentNotRunningHint(base, results, html404Seen);
-
-  return nFail === 0 ? 0 : 1;
+  print(summaryLine(results));
+  if (results.some(([s, name]) => s === "SKIP" && name === N_REPLY)) printNotTestedNote();
+  // When the card fetch and message/send both failed, the operator's agent
+  // almost certainly isn't running at the URL they passed.
+  const cardFailed = results.some(([s, name]) => s === "FAIL" && name.includes(N_CARD));
+  const replyFailed = results.some(([s, name]) => s === "FAIL" && name === N_REPLY);
+  if (cardFailed && replyFailed) printAgentNotRunningHint(base, html404Seen);
+  const failed = results.some(([s]) => s === "FAIL");
+  if (!failed && cardBody !== null) printReadyToPublish(base);
+  return failed ? 1 : 0;
 }

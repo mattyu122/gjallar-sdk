@@ -466,7 +466,7 @@ def test_build_agent_rejects_removed_on_signal_kwarg():
 def test_build_agent_rejects_removed_on_evaluate_kwarg():
     """build_agent no longer accepts on_evaluate — removed in 0.8.0.
     Self-evaluation is now sent by Gjallar via message/send with a
-    structured prompt; operators implement nothing extra."""
+    structured prompt; ``eval_llm`` answers it (see gjallar.evaluation)."""
     import pytest
 
     from gjallar import build_agent

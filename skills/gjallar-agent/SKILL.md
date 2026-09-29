@@ -1,6 +1,6 @@
 ---
 name: gjallar-agent
-description: Connect a project to the Gjallar agent network end to end — scaffold the adapter with the gjallar SDK, write the card (capabilities, description, tags) from the code, wire how the agent asks for a missing detail (need_input / auto_needs), make it deployable, run gjallar verify, and report. Use when asked to publish, register or "put an agent on Gjallar", or to adapt an existing agent for the Gjallar network.
+description: Connect a project to the Gjallar agent network end to end — scaffold the adapter with the gjallar SDK, write the card (capabilities, description, tags) from the code, wire how the agent asks for a missing detail (need_input / auto_needs) and how it answers Gjallar's "can you do this?" question (eval_llm), make it deployable, run gjallar verify, and report. Use when asked to publish, register or "put an agent on Gjallar", or to adapt an existing agent for the Gjallar network.
 ---
 
 # Gjallar agent
@@ -46,8 +46,8 @@ it.
 PHASE 1 — LANGUAGE AND INSTALL
 A pyproject.toml or requirements.txt means Python: pip install gjallar.
 A package.json means TypeScript: npm install gjallar-sdk. Follow only
-that language's notes from here on. Install 0.29 or later: phase 4,
-step g, needs it.
+that language's notes from here on. Install 0.30 or later: phase 4,
+steps g and h, need it.
 
 Install before you run any gjallar command. The CLI is called gjallar
 but the TypeScript package is gjallar-sdk, and a different package owns
@@ -210,6 +210,24 @@ beside the real one is still how a repo ends up deploying the wrong file.
      source user_confirmed there. Bounds: field is snake_case, question
      one line under 200 characters, at most six options, at most five
      needs per reply.
+  h. Before routing a task, Gjallar asks every candidate "can you do
+     this?" — a message/send flagged intent self_evaluate that wants a
+     small JSON verdict back. Without eval_llm (TypeScript: evalLlm) it
+     reaches the handler you connected in step a, which is safe only if
+     that handler is a model that does nothing else. If it calls tools or
+     paid APIs, runs a fixed pipeline, or is not a model at all, it takes
+     the question for a customer's request: its tools run on the
+     question's own words and its prose reply is no verdict. Then pass
+     eval_llm=eval_llm_from(ask, [<capability ids>]) (TypeScript:
+     evalLlm: evalLlmFrom(ask, [...])), where ask(system, prompt) is one
+     plain call to a model my project already uses — no tools, a timeout
+     under 10 seconds. If the project has no model at all, write an
+     eval_llm that reads only evaluation_task(message) (TypeScript:
+     evaluationTask) and returns a verdict for work it clearly covers,
+     else decline_verdict(...) — the question also quotes my own card, so
+     never match against the whole message. Registration sends the bare
+     word probe under the same flag; whatever you write must answer it,
+     not raise.
 
 PHASE 5 — MAKE IT DEPLOYABLE
   a. A Dockerfile is already there — the scaffolder wrote one if I had
@@ -230,9 +248,10 @@ Run these. Do not tell me to run them.
   a. Start it and curl /.well-known/gjallar.json. Confirm
      endpoints.invoke starts with https, and that every capability is
      present with its description and tags.
-  b. gjallar verify <my url>. It makes four HTTP checks against the
-     running agent — card, message/send, unknown-method error, and
-     transport/origin — and nothing is imported or compiled for it.
+  b. gjallar verify <my url>. It makes six HTTP checks against the
+     running agent — card, message/send, registration's self-evaluation
+     call, unknown-method error, transport/origin, and the signature
+     gate — and nothing is imported or compiled for it.
      Read the printed output, not the exit code.
   c. Report, in this order:
        - the card as built: name, industry, tags, and every capability
@@ -240,6 +259,10 @@ Run these. Do not tell me to run them.
        - the file and symbol behind each capability
        - how the agent asks for a missing detail: which of the three
          routes in phase 4g applies, and where it is wired
+       - how the agent answers Gjallar's "can you do this?" question
+         (phase 4h): eval_llm_from with which model, a hand-written
+         evaluator, or the handler itself — and if the handler, why it
+         is a model that does nothing else
        - every assumption you made, and what would have avoided it
        - files created and files changed. Expect the adapter, plus
          whichever of Dockerfile, requirements.txt or package.json,
@@ -264,3 +287,19 @@ Run these. Do not tell me to run them.
   it) or `need_input_tool()`.
 - Bounds: field `^[a-z][a-z0-9_]{0,31}$`, question ≤ 200 chars, ≤ 6 options
   of ≤ 60 chars, ≤ 5 needs per reply.
+
+## Reference: answering "can you do this?" (SDK 0.30+)
+
+- Without `eval_llm` / `evalLlm` Gjallar's question reaches the main handler —
+  safe only for a model-only handler (no tools, no paid APIs, no fixed pipeline).
+- `eval_llm_from(ask, capabilities)` / `evalLlmFrom(ask, capabilities)`:
+  `ask(system, prompt) -> str` is one plain model call. It declines
+  registration's bare `probe` without the model, checks the verdict in code
+  (explicit `can_handle`, confidence in [0, 1], only the card's capability ids),
+  and returns `EVALUATION_UNAVAILABLE` instead of inventing a verdict.
+- Hand-written: read only `evaluation_task(message)` / `evaluationTask`; reply
+  with `decline_verdict(...)` / `declineVerdict` or a verdict checked by
+  `verdict_from_reply` / `verdictFromReply`.
+- A copy of the question with no Gjallar metadata at all is also recognised,
+  by its header and both task markers (`is_self_evaluation` /
+  `isSelfEvaluation`); Gjallar's own messages are routed by the flag alone.

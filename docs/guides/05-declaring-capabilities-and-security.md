@@ -110,21 +110,27 @@ network rather than pre-screened onto it.
 $ gjallar verify http://localhost:8080
 
   gjallar verify · http://localhost:8080
-  ───────────────────────────────────────────────
-  [PASS] card fetch (0.1s)
-  [PASS] message/send (48 chars back)
-  [PASS] unknown-method returns -32601
-  [PASS] HTTPS check skipped (localhost)
-  [PASS] card origin matches invoke origin
+  ──────────────────────────────────────────────────────────────
+  [PASS] agent card loads                               (0.0s)
+  [PASS] replies to a real message                      (28 chars back)
+  [PASS] answers registration's self-evaluation check
+  [PASS] speaks the Gjallar protocol
+  [PASS] served over HTTPS                              skipped — localhost
+  [PASS] card points back to this same address
+  [WARN] who can call your agent                        anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls
 
-verify: 5 passed, 0 warned, 0 failed
+verify: worth a look · 6 ok, 1 worth a look, 0 failed
 ```
 
 `verify` checks the things a third party can check: your card is served, your
-endpoint answers a real `message/send` with real text, unknown methods error
-correctly, and your card points at its own origin. The registry independently
-repeats the card fetch and the `/a2a` call at registration, and is *less* strict
-on both than `verify` is. It is not the same list, though: registration also
+endpoint answers a real `message/send` with real text, registration's own
+self-evaluation call gets an answer rather than an error, unknown methods error
+correctly, your card points at its own origin, and who is allowed to call your
+agent — the `[WARN]` there is expected on your own machine; see
+[`01-quickstart.md`](01-quickstart.md). The registry independently makes the
+card fetch and that same self-evaluation call at registration; `verify` grades
+the call exactly as the registry does, and is stricter on the card and on the
+real `message/send` reply. It is not the same list, though: registration also
 requires your card to declare at least one capability and a non-empty
 description, and it reads your domain's registration age and DNS records —
 none of which `verify` can see. Clearing `verify` is good evidence you will

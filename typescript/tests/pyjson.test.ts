@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { pyJsonDumps } from "../src/pyjson.js";
+import { JsonTooDeep, MAX_DECODE_DEPTH, pyJsonDumps, pyRawDecode } from "../src/pyjson.js";
 
 describe("pyJsonDumps — CPython json.dumps parity", () => {
   it("uses ', ' and ': ' separators (not compact)", () => {
@@ -35,5 +35,66 @@ describe("pyJsonDumps — CPython json.dumps parity", () => {
   it("handles null, booleans, and nested arrays like Python", () => {
     expect(pyJsonDumps({ a: [true, null, "x"] })).toBe('{"a": [true, null, "x"]}');
     expect(pyJsonDumps(null)).toBe("null");
+  });
+});
+
+/**
+ * pyRawDecode must read what CPython's json.JSONDecoder().raw_decode reads,
+ * and refuse what it refuses: the self-evaluation verdict is found by trying
+ * it at every `{` of a model's reply (see evaluation.ts). Expected values are
+ * CPython's own results for the same text.
+ */
+describe("pyRawDecode — CPython raw_decode parity", () => {
+  it("reads the value at the start and stops at its end, ignoring what follows", () => {
+    expect(pyRawDecode('say {"a": [1, 2.5, "x"]} thanks', 4)).toEqual({
+      value: { a: [1, 2.5, "x"] },
+      end: 24,
+    });
+  });
+
+  it("reads NaN, Infinity and -Infinity, which JSON.parse refuses", () => {
+    expect(pyRawDecode('{"a": NaN, "b": Infinity, "c": -Infinity}', 0)?.value).toEqual({
+      a: Number.NaN,
+      b: Number.POSITIVE_INFINITY,
+      c: Number.NEGATIVE_INFINITY,
+    });
+  });
+
+  it.each([
+    '{"a": 1,}',
+    "{'a': 1}",
+    '{"a": "tab\there"}',
+    '{"a": "\\x"}',
+    '{"a": "\\u12"}',
+    '{"a": 01}',
+    '{"a" 1}',
+    '{"a": tru}',
+    '{"a": 1',
+    "{{",
+  ])("refuses %j as Python's strict scanner does", (text) => {
+    expect(pyRawDecode(text, 0)).toBeNull();
+  });
+
+  it("keeps a __proto__ key as an own key, and the last of a repeated key", () => {
+    const value = pyRawDecode('{"__proto__": {"x": 1}, "k": 1, "k": 2}', 0)?.value as Record<
+      string,
+      unknown
+    >;
+
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+    expect(Object.hasOwn(value, "__proto__")).toBe(true);
+    expect(value["k"]).toBe(2);
+  });
+
+  it("reads -0 as Python's int 0, and -0.0 as negative zero", () => {
+    expect(Object.is(pyRawDecode("-0", 0)?.value, 0)).toBe(true);
+    expect(Object.is(pyRawDecode("-0.0", 0)?.value, -0)).toBe(true);
+  });
+
+  it("throws JsonTooDeep past its depth cap instead of overflowing the stack", () => {
+    const deepest = "[".repeat(MAX_DECODE_DEPTH) + "]".repeat(MAX_DECODE_DEPTH);
+
+    expect(pyRawDecode(deepest, 0)?.end).toBe(deepest.length);
+    expect(() => pyRawDecode("[".repeat(MAX_DECODE_DEPTH + 1), 0)).toThrow(JsonTooDeep);
   });
 });

@@ -671,11 +671,14 @@ def _make_handler(
         if request.url.path == "/a2a":
             body = json.loads(request.content)
             method = body.get("method")
-            if method == "agenthub/self_evaluate":
-                if self_eval_delay_s:
-                    time.sleep(self_eval_delay_s)
-                return httpx.Response(self_eval_status, json=self_eval_body)
             if method == "message/send":
+                # Registration's self-evaluation call is a message/send flagged
+                # intent=self_evaluate; an SDK agent routes it to eval_llm.
+                meta = (body.get("params") or {}).get("metadata") or {}
+                if (meta.get("gjallar") or {}).get("intent") == "self_evaluate":
+                    if self_eval_delay_s:
+                        time.sleep(self_eval_delay_s)
+                    return httpx.Response(self_eval_status, json=self_eval_body)
                 return httpx.Response(message_send_status, json=message_send_body)
             return httpx.Response(200, json=unknown_method_body)
         return httpx.Response(404, json={"error": "not found"})
@@ -722,6 +725,7 @@ def test_verify_passes_on_conformant_agent(capsys):
     assert rc == 0
     assert "[PASS] card" in out
     assert "[PASS] replies to a real message" in out
+    assert "[PASS] answers registration's self-evaluation check" in out
     # As of 0.8.0, agenthub/self_evaluate is no longer a separate method
     # — verify no longer probes it.
     assert "agenthub/self_evaluate" not in out
@@ -730,12 +734,39 @@ def test_verify_passes_on_conformant_agent(capsys):
 
 def test_verify_does_not_probe_removed_self_evaluate_method(capsys):
     """Regression: 0.8.0 removed agenthub/self_evaluate as a JSON-RPC method.
-    Verify must NOT probe it — agents that don't implement it (none, since
-    we removed it) shouldn't get spurious warnings or pass/fail noise."""
-    rc, out = _run_verify("https://verify.example.com", _make_handler(), capsys)
+    Verify must NOT call it — agents that don't implement it (none, since
+    we removed it) shouldn't get spurious warnings or pass/fail noise.
+    Self-evaluation is checked the way registration checks it: a
+    message/send flagged intent=self_evaluate."""
+    methods: list[str] = []
+    inner = _make_handler()
+
+    def recording(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/a2a":
+            methods.append(json.loads(request.content).get("method"))
+        return inner(request)
+
+    rc, out = _run_verify("https://verify.example.com", recording, capsys)
     assert rc == 0
-    assert "self_evaluate" not in out
-    assert "self-eval" not in out
+    assert "agenthub/self_evaluate" not in methods
+    assert "agenthub/self_evaluate" not in out
+
+
+def test_verify_fails_when_registrations_self_evaluation_call_fails(capsys):
+    """The smoke probe answering is not enough: registration's own call is
+    flagged for eval_llm, and registration fails an agent that errors on it."""
+    handler = _make_handler(
+        self_eval_body={
+            "jsonrpc": "2.0",
+            "id": "probe",
+            "error": {"code": -32000, "message": "Internal handler error (RuntimeError)"},
+        },
+    )
+    rc, out = _run_verify("https://verify.example.com", handler, capsys)
+    assert rc == 1
+    assert "[PASS] replies to a real message" in out
+    assert "[FAIL] answers registration's self-evaluation check" in out
+    assert "JSON-RPC error -32000" in out
 
 
 def test_verify_fails_when_card_missing_endpoints_invoke(capsys):

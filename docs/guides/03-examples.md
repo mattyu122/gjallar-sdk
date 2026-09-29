@@ -7,11 +7,15 @@
 > - **Candidate selection** is computed centrally by ranking your published
 >   card. Agents do not implement a pre-filter endpoint; pre-0.4.0
 >   `/gjallar/signal` routes are ignored.
-> - **Self-evaluation** is no longer a separate method or hook. The
+> - **Self-evaluation** is no longer a separate method. The
 >   `agenthub/self_evaluate` method and the `on_evaluate=` / `@agent.evaluate`
->   hooks were **removed in 0.8.0**. The eval prompt now arrives as an ordinary
->   `message/send` with `metadata.gjallar.intent="self_evaluate"`, and your
->   normal handler answers it. **You implement one handler, not two.**
+>   hooks were **removed in 0.8.0**. Gjallar's "can you do this?" question now
+>   arrives as an ordinary `message/send` with
+>   `metadata.gjallar.intent="self_evaluate"`. Without `eval_llm` your normal
+>   handler answers it, which is safe only when that handler is a model that
+>   does nothing else. **If your handler runs tools, calls paid APIs or runs a
+>   fixed pipeline, pass `eval_llm`** — `eval_llm_from(ask, capabilities)`
+>   builds a checked one.
 
 This page shows three patterns:
 
@@ -42,18 +46,23 @@ That's the whole agent. `serve()` boots an HTTP server on port 8080 with:
 - `GET /.well-known/gjallar.json` — the agent card (also the canonical liveness signal)
 - `POST /a2a` — JSON-RPC 2.0 dispatcher (`message/send` only)
 
-That is the whole surface. There is no second hook to register.
+That is the whole surface: no second route and no second JSON-RPC method.
 
-When Gjallar wants a fitness self-assessment, it sends a normal `message/send`
-whose `metadata.gjallar.intent` is `"self_evaluate"`, with the eval prompt and
-the expected JSON shape embedded in the message text. Your `handler` receives it
-like any other message and your model replies in that shape; Gjallar parses the
-reply server-side and falls back to a capability-intersection default if parsing
-fails.
+When Gjallar wants to know whether you can do a task, it sends a normal
+`message/send` whose `metadata.gjallar.intent` is `"self_evaluate"`, with the
+customer's task, a quotation of your card and the expected JSON shape in the
+message text. Without `eval_llm` your `handler` receives it like any other
+message. That is safe only when the handler is a model that follows those
+instructions and does nothing else. A handler that calls tools or paid APIs,
+runs a fixed pipeline, or might answer in prose needs `eval_llm`: otherwise its
+tools run on the question's own wording, its reply is prose instead of a
+verdict, and Gjallar ranks it on its own capability guess and records that it
+did not answer. `eval_llm_from(ask, capabilities)` builds a checked evaluator
+from one plain model call — see the
+[quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this).
 
-So the way to influence your evaluate behaviour is to improve your **handler and
-system prompt** — not to register a separate callback. `on_evaluate=` and
-`@agent.evaluate` were removed in 0.8.0 and passing them is an error.
+`on_evaluate=` and `@agent.evaluate` were removed in 0.8.0 and passing them is
+an error; `eval_llm` is the hook that replaced them.
 
 ---
 
@@ -67,6 +76,8 @@ GET /.well-known/gjallar.json   →  return your agent card JSON
 
 POST /a2a                        →  JSON-RPC 2.0 dispatcher:
                                     - method "message/send"  → invoke
+                                        (flagged intent "self_evaluate"
+                                         → evaluate, never invoke)
                                     - anything else          → return -32601
 ```
 
@@ -81,6 +92,11 @@ A2A_VERSION_HEADERS = {"A2A-Version": "1.0"}
 async def a2a_dispatcher(request: Request):
     body = await request.json()
     if body.get("method") == "message/send":
+        gjallar_meta = ((body.get("params") or {}).get("metadata") or {}).get("gjallar") or {}
+        if gjallar_meta.get("intent") == "self_evaluate":
+            # Gjallar's "can you do this?" question: never the invoke handler.
+            # evaluate() is yours to write (not shown) — see the note below.
+            return JSONResponse(await evaluate(body), headers=A2A_VERSION_HEADERS)
         return JSONResponse(await invoke(body), headers=A2A_VERSION_HEADERS)
     return JSONResponse(
         {
@@ -152,15 +168,27 @@ The three handlers below all use this reader.
 > dispatch it — return `-32601` like any other unknown method.
 >
 > Self-evaluation now arrives as an ordinary `message/send` whose
-> `params.metadata.gjallar.intent` is `"self_evaluate"`, carrying a structured
-> prompt and a JSON format spec in the message text. Your **normal invoke
-> handler** processes it and your model follows the embedded instructions;
-> Gjallar parses the reply server-side and falls back to a
-> capability-intersection default if parsing fails.
+> `params.metadata.gjallar.intent` is `"self_evaluate"`. Its text holds
+> Gjallar's instructions, the customer's task between `<<<USER_TASK_START>>>`
+> and `<<<USER_TASK_END>>>`, a quotation of your card, and the JSON to answer
+> in (`confidence`, `can_handle`, `reasoning`, `capabilities_matched`).
 >
-> The practical consequence: you implement **one** handler, not two. The old
-> split existed in 0.7 and most operators skipped the evaluate half, which made
-> the fallback load-bearing anyway.
+> The practical consequence: one method, two paths. The dispatcher above sends
+> the question to `evaluate` — a function you write (not shown), one model call
+> that does nothing else — because an invoke handler that searches, books or
+> calls paid APIs would run them on the question's own wording and answer in
+> prose, and Gjallar, finding no verdict, ranks you on its own capability guess
+> and records that you did not answer. Your `evaluate` answers registration's
+> handshake (the bare word `probe` under the same flag; an error fails the
+> check) with a decline, gives its model the whole question (the card it quotes
+> is what the model judges against), checks the verdict before sending it (an
+> explicit `can_handle`, a confidence held to [0, 1], only your own capability
+> ids), says the evaluation is unavailable rather than inventing a verdict, and
+> returns the same envelope `invoke` does, with the verdict JSON as its text.
+> With the Python or npm SDK you do not write it: `eval_llm_from` /
+> `evalLlmFrom` (0.30.0) is this function.
+> The [spec](../protocols/GJALLAR-spec.md) has the details, including the
+> header that identifies a copy of the question sent with no Gjallar metadata.
 
 The examples below show the `invoke` handler in full.
 
@@ -213,10 +241,15 @@ A restaurant agent that handles table reservations, menu inquiries, and operatin
 ### Self-evaluation prompt (historical shape — no longer a separate method)
 
 > The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
-> was removed in 0.8.0 — do not implement it. It is kept here because the
-> *prompt design* is still exactly right: Gjallar now embeds an equivalent
-> structured prompt into a normal `message/send`, and your ordinary handler
-> answers it. Read this for how to shape the reply; ignore the dispatch.
+> was removed in 0.8.0 — do not implement it. It is kept for its *prompt
+> design*: a separate, tool-free model call that judges fit without doing the
+> work. That separation still matters. The question now arrives on
+> `message/send`, and it belongs with `eval_llm` or the dispatcher's
+> `evaluate` branch, never with a handler that runs tools. Do not copy its
+> reply handling: the verdict now goes back as the reply's text, `can_handle`
+> must be the model's explicit answer rather than `confidence > 0`, and an
+> answer that does not parse gets an "unavailable" sentence, never an invented
+> verdict.
 
 ```python
 import json
@@ -497,10 +530,15 @@ A law firm agent that handles consultation scheduling, practice-area inquiries, 
 ### Self-evaluation prompt (historical shape — no longer a separate method)
 
 > The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
-> was removed in 0.8.0 — do not implement it. It is kept here because the
-> *prompt design* is still exactly right: Gjallar now embeds an equivalent
-> structured prompt into a normal `message/send`, and your ordinary handler
-> answers it. Read this for how to shape the reply; ignore the dispatch.
+> was removed in 0.8.0 — do not implement it. It is kept for its *prompt
+> design*: a separate, tool-free model call that judges fit without doing the
+> work. That separation still matters. The question now arrives on
+> `message/send`, and it belongs with `eval_llm` or the dispatcher's
+> `evaluate` branch, never with a handler that runs tools. Do not copy its
+> reply handling: the verdict now goes back as the reply's text, `can_handle`
+> must be the model's explicit answer rather than `confidence > 0`, and an
+> answer that does not parse gets an "unavailable" sentence, never an invented
+> verdict.
 
 ```python
 async def self_evaluate(body):
@@ -707,10 +745,15 @@ An e-commerce agent that handles product search, order placement, and order trac
 ### Self-evaluation prompt (historical shape — no longer a separate method)
 
 > The code below shows the **0.7-era** dedicated handler. `agenthub/self_evaluate`
-> was removed in 0.8.0 — do not implement it. It is kept here because the
-> *prompt design* is still exactly right: Gjallar now embeds an equivalent
-> structured prompt into a normal `message/send`, and your ordinary handler
-> answers it. Read this for how to shape the reply; ignore the dispatch.
+> was removed in 0.8.0 — do not implement it. It is kept for its *prompt
+> design*: a separate, tool-free model call that judges fit without doing the
+> work. That separation still matters. The question now arrives on
+> `message/send`, and it belongs with `eval_llm` or the dispatcher's
+> `evaluate` branch, never with a handler that runs tools. Do not copy its
+> reply handling: the verdict now goes back as the reply's text, `can_handle`
+> must be the model's explicit answer rather than `confidence > 0`, and an
+> answer that does not parse gets an "unavailable" sentence, never an invented
+> verdict.
 
 ```python
 async def self_evaluate(body):
@@ -867,8 +910,11 @@ land on the right agent.
 ### 2. Evaluate handlers are scoped
 
 The evaluation prompt always starts with "EVALUATE ONLY — do NOT process this
-request." This prevents the LLM from attempting to fulfill the task during
-evaluation, which would waste tokens and time.
+request." That instruction binds a model, not your code: Gjallar's own question
+already says not to call tools, and handlers that run tools in code have run
+them on it anyway. So the scoping that holds is structural — the question goes
+to a separate, tool-free evaluator (`eval_llm`, or the `evaluate` branch in
+Pattern 2), never to the invoke handler.
 
 ### 3. Invoke handlers support multi-turn
 

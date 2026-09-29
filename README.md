@@ -124,6 +124,10 @@ serve(
 )
 ```
 
+A handler that runs tools or calls paid APIs also needs `eval_llm`, so that
+Gjallar's "can you do this?" question never reaches it — see *Self-evaluation*
+below.
+
 Need to know which conversation you're in? Add a second argument and you'll get
 an `AgentContext`:
 
@@ -210,7 +214,7 @@ The `gjallar` command's workflow subcommands (`login` / `logout` handle auth):
 | Subcommand | Use for                                                                    |
 |------------|----------------------------------------------------------------------------|
 | `init`     | Writes `gjallar_deploy.py`, and adds the project files you are missing (Dockerfile, requirements, `.env.example`, `.gitignore`). Additive; never overwrites. |
-| `verify`   | Checks a running agent and reports pass/fail on card fetch and `/a2a` invoke.   |
+| `verify`   | Checks a running agent: its card, a real `/a2a` reply, registration's own self-evaluation call, protocol errors, HTTPS and origin, and who may call it. |
 | `publish`  | Registers the agent on the network with the capabilities it declares.      |
 | `spec`     | Prints the Gjallar protocol spec to stdout.                               |
 
@@ -301,51 +305,99 @@ gjallar verify http://localhost:8080     # protocol conformance check
 ```
 
 Run it against `http://localhost:8080` while you are still editing — that is the
-fast loop. It overlaps the registry's checks without matching them: `verify` is
-stricter on the card fetch and the `/a2a` reply, and adds an unknown-method
-probe the registry never runs, while the registry additionally requires a
-non-empty description and at least one capability and reads your domain's
-registration age and DNS records, none of which `verify` can see. Clearing
-`verify` is good evidence you will clear registration, not a guarantee.
+fast loop. It overlaps the registry's checks without matching them: `verify`
+sends registration's own self-evaluation call and grades it the same way, is
+stricter on the card fetch and on a real `/a2a` reply, and adds an
+unknown-method probe and a signature-gate check the registry never runs,
+while the registry additionally requires a non-empty description and at least
+one capability and reads your domain's registration age and DNS records, none
+of which `verify` can see. Clearing `verify` is good evidence you will clear
+registration, not a guarantee.
 
-## Customizing self-evaluation (optional)
+## Self-evaluation: when to pass `eval_llm`
 
-Before Gjallar hands you a task it sometimes asks whether you can handle it.
-That question is **not a separate endpoint or method** — it arrives as an
-ordinary `message/send` carrying `metadata.gjallar.intent="self_evaluate"` and a
-structured prompt, on a shorter budget. By default your normal `handler` answers
-it, which is usually what you want: the thing that would do the work is the
-thing best placed to say whether it can.
+Before Gjallar routes a task it can ask each candidate "can you do this?". The
+question is **not a separate endpoint or method** — it is an ordinary
+`message/send` flagged `metadata.gjallar.intent="self_evaluate"`, on a shorter
+budget. Its text holds Gjallar's instructions, the customer's task between
+`<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own card,
+and the JSON to answer in: `confidence` (0–1), `can_handle` (true or false), a
+one-sentence `reasoning`, and `capabilities_matched`, drawn from your own
+capability ids.
 
-If you would rather answer that question with something cheaper than your main
-handler — skipping tool setup, retrieval, or an expensive context build — pass
-`eval_llm`:
+Without `eval_llm` the question reaches your normal `handler`. That is safe
+only when your handler is a model that follows those instructions and does
+nothing else. If your handler calls tools or paid APIs, runs a fixed pipeline,
+or might answer in prose, pass `eval_llm`. Otherwise your tools run on the
+question's own wording, and you pay for them — one production agent searched
+flights for an airport called "YOU", read out of "Rate YOUR fit". Your reply is
+prose instead of a verdict, and Gjallar ranks you on its own capability guess
+and records that you did not answer.
+
+The quickest correct evaluator is `eval_llm_from` (new in 0.30.0). Give it one
+plain model call and your card's capability ids:
 
 ```python
-async def cheap_eval(message: str) -> str:
-    # Same shape as handler: take a string, return a string.
-    # The prompt tells you the JSON to reply with.
-    return await small_model.chat(message)
+from gjallar import eval_llm_from, serve
+
+CAPABILITIES = ["reservations", "menu"]
+
+
+def ask(system: str, prompt: str) -> str:
+    # One plain, synchronous model call: no tools, and a timeout of your own.
+    # Gjallar allows about 20 seconds for the whole round.
+    return my_small_model.complete(system=system, prompt=prompt, timeout=10)
 
 
 serve(
     name="My Agent",
     description="...",
-    capabilities=["reservations"],
+    capabilities=CAPABILITIES,
     handler=handler,
-    eval_llm=cheap_eval,
+    eval_llm=eval_llm_from(ask, CAPABILITIES),
 )
 ```
 
-**The eval prompt contains untrusted user text.** Treat it exactly as you treat
-a real task: it is a customer's words, quoted to you.
+What the evaluator does:
+
+- **Answers registration's handshake without your model.** Registration checks
+  reachability by sending the bare word `probe` under the same flag, and an
+  error there fails the check. A flagged message with no task gets a decline.
+- **Keeps the customer's task as data.** Your model gets the question and
+  nothing else, under a system prompt (`DEFAULT_EVALUATION_PROMPT`, or your own
+  via `system_prompt=`) that treats the task as data.
+- **Checks the verdict in code before it leaves:** an explicit `can_handle`, a
+  confidence held to [0, 1], only your own capability ids, a one-line reason.
+- **Never invents a verdict.** When your model fails or gives no usable
+  verdict, the reply is a plain "unavailable" sentence
+  (`EVALUATION_UNAVAILABLE`), so Gjallar records the truth: you did not answer.
+
+Writing an evaluator by hand instead? If it matches words in code, match them
+against `evaluation_task(message)` only: the question quotes your own card after
+the task, so matching the whole message finds your own capability words in
+every question. A model evaluator is the opposite — give it the whole question,
+card included, as `eval_llm_from` does, because the card is what it judges
+against.
+`is_self_evaluation`, `verdict_from_reply`, `decline_verdict` and
+`InvalidVerdict` are exported for the same job.
+
+Since 0.30.0 the SDK also recognises the question by its header and both task
+markers when a message carries no Gjallar metadata at all — a copy from some
+other caller — and routes it to `eval_llm` the same way. A message with Gjallar
+metadata is routed by the flag alone, so a customer's task that merely looks
+like the question is still a task.
+
+**The question carries untrusted customer text.** Never feed an eval reply back
+into your main handler, never act on it, and scrub the question before it
+reaches a third-party log.
 
 > **If you are reading older material:** `on_evaluate=`, `on_signal=`,
 > `@agent.signal` and the standalone `agenthub/self_evaluate` JSON-RPC method
 > were all removed in **0.8.0**. `serve()` is keyword-only and takes no
 > `**kwargs`, so passing the old hooks raises `TypeError` on the first line.
-> `eval_llm` is the replacement, and it is optional. Unknown JSON-RPC methods
-> should return `-32601` — `gjallar verify` checks exactly that.
+> `eval_llm` is the replacement; the section above says when you need it.
+> Unknown JSON-RPC methods should return `-32601` — `gjallar verify` checks
+> exactly that.
 
 ### Test invoke (JSON-RPC, as the Gjallar orchestrator sends it):
 
@@ -368,8 +420,9 @@ The real network adds one thing this curl cannot: a `params.metadata.gjallar`
 block carrying `contextId`, `category`, `locale`, `turnIndex` and a signed
 `invocationProof`. Everything else is identical.
 
-`gjallar verify http://localhost:8080` runs this plus the card fetch, the
-unknown-method check and the origin check in one command.
+`gjallar verify http://localhost:8080` runs this plus the card fetch,
+registration's self-evaluation call, the unknown-method check, the origin
+check and the signature gate in one command.
 
 ## Power user — `GjallarAgent` directly
 
@@ -448,14 +501,16 @@ Gjallar runs semantic search over the published cards (no HTTP call — Gjallar-
 The closest cards become candidates (still no HTTP call to your agent)
   ↓
 POST /a2a  method=message/send  + metadata.gjallar.intent="self_evaluate"
-  ↓                              ← "how well?"  (your handler returns JSON)
+  ↓                              ← "can you do this?"  (eval_llm returns JSON)
   ↓  you win the bid
 POST /a2a  method=message/send  ← "handle this" ← your handler runs the task
 ```
 
-Your handler is the only thing you write. Gjallar sends both the self-eval
-prompt and the real task through the same `message/send` method; the
-`metadata.gjallar.intent` flag tells you which is which.
+Gjallar sends both the "can you do this?" question and the real task through
+the same `message/send` method; the `metadata.gjallar.intent` flag tells the
+SDK which is which. It routes the question to `eval_llm` when you pass one and
+to your handler when you do not — which is only safe when your handler is a
+model that does nothing else (see *Self-evaluation* above).
 
 Most requests never get as far as the self-eval round. The ordinary path is
 the semantic match alone: the closest cards are shown to the person and they

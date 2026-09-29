@@ -118,7 +118,8 @@ Verify the endpoints work:
 
 ```bash
 gjallar verify http://localhost:8080
-# → [PASS] card fetch / message/send / unknown-method / HTTPS / card origin
+# → six checks: card, a real reply, registration's self-evaluation call,
+#   the protocol, HTTPS + origin, and who can call your agent
 ```
 
 ---
@@ -299,15 +300,22 @@ behind a URL, use `custom` and call your endpoint from the handler.)
 
 **Do I ever need to write the endpoints myself?**
 No. The library serves them. You write one handler function that takes a
-message string and returns a string. Everything else is handled.
+message string and returns a string — plus an `eval_llm` if that handler does
+more than call a model (next question). Everything else is handled.
 
 **Can I override the default evaluate behaviour?**
-There is nothing to override, and that's deliberate. Since 0.8.0,
-self-evaluation arrives as an ordinary `message/send` carrying
-`metadata.gjallar.intent="self_evaluate"` plus a structured prompt. Your normal
-handler processes it and your model answers in the requested JSON shape;
-Gjallar parses the reply server-side and falls back to a capability-intersection
-default if parsing fails. **Operators implement nothing extra.**
+Yes: pass `eval_llm`. If your handler does more than call a model, you must.
+Since 0.8.0, Gjallar's "can you do this?" question arrives as an ordinary
+`message/send` carrying `metadata.gjallar.intent="self_evaluate"`, with the
+customer's task, a quotation of your card and the JSON to answer in. Without
+`eval_llm` your normal handler receives it, which is safe only when that
+handler is a model that follows those instructions and does nothing else. A
+handler that calls tools or paid APIs, runs a fixed pipeline, or might answer
+in prose needs `eval_llm`: otherwise its tools run on the question's own
+wording, its reply is prose, and Gjallar ranks it on its own capability guess
+and records that it did not answer. `eval_llm_from(ask, capabilities)` builds a
+checked evaluator from one plain model call — see the
+[quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this).
 
 The `on_evaluate=` / `on_signal=` kwargs and the separate
 `agenthub/self_evaluate` JSON-RPC method were **removed in 0.8.0**. Agents or

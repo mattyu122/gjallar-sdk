@@ -244,7 +244,7 @@ so `on_evaluate=` and `on_signal=` raise immediately rather than warning.
 
 | Removed in 0.8.0 | Replacement |
 |---|---|
-| `on_evaluate=` | Nothing to pass. Self-evaluation arrives as an ordinary `message/send` carrying `metadata.gjallar.intent="self_evaluate"`, and your normal handler answers it. Pass `eval_llm=` only if you want a *cheaper* model to answer it. |
+| `on_evaluate=` | `eval_llm=`, unless your handler is only a model call. Self-evaluation arrives as an ordinary `message/send` carrying `metadata.gjallar.intent="self_evaluate"`; without `eval_llm=` your normal handler answers it, which is safe only when that handler is a model doing nothing else. One that runs tools or calls paid APIs takes the question for a customer's request: pass `eval_llm=eval_llm_from(ask, capabilities)` (0.30.0+). |
 | `on_signal=`, `@agent.signal` | Nothing to pass. Candidate selection is computed centrally by Gjallar from your published card. There is no `/signal` endpoint and no HTTP call to your agent at that stage. |
 | `@agent.report` | Nothing to pass. Outcomes are recorded by Gjallar; agents get no callback. |
 | The `agenthub/self_evaluate` JSON-RPC method | `message/send` with the intent flag above. Unknown methods should return `-32601`, which is exactly what `gjallar verify` checks. |

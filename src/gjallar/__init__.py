@@ -15,19 +15,32 @@ The 90% path is a single call:
 ``serve()`` runs a Gjallar-compliant HTTP server with the unified contract:
 ``GET /.well-known/gjallar.json`` for the card (canonical liveness signal)
 and ``POST /a2a`` for JSON-RPC dispatch. ``message/send`` is the single
-method — Gjallar routes self-evaluation prompts through the same handler
-via ``metadata.gjallar.intent="self_evaluate"``.
+method — Gjallar's self-evaluation prompts arrive on it too, flagged
+``metadata.gjallar.intent="self_evaluate"``. They go to ``eval_llm`` when
+you pass one, else to your handler: fine for a model-only handler like
+``claude(...)`` above, not for one that runs tools or paid APIs — pass
+``eval_llm=eval_llm_from(ask, capabilities)`` for those.
 
 If you want more control — embedding the agent in a bigger FastAPI app, or
 driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.29.2"
+__version__ = "0.30.0"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
 from gjallar.capabilities import Action, CapabilitySpec
+from gjallar.evaluation import (
+    DEFAULT_EVALUATION_PROMPT,
+    EVALUATION_UNAVAILABLE,
+    InvalidVerdict,
+    decline_verdict,
+    eval_llm_from,
+    evaluation_task,
+    is_self_evaluation,
+    verdict_from_reply,
+)
 from gjallar.harness import HarnessConfig
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
@@ -91,6 +104,17 @@ __all__ = [
     "NEED_INPUT_TOOL_DESCRIPTION",
     "NEED_INPUT_PARAMETERS_SCHEMA",
     "Answer",
+    # Gjallar's "can you do this?" question, answered by a model and checked in
+    # code (0.30.0) — gjallar.evaluation. The npm package's root exports the
+    # same names (typescript/src/index.ts).
+    "eval_llm_from",
+    "verdict_from_reply",
+    "decline_verdict",
+    "is_self_evaluation",
+    "evaluation_task",
+    "InvalidVerdict",
+    "EVALUATION_UNAVAILABLE",
+    "DEFAULT_EVALUATION_PROMPT",
     # Conversation-history pull (Phase 3) — gjallar.history.fetch()
     "history",
     # Local probe helper. ``check_agent`` is the name to use; ``test_agent``

@@ -213,18 +213,25 @@ def build_agent(
 
     Self-evaluation:
       Gjallar sends self-evaluation prompts via ``message/send`` with
-      ``metadata.gjallar.intent="self_evaluate"``. By default (no
-      ``eval_llm``), those prompts route to your main ``handler`` —
-      your existing LLM follows the embedded JSON-format spec and
-      replies in JSON. Zero operator burden.
+      ``metadata.gjallar.intent="self_evaluate"``. Without ``eval_llm``
+      those prompts route to your main ``handler``. That is safe only
+      when the handler is a model that follows the embedded JSON-format
+      spec and does nothing else. A handler that calls tools or paid
+      APIs, or runs a fixed pipeline, takes the prompt for a customer's
+      request: its tools run on the prompt's own wording, it replies in
+      prose, and Gjallar ranks the agent on its own capability guess and
+      records that it did not answer.
 
-      ``eval_llm`` (OPTIONAL): pass a lightweight handler-shaped
-      callable to handle eval prompts via a cheaper code path. The SDK
-      routes intent=self_evaluate messages to this callable instead of
-      your main handler — skipping any tool calls, runner setup, or
-      expensive context your main handler builds. Same signature as
-      ``handler``: ``(message: str) -> str`` (sync or async; second
-      ``ctx`` arg optional).
+      ``eval_llm``: a handler-shaped callable the SDK routes the prompt
+      to instead of your main handler — the prompt flagged
+      intent=self_evaluate, or (0.30.0) a message with no Gjallar metadata
+      that has the prompt's header and task markers. Same signature as
+      ``handler``: ``(message: str) -> str``
+      (sync or async; second ``ctx`` arg optional). The quickest correct
+      one is ``gjallar.eval_llm_from(ask, capabilities)``: one plain
+      model call in, and the SDK answers registration's bare ``probe``,
+      checks the verdict in code, and says "unavailable" instead of
+      inventing one (see ``gjallar.evaluation``).
 
       **SECURITY — the eval prompt contains untrusted user content.**
       The ``message`` passed to your ``eval_llm`` is built by Gjallar
@@ -242,15 +249,17 @@ def build_agent(
           before sending to a third party — it may contain PII the
           original user did not consent to ship to your log pipeline.
 
-      Use ``eval_llm`` when:
-        - Your main handler invokes paid APIs / tools per call
-        - Your main handler has heavy context (RAG, large system prompt)
-        - You want predictable JSON-format compliance via a focused prompt
+      Pass ``eval_llm`` whenever:
+        - Your main handler calls tools or paid APIs per call
+        - Your main handler is not a model — a fixed pipeline, rules, a
+          deterministic engine
+        - Your main handler might answer in prose rather than JSON
+        - Your main handler builds heavy context (RAG, large system prompt)
 
     Note: ``on_signal``, ``on_evaluate`` kwargs were removed in 0.8.0.
     Candidate selection is computed centrally by Gjallar from your
     card; self-eval is sent by Gjallar as a structured prompt through
-    your normal handler (or ``eval_llm`` if you pass one).
+    ``eval_llm`` if you pass one, else your normal handler.
     """
     # Normalize declared capabilities into the wire card's shape.
     from gjallar.capabilities import normalize_capabilities
@@ -310,11 +319,10 @@ def build_agent(
     # Register the user's handler under the existing invoke contract.
     agent.invoke(_wrap_handler(handler))
 
-    # Optional: register a separate cheap-path callable for self-eval
-    # prompts. When present, server.py's dispatch routes
-    # metadata.gjallar.intent="self_evaluate" messages here instead of
-    # the main handler. When absent, eval prompts route to the main
-    # handler (current default behavior).
+    # The callable that answers Gjallar's self-eval prompts. When present,
+    # the flagged prompt (or, with no Gjallar metadata, one recognised by its
+    # text) goes here instead of the main handler. When absent, it goes to
+    # the main handler — safe only for a model-only handler.
     if eval_llm is not None:
         agent.register_eval_handler(_wrap_handler(eval_llm))
 

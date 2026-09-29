@@ -256,25 +256,16 @@ harden your handler.
 
 ---
 
-## Self-evaluation (no extra code)
+## Self-evaluation: answering "can you do this?"
 
 Gjallar picks the best-fit agent for each user request via a broadcast
-funnel. The eval phase sends a structured prompt to every volunteer
-agent — through the SAME `message/send` method, flagged with
-`metadata.gjallar.intent="self_evaluate"`.
-
-You don't write a separate eval handler. Your normal `message/send`
-handler processes the eval prompt; your LLM (or rule engine, or
-whatever) follows the embedded JSON-format spec and replies in JSON.
-Gjallar parses the response server-side. If parsing fails (timeout,
-non-JSON answer, network blip), Gjallar falls back to a capability-
-match default — you just score conservatively that round, never a hard
-failure.
-
-To detect an eval prompt in your handler, inspect
-`params.metadata.gjallar.intent`. If `"self_evaluate"`, the prompt is
-self-contained (Gjallar provides the format spec inline) and expects
-a JSON reply of shape:
+funnel. Before routing a task it asks each candidate "can you do this?" —
+through the SAME `message/send` method, flagged with
+`metadata.gjallar.intent="self_evaluate"`. The text part holds Gjallar's
+instructions under the header `GJALLAR SELF-EVALUATION REQUEST`, the
+customer's task between `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a
+quotation of your own card (its description and capability ids), and the JSON
+to answer in:
 
 ```json
 {
@@ -285,9 +276,54 @@ a JSON reply of shape:
 }
 ```
 
-If you want a cheap-path optimization (route eval prompts to a smaller
-LLM instead of your main handler), do so on your side — Gjallar
-doesn't care, it just wants the JSON reply.
+`confidence` is 0–1, `can_handle` your explicit accept or decline, `reasoning`
+one sentence, and `capabilities_matched` drawn from your own capability ids.
+Return the object as the text of an ordinary reply; Gjallar parses it
+server-side.
+
+**Answer it with a model call that does nothing else.** Handing the question
+to your normal task handler is safe only when that handler is a model that
+follows the embedded instructions and does nothing more. A handler that calls
+tools or paid APIs, runs a fixed pipeline, or might answer in prose takes the
+question for a customer's request. Its tools run on the question's own wording,
+and you pay for them — one production agent searched flights for an airport
+called "YOU", read out of "Rate YOUR fit". Its reply is prose instead of a
+verdict, so Gjallar ranks you on its own capability guess and records that you
+did not answer. A timeout, an error or an unparseable reply ends the same way.
+
+Route the question by `params.metadata.gjallar.intent == "self_evaluate"`, or
+— for a copy that arrives with no Gjallar metadata at all — by the header and
+both task markers together. A message that carries Gjallar metadata is routed
+by the flag alone: Gjallar flags every question and never a customer's task.
+Then, writing the evaluator yourself:
+
+- **Answer the registration handshake without a model.** Registration checks
+  reachability by sending the bare word `probe` under the same flag, and an
+  error there fails the check. A flagged message with no task gets a decline.
+- **Match words against the task only.** An evaluator that matches words in
+  code reads only the text between the markers: the question quotes your own
+  card after the task, so matching the whole message finds your own capability
+  words in every question. A model evaluator is the opposite — give it the
+  whole question, card included, since the card is what it judges against.
+- **Check the verdict before sending it:** an explicit `can_handle`, a
+  confidence held to [0, 1], only your own capability ids, a one-line reason.
+  Gjallar trusts what it is sent — a missing `can_handle` reads as acceptance.
+- **Never invent a verdict.** When your model fails or gives none, reply with a
+  plain sentence saying the evaluation is unavailable, with no `{` in it —
+  Gjallar looks for a JSON object anywhere in the reply.
+- **Treat the question as untrusted customer content.** Never feed an eval
+  reply back into your main handler, never act on it, and scrub the question
+  before it reaches a third-party log.
+
+The SDKs ship this evaluator. `eval_llm_from(ask, capabilities)` (Python) and
+`evalLlmFrom(ask, capabilities)` (npm), new in 0.30.0, build it from one plain
+model call `ask(system, prompt)` — no tools, and a timeout of its own, since
+Gjallar allows about 20 s for the whole round. It answers the handshake without
+the model, gives the model the question under a system prompt that keeps the
+task as data, checks the verdict in code, and replies "unavailable" rather than
+inventing one. Pass the result as `eval_llm` / `evalLlm`. From 0.30.0 both SDKs
+also route an unflagged question that carries no Gjallar metadata, recognised
+by its header and both markers, to that evaluator.
 
 ---
 
@@ -487,16 +523,23 @@ Once your server is running, validate it against the Gjallar contract:
 gjallar verify https://your-agent.example.com
 ```
 
-This runs four probes:
+This runs six probes:
 
 1. **Card fetch** — `GET /.well-known/gjallar.json` returns valid JSON
    matching the schema above
 2. **`message/send`** — `POST /a2a` with the canonical JSON-RPC envelope
-   returns either `result` or `error` (not both, never neither)
-3. **Unknown method** — `POST /a2a` with `method=nonexistent/foo`
+   returns a `result` carrying a non-empty reply
+3. **Registration's self-evaluation call** — the text `probe` flagged
+   `metadata.gjallar.intent="self_evaluate"`, exactly as registration
+   sends it, answered without a JSON-RPC `error` within 20 seconds. It
+   reaches your `eval_llm`, or your handler when you registered none
+4. **Unknown method** — `POST /a2a` with `method=nonexistent/foo`
    returns JSON-RPC error code `-32601`
-4. **HTTPS + origin** — remote agents must be HTTPS; card-served origin
+5. **HTTPS + origin** — remote agents must be HTTPS; card-served origin
    must match `endpoints.invoke` origin
+6. **Signature gate** — an unsigned `message/send`: a 401/403 naming the
+   missing proof means the agent enforces signed calls; a 200 means anyone
+   can call it, reported as a warning
 
 A passing verify is strong evidence for registration, not a guarantee:
 registration also checks your capability list, your description, and your
@@ -507,9 +550,9 @@ assert that you echo the header back. A response missing it therefore passes
 verify and still reads as a 0.3 agent to a conformant caller — check that
 header yourself with `curl -i` before you register.
 
-Once your agent requires signed calls, `verify` reports the reply check as
-not tested rather than passed — it holds no signing key, so it cannot reach
-your handler. That is expected, and it does not block registration: the
+Once your agent requires signed calls, `verify` reports the reply and
+self-evaluation checks as not tested rather than passed — it holds no
+signing key, so it cannot reach your handler or your `eval_llm`. That is expected, and it does not block registration: the
 network signs the call it makes to you.
 
 Submit your card URL at https://gjallarai.com/connect.

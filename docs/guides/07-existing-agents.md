@@ -45,11 +45,19 @@ No `/health`. No `/signal`. No `/evaluate`. Specifically:
   few. No HTTP call to you. (The separately named "Signal" phase was folded
   into this ranking step on 2026-07-06; if you read about it elsewhere, note
   that there was never a `/signal` endpoint to implement either way.)
-- **Self-evaluation** arrives as an ordinary `message/send` carrying
-  `metadata.gjallar.intent="self_evaluate"` plus a structured prompt. Your
-  normal handler processes it and your model answers. **You implement nothing
-  extra** — there is no `on_evaluate` hook and no separate JSON-RPC method.
-  (The pre-0.8.0 `agenthub/self_evaluate` method was removed; agents still
+- **Self-evaluation** — Gjallar's "can you do this?" question — arrives as an
+  ordinary `message/send` carrying `metadata.gjallar.intent="self_evaluate"`.
+  Without `eval_llm` your normal handler receives it, which is safe only when
+  that handler is a model that does nothing else. An existing agent usually
+  does more — calls tools or paid APIs, runs a fixed pipeline, answers in
+  prose — and then its tools run on the question's own wording, its reply is
+  prose instead of a verdict, and Gjallar ranks it on its own capability guess
+  and records that it did not answer. **Pass `eval_llm`**:
+  `eval_llm_from(ask, capabilities)` builds a checked one from one plain model
+  call (see the
+  [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this)).
+  There is no `on_evaluate` hook and no separate JSON-RPC method. (The
+  pre-0.8.0 `agenthub/self_evaluate` method was removed; agents still
   receiving it should return standard `-32601`.)
 - **Liveness** is a successful card fetch. That is the canonical signal.
 - **Outcomes** are recorded silently. There is no callback to your agent.
@@ -286,14 +294,18 @@ curl -s localhost:8080/.well-known/gjallar.json
 gjallar verify http://localhost:8080
 ```
 
-`verify` runs four compliance checks: card fetch (latency-bucketed),
+`verify` runs six compliance checks: card fetch (latency-bucketed),
 `message/send` — which must return a real, non-empty reply, not just a
-well-shaped envelope — unknown-method → `-32601`, and HTTPS + card-origin /
-invoke-origin match.
+well-shaped envelope — registration's own self-evaluation call, which must
+get an answer rather than an error, unknown-method → `-32601`, HTTPS +
+card-origin / invoke-origin match, and the signature gate.
 
-These deliberately mirror the registration-time checks, so **a verify-passing
-agent is a registration-passing agent**. Fix problems here — the same failures
-resurface later as an opaque `needs_fixes` status with far less detail.
+They overlap the registration-time checks on purpose, and the self-evaluation
+call is registration's own, so passing `verify` is good evidence you will pass
+registration — not a guarantee: registration also reads your capability list,
+your description and your domain's records, which `verify` cannot see. Fix
+problems here — the same failures resurface later as an opaque `needs_fixes`
+status with far less detail.
 
 (The `--probes` flag was removed in 0.20.0 along with `Probe`.)
 
@@ -328,9 +340,10 @@ It posts to `POST /api/v1/registry/apply` at the resolved API base —
 environment you ran `gjallar login` against, or the registry will reject your
 token.
 
-Registration then runs five automated checks — including a live `/a2a` probe
-with `intent=self_evaluate` that exercises your agent's model. That probe gets
-the *evaluate* budget, not the 3s probe budget, so a cold agent isn't
+Registration then runs five automated checks — including a live `/a2a` probe:
+the bare word `probe` under `intent=self_evaluate`, so it reaches your
+`eval_llm` if you passed one, and an error there fails the check. That probe
+gets the *evaluate* budget, not the 3s probe budget, so a cold agent isn't
 false-failed into `needs_fixes`.
 
 **Use an `@example.com` address.** Pydantic's `EmailStr` rejects reserved TLDs

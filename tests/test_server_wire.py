@@ -246,8 +246,9 @@ def test_eval_intent_routes_to_eval_llm_when_registered():
 
 def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_registered():
     """eval_llm must not interfere with regular task invocations.
-    Only messages flagged with metadata.gjallar.intent=self_evaluate get
-    the cheap-path treatment."""
+    Only Gjallar's question gets the cheap-path treatment — flagged with
+    metadata.gjallar.intent=self_evaluate, or recognisable by its header and
+    both task markers."""
     from gjallar import build_agent
 
     main_calls: list[str] = []
@@ -290,6 +291,91 @@ def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_regist
     assert cheap_path_calls == []  # cheap evaluator must NOT be touched
     text = r.json()["result"]["artifacts"][0]["parts"][0]["text"]
     assert text == "real response"
+
+
+def _unflagged_request(text: str) -> dict:
+    """A message/send with no gjallar metadata at all."""
+    return {
+        "jsonrpc": "2.0",
+        "id": "plain-1",
+        "method": "message/send",
+        "params": {
+            "message": {
+                "messageId": "m1",
+                "role": "ROLE_USER",
+                "parts": [{"text": text, "mediaType": "text/plain"}],
+            },
+        },
+    }
+
+
+def _routing_agent(main_calls: list[str], eval_calls: list[str]):
+    from gjallar import build_agent
+
+    def main_handler(message: str) -> str:
+        main_calls.append(message)
+        return "real response"
+
+    def cheap_evaluator(message: str) -> str:
+        eval_calls.append(message)
+        return '{"confidence": 0.5, "can_handle": true}'
+
+    return build_agent(
+        name="Test", capabilities=["x"], handler=main_handler, eval_llm=cheap_evaluator
+    )
+
+
+def test_an_unflagged_question_is_still_routed_to_eval_llm():
+    """Gjallar's question copied by another caller — no Gjallar metadata at
+    all, so no flag — used to reach the main handler, which took it for a
+    customer's request and ran its tools on the question's own wording. With no
+    metadata, the header and both task markers identify it on their own."""
+    main_calls: list[str] = []
+    eval_calls: list[str] = []
+    client = _client(_routing_agent(main_calls, eval_calls))
+    question = (
+        "GJALLAR SELF-EVALUATION REQUEST\nRate YOUR fit.\n"
+        "<<<USER_TASK_START>>>\nfind flights to Tokyo\n<<<USER_TASK_END>>>"
+    )
+
+    r = client.post("/a2a", json=_unflagged_request(question))
+
+    assert r.status_code == 200
+    assert eval_calls == [question]
+    assert main_calls == []
+
+
+def test_a_gjallar_task_that_looks_like_the_question_is_still_a_task():
+    """Gjallar flags every question it sends and never flags a customer's task,
+    so a message carrying Gjallar metadata is routed by the flag alone. Reading
+    its text there too would let a customer — or text a model was tricked into
+    writing — turn a real, signed task into a JSON verdict."""
+    main_calls: list[str] = []
+    eval_calls: list[str] = []
+    client = _client(_routing_agent(main_calls, eval_calls))
+    question = (
+        "GJALLAR SELF-EVALUATION REQUEST\n"
+        "<<<USER_TASK_START>>>\nfind flights to Tokyo\n<<<USER_TASK_END>>>"
+    )
+    body = _unflagged_request(question)
+    body["params"]["metadata"] = {"gjallar": {"locale": "en-HK"}}
+
+    client.post("/a2a", json=body)
+
+    assert main_calls == [question]
+    assert eval_calls == []
+
+
+def test_a_customer_quoting_the_header_still_reaches_the_main_handler():
+    main_calls: list[str] = []
+    eval_calls: list[str] = []
+    client = _client(_routing_agent(main_calls, eval_calls))
+    text = "What does GJALLAR SELF-EVALUATION REQUEST mean?"
+
+    client.post("/a2a", json=_unflagged_request(text))
+
+    assert main_calls == [text]
+    assert eval_calls == []
 
 
 def test_eval_intent_falls_through_to_main_handler_when_no_eval_llm():

@@ -15,8 +15,11 @@
  * `serve()` runs a Gjallar-compliant HTTP server with the unified contract:
  * `GET /.well-known/gjallar.json` for the card (canonical liveness signal)
  * and `POST /a2a` for JSON-RPC dispatch. `message/send` is the single method
- * — Gjallar routes self-evaluation prompts through the same handler via
- * `metadata.gjallar.intent="self_evaluate"`.
+ * — Gjallar's self-evaluation prompts arrive on it too, flagged
+ * `metadata.gjallar.intent="self_evaluate"`. They go to `evalLlm` when you
+ * pass one, else to your handler: fine for a model-only handler, not for one
+ * that runs tools or paid APIs — pass
+ * `evalLlm: evalLlmFrom(ask, capabilities)` for those.
  *
  * If you want more control — embedding the agent in a bigger Node server, or
  * driving the runtime yourself — reach for `GjallarAgent`, which is the class
@@ -27,7 +30,7 @@
  * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.29.2";
+export const VERSION = "0.30.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -65,6 +68,20 @@ export {
 } from "./needs.js";
 export { needInputToolSpec } from "./toolFormats.js";
 export type { NeedInit, NeedKind } from "./needs.js";
+// Gjallar's "can you do this?" question, answered by a model and checked in
+// code (0.30.0) — evaluation.ts. The Python package's root exports the same
+// names (src/gjallar/__init__.py), snake_cased.
+export {
+  evalLlmFrom,
+  verdictFromReply,
+  declineVerdict,
+  isSelfEvaluation,
+  evaluationTask,
+  InvalidVerdict,
+  EVALUATION_UNAVAILABLE,
+  DEFAULT_EVALUATION_PROMPT,
+} from "./evaluation.js";
+export type { Ask, EvalLlmFromOptions } from "./evaluation.js";
 
 // Capability declarations. `Probe`/`Assertion`/`CapabilityState` were removed
 // in 0.20.0 — see capabilities.ts.

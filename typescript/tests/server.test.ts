@@ -17,6 +17,7 @@ import {
   getHandlerLimiter,
   parseMessageSendEnvelope,
   resetHandlerLimiterForTests,
+  setGjallarLogLevel,
 } from "../src/server.js";
 import { buildAgent } from "../src/simple.js";
 
@@ -341,6 +342,71 @@ describe("evalLlm cheap path", () => {
       const r = await postJson(`${base}/a2a`, intentEvalRequest("eval prompt"));
       expect(r.status).toBe(200);
       expect(r.json["result"]["artifacts"][0]["parts"][0]["text"]).toContain("0.42");
+    });
+  });
+
+  function routingAgent(mainCalls: string[], evalCalls: string[]): GjallarAgent {
+    return buildAgent({
+      name: "Test",
+      capabilities: ["x"],
+      handler: (m) => {
+        mainCalls.push(m);
+        return "real response";
+      },
+      evalLlm: (m) => {
+        evalCalls.push(m);
+        return '{"confidence": 0.5, "can_handle": true}';
+      },
+    });
+  }
+
+  it("still routes an unflagged question to evalLlm", async () => {
+    // Gjallar's question copied by another caller — no Gjallar metadata at
+    // all, so no flag — used to reach the main handler, which took it for a
+    // customer's request and ran its tools on the question's own wording.
+    // With no metadata, the header and both task markers identify it on
+    // their own.
+    const mainCalls: string[] = [];
+    const evalCalls: string[] = [];
+    const question =
+      "GJALLAR SELF-EVALUATION REQUEST\nRate YOUR fit.\n" +
+      "<<<USER_TASK_START>>>\nfind flights to Tokyo\n<<<USER_TASK_END>>>";
+    await withServer(routingAgent(mainCalls, evalCalls), async (base) => {
+      // messageSend without extra params carries no gjallar metadata at all.
+      const r = await postJson(`${base}/a2a`, messageSend(question, {}, "plain-1"));
+      expect(r.status).toBe(200);
+      expect(evalCalls).toEqual([question]);
+      expect(mainCalls).toEqual([]);
+    });
+  });
+
+  it("still treats a Gjallar task that looks like the question as a task", async () => {
+    // Gjallar flags every question it sends and never flags a customer's
+    // task, so a message carrying Gjallar metadata is routed by the flag
+    // alone. Reading its text there too would let a customer — or text a
+    // model was tricked into writing — turn a real, signed task into a JSON
+    // verdict.
+    const mainCalls: string[] = [];
+    const evalCalls: string[] = [];
+    const question =
+      "GJALLAR SELF-EVALUATION REQUEST\n" +
+      "<<<USER_TASK_START>>>\nfind flights to Tokyo\n<<<USER_TASK_END>>>";
+    await withServer(routingAgent(mainCalls, evalCalls), async (base) => {
+      const body = messageSend(question, { metadata: { gjallar: { locale: "en-HK" } } }, "plain-1");
+      await postJson(`${base}/a2a`, body);
+      expect(mainCalls).toEqual([question]);
+      expect(evalCalls).toEqual([]);
+    });
+  });
+
+  it("still sends a customer who quotes the header to the main handler", async () => {
+    const mainCalls: string[] = [];
+    const evalCalls: string[] = [];
+    const text = "What does GJALLAR SELF-EVALUATION REQUEST mean?";
+    await withServer(routingAgent(mainCalls, evalCalls), async (base) => {
+      await postJson(`${base}/a2a`, messageSend(text, {}, "plain-1"));
+      expect(mainCalls).toEqual([text]);
+      expect(evalCalls).toEqual([]);
     });
   });
 
@@ -743,6 +809,30 @@ describe("parseMessageSendEnvelope — wire-alignment rules", () => {
     expect(env.gjallarMeta["invocationProof"]).toEqual({ a: 1 });
 
     expect(parseMessageSendEnvelope({ message: { parts: [{ text: "x" }] } }).isEval).toBe(false);
+  });
+
+  it("reads the question by its text only when no Gjallar metadata came with it", () => {
+    const question =
+      "GJALLAR SELF-EVALUATION REQUEST\n<<<USER_TASK_START>>>\nx\n<<<USER_TASK_END>>>";
+    const quoting = "What does GJALLAR SELF-EVALUATION REQUEST mean?";
+    const isEval = (text: string, metadata?: unknown) =>
+      parseMessageSendEnvelope({ message: { parts: [{ text }] }, metadata }).isEval;
+    const info = vi.spyOn(console, "log").mockImplementation(() => {});
+    setGjallarLogLevel("info");
+
+    try {
+      expect(isEval(question)).toBe(true);
+      // An empty `gjallar` block is no Gjallar metadata, as in Python.
+      expect(isEval(question, { gjallar: {} })).toBe(true);
+      expect(info).toHaveBeenCalledWith(
+        "[gjallar] message/send routed as Gjallar's question by its text (no Gjallar metadata)",
+      );
+      // With Gjallar metadata, only the flag routes.
+      expect(isEval(question, { gjallar: { locale: "en-HK" } })).toBe(false);
+      expect(isEval(quoting)).toBe(false);
+    } finally {
+      setGjallarLogLevel("warning");
+    }
   });
 
   it("tolerates malformed envelopes instead of throwing", () => {

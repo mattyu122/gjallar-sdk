@@ -19,8 +19,11 @@
  *     implement signal directly.
  *   - **Self-evaluation** is sent by Gjallar through `message/send` with a
  *     structured eval prompt + format spec embedded in the message text.
- *     Your normal handler processes it; your LLM follows the embedded
- *     instructions and replies in JSON. Operators implement NOTHING extra.
+ *     Without `evalLlm` your normal handler answers it, which is safe only
+ *     when that handler is a model that follows the embedded instructions
+ *     and does nothing else. A handler that calls tools or paid APIs, or
+ *     runs a fixed pipeline, takes the prompt for a customer's request —
+ *     pass `evalLlm`; `evalLlmFrom(ask, capabilities)` builds a checked one.
  *   - **Outcomes** are recorded silently by Gjallar — no callback to the
  *     agent.
  */
@@ -128,8 +131,8 @@ export interface AgentCard {
  *         ↓
  *     Gjallar computes signal locally from your card.capabilities
  *         ↓ (if your card matches)
- *     POST /a2a method=message/send with eval prompt (your handler
- *         ↓                                            replies in JSON)
+ *     POST /a2a method=message/send with eval prompt (evalLlm, or
+ *         ↓                      your handler if none, replies in JSON)
  *     Gjallar parses the JSON response and scores you
  *         ↓ (if you win the selection)
  *     POST /a2a method=message/send with the real user message
@@ -159,13 +162,14 @@ export class GjallarAgent {
   invokeHandler: InvokeHandler | null = null;
 
   /**
-   * Optional dedicated eval handler (set via `serve({evalLlm})`). When
-   * registered, the server routes message/send calls carrying
-   * `metadata.gjallar.intent="self_evaluate"` to this callable instead of
-   * the main invoke handler. Cheap-path optimization: lets sophisticated
-   * agents avoid full handler invocation (tool calls, runner setup, large
-   * context) on routing-only eval probes. Default `null` preserves the
-   * behavior of routing eval prompts through the main handler.
+   * Dedicated eval handler (set via `serve({evalLlm})`). When registered,
+   * Gjallar's question — flagged `metadata.gjallar.intent="self_evaluate"`,
+   * or (0.30.0) recognised by its text in a message with no Gjallar
+   * metadata — goes to this callable instead of the main invoke handler.
+   * Required whenever the main handler runs tools, calls paid APIs or is not
+   * a model: it would take the question for a customer's request. `null`
+   * keeps the routing through the main handler, safe only for a model-only
+   * handler. See `buildAgent` in simple.ts and `evalLlmFrom`.
    */
   evalHandler: InvokeHandler | null = null;
 
@@ -203,10 +207,13 @@ export class GjallarAgent {
    * your LLM agent logic goes. Receives `(message, ctx)` and returns a
    * string (or a promise of one).
    *
-   * Note: Gjallar's self-evaluation calls also flow through this handler
-   * (with a structured eval prompt + format spec embedded in the message
-   * text). Your LLM's instruction-following handles it naturally — no
-   * separate eval handler needed.
+   * Note: when no eval handler is registered, Gjallar's self-evaluation
+   * calls also flow through this handler (with a structured eval prompt +
+   * format spec embedded in the message text). That is safe only if this
+   * handler is a model that follows those instructions and does nothing
+   * else; one that calls tools or paid APIs takes the prompt for a
+   * customer's request. Register an eval handler for it —
+   * `buildAgent({ evalLlm })`, e.g. `evalLlmFrom(ask, capabilities)`.
    */
   invoke<F extends InvokeHandler>(fn: F): F {
     this.invokeHandler = fn;
@@ -214,7 +221,7 @@ export class GjallarAgent {
   }
 
   /**
-   * Register a dedicated cheap-path callable for self-eval prompts.
+   * Register the callable that answers Gjallar's self-eval prompts.
    *
    * Called by `buildAgent` when the operator passes `evalLlm` to `serve()`.
    * Not exposed as a public decorator — operators wire this through the
@@ -325,12 +332,11 @@ export class GjallarAgent {
   /**
    * Dispatch a regular user task to the main invoke handler.
    *
-   * For self-evaluation prompts (carried via the same `message/send` wire
-   * format but flagged with `metadata.gjallar.intent` in the outer
-   * envelope), the server-side dispatch checks the intent first and routes
-   * to `handleEvalInvoke` when an eval handler is registered. By the time
-   * this method is called, the dispatch has already decided this is a real
-   * task.
+   * Gjallar's self-evaluation prompts ride the same `message/send` wire
+   * format; the harness pipeline routes them to `handleEvalInvoke` when an
+   * eval handler is registered. When none is, they land here too — so this
+   * handler may be answering Gjallar's question rather than a customer's
+   * task, which is safe only if it is a model that does nothing else.
    */
   handleInvoke(message: string, ctx: AgentContext): string | NeedInput | Promise<string | NeedInput> {
     if (!this.invokeHandler) {
@@ -342,14 +348,17 @@ export class GjallarAgent {
   /**
    * Dispatch a self-evaluation prompt to the eval handler.
    *
-   * Called by the server only when:
-   *   1. The incoming message/send carries
-   *      `params.metadata.gjallar.intent == "self_evaluate"`, AND
+   * Called by the harness pipeline only when:
+   *   1. The incoming message/send is Gjallar's question — it carries
+   *      `params.metadata.gjallar.intent == "self_evaluate"`, or it carries
+   *      no Gjallar metadata at all and its text has the question's header
+   *      and both task markers (`isSelfEvaluation` in evaluation.ts,
+   *      0.30.0) — AND
    *   2. The agent has an eval handler registered (via `serve({evalLlm})`).
    *
-   * When no eval handler is registered, the server routes eval prompts to
-   * `handleInvoke` instead — the default behavior. That fallback means
-   * agents without `evalLlm` are unaffected by this code path's existence.
+   * When no eval handler is registered, the question goes to `handleInvoke`
+   * instead — the default, safe only when the main handler is a model that
+   * does nothing else.
    */
   handleEvalInvoke(message: string, ctx: AgentContext): string | NeedInput | Promise<string | NeedInput> {
     if (!this.evalHandler) {

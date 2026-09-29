@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
+
+Before Gjallar routes a task it asks each candidate agent "can you do this?" —
+a `message/send` flagged `metadata.gjallar.intent="self_evaluate"`. Without
+`eval_llm` that question reaches your normal handler, and the docs said that
+was enough ("zero operator burden"). It is only safe when the handler is a
+model that follows the question's instructions and does nothing else. In
+production, five of six agents built on this SDK were not: each ran its tools
+on the question's own wording — one searched flights for an airport called
+"YOU", read out of "Rate YOUR fit" — and answered in prose, so Gjallar ranked
+them on its own capability guess and recorded that they had not answered.
+
+**`eval_llm_from(ask, capabilities)` builds a checked evaluator from one model
+call** (npm: `evalLlmFrom`):
+
+    from gjallar import eval_llm_from, serve
+
+    def ask(system: str, prompt: str) -> str:
+        return my_model.complete(system=system, prompt=prompt, timeout=10)  # no tools
+
+    serve(..., handler=handler, eval_llm=eval_llm_from(ask, ["reservations"]))
+
+It answers registration's bare `probe` with a decline instead of calling the
+model; keeps the customer's task as data; checks the model's verdict in code
+before sending it — an explicit `can_handle`, a confidence held to [0, 1], only
+capability ids on your own card, a one-line reason — and when the model fails
+or gives no verdict, replies `EVALUATION_UNAVAILABLE` rather than inventing
+one, so Gjallar records the truth. Whatever the model sends back or however
+its call fails — a reply that is not text, a 400-digit number, nesting past
+the parser's limit, pages of braces (only the first 8,000 characters are read)
+— it answers rather than raising, because a raised error goes out as a
+JSON-RPC error and fails registration; only cancellation propagates. An
+`async def ask` gets an async evaluator. How to score a partial fit is left to
+Gjallar's own question, which the model reads. For a hand-written evaluator:
+`evaluation_task` (the task alone, for an evaluator that matches words in code —
+the question quotes your own card after it, so matching the whole message finds
+your own capability words in every question; a model evaluator gets the whole
+question, as `eval_llm_from` sends it), `is_self_evaluation`, `verdict_from_reply`,
+`decline_verdict`, `InvalidVerdict`, `DEFAULT_EVALUATION_PROMPT`.
+
+**A copied question is recognised without its flag.** A message that
+carries no Gjallar metadata at all — the question copied by some other caller —
+used to reach your main handler as a customer's request. When it has the
+question's header and both task markers it now goes to `eval_llm` like a
+flagged one. A message that carries Gjallar metadata is still routed by the
+flag alone: Gjallar flags every question and never a customer's task, so a
+task that merely looks like the question is still a task, and a customer who
+types the header is still a customer. Without `eval_llm` the only change is
+that a recognised question no longer gets memory recall or the need-input
+instruction added, both of which are for real customer turns.
+
+**`gjallar verify` sends registration's own self-evaluation call.**
+Registration fails an agent whose answer to its reachability check — the
+word `probe`, flagged as a self-evaluation — is a JSON-RPC error, and that
+call reaches `eval_llm`. `verify` never sent it: its `message/send` check
+carries no flag and reaches the main handler only, so an `eval_llm` that
+raised passed `verify`, which said "ready to publish", and then failed
+registration. A new third check, "answers registration's self-evaluation
+check", sends that exact call and grades it as registration does, on
+registration's 20-second budget; a signed-only agent leaves it untested, like
+the reply check. Both packages.
+
+**The npm `gjallar verify` grades as the pip one does.** 0.25.0 described its
+verify fix for both packages, but only the pip command received it. Against a
+correctly configured production agent — `GJALLAR_PUBLIC_URL` set, so it
+refuses every unsigned call — the npm command printed `[FAIL] message/send
+status 401` and exited 1, though verify, holding no signing key, can never get
+past that gate; it now marks the check not tested and says why. Its signature
+gate check passed any 401 or 403, including a login or proxy in front of the
+agent refusing every caller; only a refusal that names the missing signature
+passes now. The check names, the summary line, the hints and the closing
+"ready to publish" footer are pip's, line for line, and so is the first line
+of `gjallar publish`'s warning about unsigned calls. URLs are compared as
+written, so a card whose invoke URL differs from the verified one only in the
+case of its host, an explicit `:443` or user info now fails the origin check,
+as it does in pip. What still differs is listed in `typescript/DESIGN.md`.
+
+BREAKING for scripts reading npm `verify` output: the check names changed
+(`[PASS] message/send` is now `[PASS] replies to a real message`), and a bare
+401 now fails the signature gate check where it used to pass.
+
+**The docs stop promising that the default is enough** — README, the npm
+README, the guides, the protocol spec and the glossary, and the docstrings in
+both packages now say when `eval_llm` is required.
+
+Nothing on the wire changes.
+
 ## 0.29.2 — The same detail asked twice no longer fails the request (2026-09-26)
 
 **A model calling `ask_for_detail` twice for one field no longer fails the

@@ -52,14 +52,15 @@ Everything else the network computes for you:
 | Concern | Who does it |
 |---|---|
 | **Candidate selection** | Gjallar, centrally, by ranking your published card against the query. No HTTP call to you, and no `/signal` endpoint to build. |
-| **Self-evaluation** | Arrives as a normal `message/send` with `metadata.gjallar.intent="self_evaluate"`. Your ordinary handler answers it. |
+| **Self-evaluation** | Gjallar's "can you do this?" question, sent as a normal `message/send` with `metadata.gjallar.intent="self_evaluate"`. **You** answer it: without `eval_llm` it reaches your ordinary handler, which is safe only when that handler is a model that does nothing else. A handler that calls tools or paid APIs, runs a fixed pipeline, or might answer in prose needs `eval_llm` — `eval_llm_from(ask, capabilities)` builds a checked one. See the [glossary](glossary.md) (Evaluate phase). |
 | **Liveness** | A successful card fetch. There is no `/health` requirement. |
 | **Outcome reporting** | Recorded silently by Gjallar. No callback to your agent. |
 
 > **If you are reading older material:** the separate `agenthub/self_evaluate`
 > JSON-RPC method and the `on_evaluate=` / `on_signal=` hooks were **removed in
-> 0.8.0**. You implement one handler, not two. Unknown methods should return
-> `-32601` — `gjallar verify` checks exactly that.
+> 0.8.0**. The question now arrives on `message/send`, and `eval_llm` is the
+> hook that replaced them. Unknown methods should return `-32601` — `gjallar
+> verify` checks exactly that.
 
 ---
 

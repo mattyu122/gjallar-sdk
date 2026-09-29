@@ -20,11 +20,51 @@ export const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
 };
 
-/** Python's `repr()` for strings (quotes + escapes) — CLI diagnostics only. */
+// `str.isprintable()` is false for exactly these categories, and `repr()`
+// escapes every non-ASCII character it is false for.
+const NOT_PRINTABLE = /^[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}\p{Zs}]$/u;
+
+const hex = (codePoint: number, width: number): string => codePoint.toString(16).padStart(width, "0");
+
+/** Python's `repr()` of a string — its choice of quote and its escapes, code
+ * point by code point — for CLI diagnostics. */
 export function pyRepr(s: string): string {
-  const body = s.replace(/\\/g, "\\\\");
-  if (body.includes("'") && !body.includes('"')) return `"${body}"`;
-  return `'${body.replace(/'/g, "\\'")}'`;
+  const quote = s.includes("'") && !s.includes('"') ? '"' : "'";
+  let out = quote;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (ch === quote || ch === "\\") out += `\\${ch}`;
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (cp < 0x20 || cp === 0x7f) out += `\\x${hex(cp, 2)}`;
+    else if (cp < 0x7f || !NOT_PRINTABLE.test(ch)) out += ch;
+    else if (cp <= 0xff) out += `\\x${hex(cp, 2)}`;
+    else if (cp <= 0xffff) out += `\\u${hex(cp, 4)}`;
+    else out += `\\U${hex(cp, 8)}`;
+  }
+  return out + quote;
+}
+
+/** Python's `repr()` of a value `json.loads` returned: what `{body!r}` prints.
+ * `JSON.parse` keeps no difference between `1` and `1.0`, so a number prints
+ * as JavaScript writes it (DESIGN.md, Accepted deviations). */
+export function pyReprJson(value: unknown): string {
+  if (value === null || value === undefined) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "string") return pyRepr(value);
+  if (Array.isArray(value)) return `[${value.map((item) => pyReprJson(item)).join(", ")}]`;
+  if (isDict(value)) {
+    const items = Object.entries(value).map(([key, item]) => `${pyRepr(key)}: ${pyReprJson(item)}`);
+    return `{${items.join(", ")}}`;
+  }
+  return String(value);
+}
+
+/** Python's `str()` of such a value — what `{value}` prints: a string as it
+ * is, anything else as its repr, and an absent member as `None`. */
+export function pyStr(value: unknown): string {
+  return typeof value === "string" ? value : pyReprJson(value);
 }
 
 export function isDict(v: unknown): v is Record<string, unknown> {
@@ -42,14 +82,43 @@ export function excLabel(exc: unknown): string {
   return String(exc);
 }
 
-export function isLocalhost(url: string): boolean {
-  let host: string;
-  try {
-    host = new URL(url).hostname.toLowerCase();
-  } catch {
-    return false;
+// URLs are read as Python's `urllib.parse` reads them: as written. The WHATWG
+// `URL` class normalises — it lowercases the host, drops a default port and
+// user info, and expands `127.1` to 127.0.0.1 — so the same URL could pass one
+// CLI's checks and fail the other's.
+
+/** `urlsplit(url)`'s scheme, lowercased, and its netloc exactly as written. */
+function urlSplit(url: string): { scheme: string; netloc: string } {
+  // urlsplit first drops leading C0 controls and spaces, and every tab, CR, LF.
+  let rest = url.replace(/^[\x00-\x20]+/, "").replace(/[\t\r\n]/g, "");
+  let scheme = "";
+  const colon = rest.indexOf(":");
+  if (colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(rest.slice(0, colon))) {
+    scheme = rest.slice(0, colon).toLowerCase();
+    rest = rest.slice(colon + 1);
   }
-  host = host.replace(/^\[/, "").replace(/\]$/, ""); // [::1] → ::1
+  const netloc = rest.startsWith("//") ? (/^\/\/([^/?#]*)/.exec(rest)?.[1] ?? "") : "";
+  return { scheme, netloc };
+}
+
+/** The netloc's host and port text, split as Python's `_hostinfo` splits it. */
+function hostInfo(url: string): { hostname: string; port: string } {
+  const { netloc } = urlSplit(url);
+  const info = netloc.slice(netloc.lastIndexOf("@") + 1);
+  const open = info.indexOf("[");
+  const [hostname, rest] = open < 0 ? splitAt(info, ":") : splitAt(info.slice(open + 1), "]");
+  const port = open < 0 ? rest : splitAt(rest, ":")[1];
+  return { hostname, port };
+}
+
+/** `str.partition(sep)` without the separator. */
+function splitAt(s: string, sep: string): [before: string, after: string] {
+  const at = s.indexOf(sep);
+  return at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at + sep.length)];
+}
+
+export function isLocalhost(url: string): boolean {
+  const host = hostInfo(url).hostname.toLowerCase();
   return (
     host === "localhost" ||
     host === "127.0.0.1" ||
@@ -58,14 +127,21 @@ export function isLocalhost(url: string): boolean {
   );
 }
 
+/** `f"{p.scheme}://{p.netloc}"` for `p = urlparse(url)` — "://" when the URL
+ * has neither. */
 export function origin(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}`;
-  } catch {
-    // Python's urlparse never throws — an unparsable URL yields "://".
-    return "://";
-  }
+  const { scheme, netloc } = urlSplit(url);
+  return `${scheme}://${netloc}`;
+}
+
+/** `urlparse(url).port`: the port as written, or null when there is none.
+ * Python raises on one that is not a number from 0 to 65535, where this
+ * answers null. */
+export function urlPort(url: string): number | null {
+  const { port } = hostInfo(url);
+  if (!/^[0-9]+$/.test(port)) return null;
+  const n = Number(port);
+  return n <= 65535 ? n : null;
 }
 
 /** Port of `shlex.quote` — shell-quote user-controlled URLs displayed in

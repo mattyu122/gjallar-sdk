@@ -3,21 +3,30 @@ unified contract.
 
 Overlaps the registration-time checks in
 ``gjallar-api/app/services/network/registration.py`` — the card fetch and the
-``/a2a`` call — and is stricter than the registry is on both. It is NOT the
-same list: registration additionally requires a non-empty capability list and
-description, and reads the domain's RDAP age and DNS records, none of which
-this command can see. Passing here is good evidence for registration, not a
-guarantee of it. Five checks (four from 0.8.0, which removed the standalone
-``agenthub/self_evaluate`` probe — self-evaluation now rides on
-``message/send``, so the message/send check already exercises the eval path —
-until 0.21 added the signature gate):
+``/a2a`` call, which rung 3 sends exactly as registration does — and is
+stricter than the registry is on both. It is NOT the same list: registration
+additionally requires a non-empty capability list and description, and reads
+the domain's RDAP age and DNS records, none of which this command can see.
+Passing here is good evidence for registration, not a guarantee of it.
+
+Six checks. Since 0.8.0 removed the standalone ``agenthub/self_evaluate``
+probe, self-evaluation rides on ``message/send`` flagged
+``intent=self_evaluate``, which the SDK hands to ``eval_llm``. Rung 2's smoke
+message carries no intent, so it never reaches that path; rung 3 sends the
+flagged call itself.
 
 1. Card fetch from ``/.well-known/gjallar.json`` (latency-bucketed)
 2. ``message/send`` via ``/a2a`` — JSON-RPC 2.0 / A2A 1.0 shape, AND a
-   non-empty reply actually comes back
-3. Unknown JSON-RPC method returns ``-32601``
-4. HTTPS required for remote agents + card-origin matches invoke-origin
-5. Signature gate: one deliberately UNSIGNED ``message/send`` — a 401/403
+   non-empty reply actually comes back. Unflagged, so it exercises the main
+   handler only
+3. Registration's self-evaluation call — the text ``probe`` flagged
+   ``intent=self_evaluate``, which reaches ``eval_llm`` (the main handler when
+   none is registered). Graded as registration grades it, on registration's
+   own time budget: a non-200, a non-JSON body or a JSON-RPC ``error`` fails.
+   Unsigned, so a signed-only agent leaves it untested, as rung 2
+4. Unknown JSON-RPC method returns ``-32601``
+5. HTTPS required for remote agents + card-origin matches invoke-origin
+6. Signature gate: one deliberately UNSIGNED ``message/send`` — a 401/403
    means the agent enforces the network's invocation proof (strict); a 200
    means it will answer anyone, which is a WARN pointing at
    ``GJALLAR_PUBLIC_URL``. A warn-mode agent dispatches the unsigned call to
@@ -42,6 +51,7 @@ from __future__ import annotations
 import argparse
 import shlex
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -49,24 +59,32 @@ from urllib.parse import urlparse
 from gjallar import a2a_wire
 
 # Threshold table:
-#   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
-#   message/send:   no time threshold (variable by handler), only shape FAIL;
-#                   the transport gives up after _SEND_TIMEOUT_S
-#   unknown method: must return JSON-RPC error -32601
+#   card fetch:      <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
+#   message/send:    no time threshold (variable by handler), only shape FAIL;
+#                    the transport gives up after _SEND_TIMEOUT_S
+#   self-evaluation: registration's verdict, on registration's budget
+#                    (_EVAL_TIMEOUT_S)
+#   unknown method:  must return JSON-RPC error -32601
 #
-# Self-evaluate thresholds removed in 0.8.0 when the standalone
-# ``agenthub/self_evaluate`` probe went away. Eval now rides on
-# ``message/send`` — same time budget as a normal task call.
+# The standalone ``agenthub/self_evaluate`` probe and its thresholds went away
+# in 0.8.0. Eval rides on a flagged ``message/send`` now, and rung 3 grades it
+# the way registration does.
 
 _CARD_OK_S = 1.0
 _CARD_WARN_S = 3.0
 _CARD_FAIL_S = 5.0
 
-# Transport budget for every ``message/send`` verify sends — the smoke probe
-# and the unsigned probe alike. Both reach the operator's brain on a warn-mode
-# agent (the gate only logs there), so a shorter budget on the unsigned probe
-# would fail agents whose handler takes 10-30 s while rung 2 passed them.
+# Transport budget for the smoke probe and the unsigned probe alike. Both reach
+# the operator's brain on a warn-mode agent (the gate only logs there), so a
+# shorter budget on the unsigned probe would fail agents whose handler takes
+# 10-30 s while rung 2 passed them. The self-evaluation call has its own.
 _SEND_TIMEOUT_S = 30
+
+# Registration's budget for its self-evaluation call — gjallar-api's
+# ``settings.gjallar_evaluate_timeout``. Rung 3 gives up when registration
+# would, so an evaluator slow enough to fail registration cannot pass here on
+# rung 2's longer budget.
+_EVAL_TIMEOUT_S = 20
 
 # Signature-gate probe. The HTTP statuses a strict SignatureGate answers an
 # unsigned call with; anything else is either "accepted" (200) or "not an
@@ -74,7 +92,7 @@ _SEND_TIMEOUT_S = 30
 _UNSIGNED_REJECTED = (401, 403)
 
 # Column the detail text starts at — the longest check name plus the tag.
-_DETAIL_COL = 48
+_DETAIL_COL = 55
 
 # The one refusal that means the agent's own gate did its job. Every other
 # reason string reaches this probe only if something ahead of the gate is
@@ -88,6 +106,7 @@ GATE_HEALTHY_REASON = "missing_proof"
 # debugging will look, and nowhere near the name someone is skimming.
 N_CARD = "agent card loads"
 N_REPLY = "replies to a real message"
+N_EVAL = "answers registration's self-evaluation check"
 N_PROTO = "speaks the Gjallar protocol"
 N_HTTPS = "served over HTTPS"
 N_ORIGIN = "card points back to this same address"
@@ -97,6 +116,7 @@ UNSIGNED_ACCEPTED_HINT = "anyone on the internet — set GJALLAR_PUBLIC_URL to r
 UNSIGNED_TIMED_OUT_HINT = "no answer in time — could not tell who is allowed to call it"
 GATE_NO_ENVELOPE_HINT = "nobody — something in front of the agent refused us, not the agent itself"
 REPLY_UNTESTED_HINT = "NOT TESTED — this agent only accepts signed calls"
+EVAL_ERRORED_HINT = "registration fails an agent that errors on this check"
 
 
 def unsigned_send_payload() -> dict:
@@ -238,6 +258,65 @@ def signature_gate_verdict(probe, *, card_fetched: bool) -> tuple[str, str]:
     if reason:
         return "FAIL", f"the gate is misconfigured: {reason} (status {status})"
     return "FAIL", f"status {status}"
+
+
+def self_evaluation_payload() -> dict:
+    """Registration's self-evaluation call, built as registration builds it.
+
+    gjallar-api's ``_build_signed_invoke_probe`` sends the literal text
+    ``probe`` flagged ``intent=self_evaluate``, with message and JSON-RPC ids
+    of ``probe`` and a fresh uuid task id. This is that body minus the
+    invocation proof, which verify holds no key to make.
+    """
+    return a2a_wire.build_message_send_body(
+        message="probe",
+        task_id=str(uuid.uuid4()),
+        message_id="probe",
+        context_id=None,
+        gjallar_meta={"intent": "self_evaluate"},
+        rpc_id="probe",
+    )
+
+
+def _rpc_error_label(err) -> str:
+    """``JSON-RPC error <code>: <message>``, naming only the parts the agent sent.
+
+    Like registration, a non-dict error member is itself the message.
+    """
+    code = err.get("code") if isinstance(err, dict) else None
+    message = err.get("message") if isinstance(err, dict) else err
+    label = "JSON-RPC error"
+    if isinstance(code, int) and not isinstance(code, bool):
+        label += f" {code}"
+    if isinstance(message, str) and message:
+        label += f": {message}"
+    return label
+
+
+def self_evaluation_verdict(response) -> tuple[str, str]:
+    """Grade the self-evaluation call exactly as registration grades it.
+
+    Registration fails the agent on a non-200, on a body that is not JSON, and
+    on a JSON-RPC ``error`` member that is truthy (it tests ``if rpc_error:``).
+    Every other 200 passes, because registration reads nothing else — so this
+    rung reads nothing else either; whether the reply is well-formed is rung
+    2's question. The one exception is the agent's own strict gate naming the
+    missing signature: that says verify cannot sign, not that the agent is
+    broken, so the call is untested, exactly as rung 2 treats it.
+    """
+    status = response.status_code
+    if status in _UNSIGNED_REJECTED and gate_reason(response) == GATE_HEALTHY_REASON:
+        return "SKIP", REPLY_UNTESTED_HINT
+    if status != 200:
+        return "FAIL", f"status {status}"
+    try:
+        body = response.json()
+    except ValueError as exc:
+        return "FAIL", f"non-JSON response: {exc}"
+    err = body.get("error") if isinstance(body, dict) else None
+    if err:
+        return "FAIL", f"{_rpc_error_label(err)} — {EVAL_ERRORED_HINT}"
+    return "PASS", ""
 
 
 def _joined_text(parts: list) -> str:
@@ -439,10 +518,26 @@ def cmd_verify(args: argparse.Namespace) -> int:
     except httpx.HTTPError as exc:
         emit("FAIL", N_REPLY, f"{type(exc).__name__}: {exc}")
 
-    # --- 3. unknown method must return -32601 -----------------------------
-    #        (The 0.7.x ``agenthub/self_evaluate`` probe slot is gone in
-    #        0.8.0 — eval rides on message/send now, so the check above
-    #        already exercised that path.)
+    # --- 3. registration's self-evaluation call ----------------------------
+    # The call registration makes before it lists an agent, flagged so the SDK
+    # hands it to eval_llm — a path rung 2's unflagged message never reaches.
+    # Registration's verdict and registration's budget, not rung 2's.
+    try:
+        r = httpx.post(
+            f"{base}/a2a",
+            json=self_evaluation_payload(),
+            headers=a2a_wire.version_headers(),
+            timeout=_EVAL_TIMEOUT_S,
+        )
+        _note_html_404(r)
+        eval_status, eval_detail = self_evaluation_verdict(r)
+        emit(eval_status, N_EVAL, eval_detail)
+    except httpx.HTTPError as exc:
+        emit("FAIL", N_EVAL, f"{type(exc).__name__}: {exc}")
+
+    # --- 4. unknown method must return -32601 -----------------------------
+    #        (The 0.7.x ``agenthub/self_evaluate`` method is gone since
+    #        0.8.0; self-evaluation is rung 3's flagged message/send.)
     try:
         r = httpx.post(
             f"{base}/a2a",
@@ -478,7 +573,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     except httpx.HTTPError as exc:
         emit("FAIL", N_PROTO, f"{type(exc).__name__}: {exc}")
 
-    # --- 4. HTTPS + origin -------------------------------------------------
+    # --- 5. HTTPS + origin -------------------------------------------------
     if _is_localhost(base):
         emit("PASS", N_HTTPS, "skipped — localhost")
     elif not base.startswith("https://"):
@@ -497,7 +592,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         else:
             emit("PASS", N_ORIGIN, "")
 
-    # --- 5. signature gate -------------------------------------------------
+    # --- 6. signature gate -------------------------------------------------
     # Does the agent reject a call that carries no invocation proof? This is
     # the one rung where a rejection is the good outcome. It reports what the
     # gate does; it does not change how the other rungs call the agent. A

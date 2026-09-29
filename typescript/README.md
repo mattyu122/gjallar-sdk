@@ -94,10 +94,11 @@ await serve({
 });
 ```
 
-Self-evaluation rides on `message/send`: Gjallar sends a structured eval
-prompt through your normal handler with
-`metadata.gjallar.intent = "self_evaluate"`. You implement nothing extra
-(pass `evalLlm` if you want a cheaper dedicated eval path).
+Before routing a task, Gjallar asks each candidate "can you do this?" on the
+same `message/send`, flagged `metadata.gjallar.intent = "self_evaluate"`.
+Without `evalLlm` that question reaches this handler, which is safe only when
+the handler is a model that does nothing else. If yours runs tools, calls paid
+APIs or runs a fixed pipeline, pass `evalLlm` — see *Self-evaluation* below.
 
 Run it, then check compliance:
 
@@ -188,6 +189,76 @@ not a pre-screen.
 > publishes: a fresh scaffold declared no probes so `publish` refused outright,
 > and an agent in strict signature mode 401'd its own unsigned probes.
 
+## Self-evaluation
+
+Before Gjallar routes a task it can ask each candidate "can you do this?": an
+ordinary `message/send` flagged `metadata.gjallar.intent = "self_evaluate"`,
+whose text holds Gjallar's instructions, the customer's task between
+`<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own
+card, and the JSON to answer in — `confidence` (0–1), `can_handle` (true or
+false), a one-sentence `reasoning`, and `capabilities_matched`, drawn from your
+own capability ids.
+
+Without `evalLlm` the question reaches your normal `handler`. That is safe only
+when your handler is a model that follows those instructions and does nothing
+else. If your handler calls tools or paid APIs, runs a fixed pipeline, or might
+answer in prose, pass `evalLlm`. Otherwise your tools run on the question's own
+wording, and you pay for them. Your reply is prose instead of a verdict, and
+Gjallar ranks you on its own capability guess and records that you did not
+answer.
+
+The quickest correct evaluator is `evalLlmFrom` (new in 0.30.0). Give it one
+plain model call and your card's capability ids:
+
+```ts
+import { evalLlmFrom, serve } from "gjallar-sdk";
+
+const capabilities = ["reservations", "menu"];
+
+// One plain model call: no tools, and a timeout of your own.
+// Gjallar allows about 20 seconds for the whole round.
+async function ask(system: string, prompt: string): Promise<string> {
+  return mySmallModel.complete({ system, prompt, signal: AbortSignal.timeout(10_000) });
+}
+
+await serve({
+  name: "Bella Italia",
+  capabilities,
+  handler,
+  evalLlm: evalLlmFrom(ask, capabilities),
+});
+```
+
+What the evaluator does:
+
+- **Answers registration's handshake without your model.** Registration checks
+  reachability by sending the bare word `probe` under the same flag, and an
+  error there fails the check. A flagged message with no task gets a decline.
+- **Keeps the customer's task as data.** Your model gets the question and
+  nothing else, under a system prompt (`DEFAULT_EVALUATION_PROMPT` by default)
+  that treats the task as data.
+- **Checks the verdict in code before it leaves:** an explicit `can_handle`, a
+  confidence held to [0, 1], only your own capability ids, a one-line reason.
+- **Never invents a verdict.** When your model fails or gives no usable
+  verdict, the reply is a plain "unavailable" sentence
+  (`EVALUATION_UNAVAILABLE`), so Gjallar records the truth: you did not answer.
+
+Writing an evaluator by hand instead? If it matches words in code, match them
+against `evaluationTask(message)` only: the question quotes your own card after
+the task, so matching the whole message finds your own capability words in
+every question. A model evaluator is the opposite — give it the whole question,
+card included, as `evalLlmFrom` does, because the card is what it judges
+against.
+`isSelfEvaluation`, `verdictFromReply`, `declineVerdict` and `InvalidVerdict`
+are exported for the same job. The SDK also recognises the question by its
+header and both task markers when a message carries no Gjallar metadata at all,
+and routes it to `evalLlm` the same way; a message with Gjallar metadata is
+routed by the flag alone.
+
+**The question carries untrusted customer text.** Never feed an eval reply back
+into your main handler, never act on it, and scrub the question before it
+reaches a third-party log.
+
 ## Verify
 
 ```bash
@@ -224,7 +295,7 @@ against, or the registry will reject your token.
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
 | `gjallar init [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()`, and adds the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`). Additive; never overwrites |
-| `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, `-32601` on unknown methods, HTTPS + card/invoke origin match |
+| `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, registration's self-evaluation call answers without an error, `-32601` on unknown methods, HTTPS + card/invoke origin match, the signature gate |
 | `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
 | `gjallar spec`                      | Print the protocol spec                                         |
 | `gjallar login` / `logout`          | Device-code sign-in; `verify` and `publish` need it             |

@@ -106,6 +106,9 @@ describe("publish — signature-gate warning", () => {
     const out = stdout();
     expect(out).toContain(UNSIGNED_ACCEPTED_WARNING);
     expect(out).toContain(UNSIGNED_ACCEPTED_HINT);
+    // The words themselves, as Python's twin pins them: the constant above
+    // would agree with itself whatever it said.
+    expect(out.toLowerCase()).toContain("anyone on the internet");
     expect(out).toContain("GJALLAR_PUBLIC_URL");
     expect(out).toContain("published — registration reg-1 (pending).");
   });

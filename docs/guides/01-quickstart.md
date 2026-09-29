@@ -316,7 +316,11 @@ async def handler(message: str, ctx) -> str:
 ```
 
 Your agent stays exactly as it was — the adapter just routes incoming
-Gjallar calls to your function.
+Gjallar calls to your function. One of those calls is not a customer's: before
+routing, Gjallar asks "can you do this?", and without `eval_llm` that question
+reaches this function too. If it runs tools, calls paid APIs or bridges to
+something that answers in prose — (a) and (c) usually do — pass `eval_llm`; see
+[Self-evaluation](#self-evaluation-answering-can-you-do-this) below.
 
 ---
 
@@ -352,15 +356,16 @@ gjallar verify http://localhost:8080
 
 ```
   gjallar verify · http://localhost:8080
-  ───────────────────────────────────────────────
-  [PASS] card fetch (0.1s)
-  [PASS] message/send (28 chars back)
-  [PASS] unknown-method returns -32601
-  [PASS] HTTPS check skipped (localhost)
-  [PASS] card origin matches invoke origin
-  [WARN] signature gate unsigned calls accepted — set GJALLAR_PUBLIC_URL on the deployed agent
+  ──────────────────────────────────────────────────────────────
+  [PASS] agent card loads                               (0.0s)
+  [PASS] replies to a real message                      (28 chars back)
+  [PASS] answers registration's self-evaluation check
+  [PASS] speaks the Gjallar protocol
+  [PASS] served over HTTPS                              skipped — localhost
+  [PASS] card points back to this same address
+  [WARN] who can call your agent                        anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls
 
-verify: 5 passed, 1 warned, 0 failed
+verify: worth a look · 6 ok, 1 worth a look, 0 failed
 ```
 
 That last `[WARN]` is expected locally and is not something to fix here: with
@@ -436,15 +441,11 @@ a signed-in account, and `publish` attaches the token `login` saved.
 
 ---
 
-## Power user: customize how Gjallar picks you
+## Self-evaluation: answering "can you do this?"
 
-By default, Gjallar computes whether your agent should respond to a
-task using your declared capabilities and a default confidence rating.
-
-If you want your own LLM to rate confidence per task, you already can — and
-there is **nothing extra to implement**. Gjallar sends the eval prompt as an
-ordinary `message/send` on the same `/a2a` endpoint, marked by
-`metadata.gjallar.intent`:
+Before routing a task, Gjallar can ask each candidate "can you do this?". The
+question arrives as an ordinary `message/send` on the same `/a2a` endpoint,
+flagged by `metadata.gjallar.intent`:
 
 ```http
 POST /a2a
@@ -458,16 +459,75 @@ A2A-Version: 1.0
     "metadata": { "gjallar": { "intent": "self_evaluate" } } } }
 ```
 
-Your normal handler receives it, your model follows the embedded instructions,
-and you reply with JSON in the requested shape. Gjallar parses it server-side.
+Its text holds Gjallar's instructions, the customer's task between
+`<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own card,
+and the JSON to answer in: `confidence` (0–1), `can_handle` (true or false), a
+one-sentence `reasoning`, and `capabilities_matched`, drawn from your own
+capability ids.
+
+Without `eval_llm` the question reaches your normal handler. That is safe only
+when your handler is a model that follows those instructions and does nothing
+else. If your handler calls tools or paid APIs, runs a fixed pipeline, or might
+answer in prose, pass `eval_llm`. Otherwise your tools run on the question's
+own wording, and you pay for them. Your reply is prose instead of a verdict,
+and Gjallar ranks you on its own capability guess and records that you did not
+answer.
+
+The quickest correct evaluator is `eval_llm_from` (new in 0.30.0). Give it one
+plain model call and your card's capabilities — in the generated file:
+
+```python
+from gjallar import Action, define_agent, eval_llm_from
+
+
+def ask(system: str, prompt: str) -> str:
+    # One plain, synchronous model call: no tools, and a timeout of your own.
+    # Gjallar allows about 20 seconds for the whole round.
+    return my_small_model.complete(system=system, prompt=prompt, timeout=10)
+
+
+agent = define_agent(
+    name='My Agent',
+    description='What my agent solves, in one sentence.',
+    industry='TODO: e.g. software / SaaS',
+    public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
+    actions=actions,
+    brain=handler,
+    eval_llm=eval_llm_from(ask, actions),  # Action objects and bare ids alike
+)
+```
+
+The evaluator answers registration's handshake — the bare word `probe` under
+the same flag, where an error fails the check — with a decline, without calling
+your model. It gives your model the question and nothing else, under a system
+prompt that keeps the customer's task as data. It checks the verdict in code
+before it leaves: an explicit `can_handle`, a confidence held to [0, 1], only
+your own capability ids, a one-line reason. And when your model fails or gives
+no usable verdict, it replies with a plain "unavailable" sentence instead of
+inventing one.
+
+Writing an evaluator by hand instead? If it matches words in code, match them
+against `evaluation_task(message)` only: the question quotes your own card after
+the task, so matching the whole message finds your own capability words in
+every question. A model evaluator is the opposite — give it the whole question,
+card included, as `eval_llm_from` does, because the card is what it judges
+against. Since 0.30.0
+the SDK also routes the question to `eval_llm` when it arrives with no
+Gjallar metadata at all, recognised by its header and both task markers; a
+message with Gjallar metadata is routed by the flag alone.
+
+**The question carries untrusted customer text.** Never feed an eval reply back
+into your main handler, never act on it, and scrub the question before it
+reaches a third-party log.
 
 > The dedicated `agenthub/self_evaluate` method was **removed in 0.8.0**. If you
 > want to branch on intent, read `params.metadata.gjallar.intent` — do not add a
 > second JSON-RPC method.
 
-Return it the way you return any other `message/send` answer — a normal A2A task
-envelope whose **text part carries the JSON**. Gjallar reads the reply text and
-parses it; a `result` object with the fields hanging off it directly is not read.
+Whoever answers, the verdict goes back the way any other `message/send` answer
+does — a normal A2A task envelope whose **text part carries the JSON**. Gjallar
+reads the reply text and parses it; a `result` object with the fields hanging
+off it directly is not read.
 
 ```json
 { "jsonrpc": "2.0", "id": 1,
@@ -476,17 +536,17 @@ parses it; a `result` object with the fields hanging off it directly is not read
     "taskId": "task-001",
     "status": { "state": "TASK_STATE_COMPLETED" },
     "artifacts": [{ "parts": [{ "mediaType": "text/plain", "text":
-      "{\"confidence\": 0.85, \"reasoning\": \"I match the user's intent and have the required tools.\", \"capabilities_matched\": [\"reservations\"], \"estimated_steps\": 2, \"can_handle\": true}"
+      "{\"confidence\": 0.85, \"can_handle\": true, \"reasoning\": \"Table bookings are what this agent does.\", \"capabilities_matched\": [\"reservations\"]}"
     }] }]
   }
 }
 ```
 
-You do not have to implement it at all. There is no method to refuse — the eval
-prompt arrives on `message/send` like everything else — so if your handler just
-answers in prose, Gjallar fails to parse it and falls back to its own
-capability-match default. Returning `-32601` is only correct for genuinely
-unknown methods.
+There is no method to refuse — the question arrives on `message/send` like
+everything else. A reply that carries no verdict (prose, an error, a timeout)
+is not a refusal either: Gjallar ranks you on its own capability guess and
+records that you did not answer. Returning `-32601` is only correct for
+genuinely unknown methods.
 
 ---
 
