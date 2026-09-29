@@ -1,5 +1,92 @@
 # Changelog
 
+## 0.31.0 — `gjallar init` answers Gjallar's "can you do this?" without your tools (2026-09-29)
+
+0.30.0 made `eval_llm_from` and said that a handler which runs tools needs
+`eval_llm`, but `gjallar init` went on writing tool-running agents without one.
+A freshly scaffolded ADK, LangGraph, CrewAI, Bedrock or Mastra agent handed
+Gjallar's self-evaluation question to its handler like a customer's request,
+and its tools ran on the question's own words — what five of six production
+agents did.
+
+**Every template whose handler runs tools now writes the evaluator**, bar one
+dead one (below). The
+generated file defines `ask(system, prompt)` — one plain call on the
+framework's own model client, with no tools and its own 10-second timeout —
+and passes `eval_llm=eval_llm_from(ask, actions)` (npm: `evalLlm:
+evalLlmFrom(ask, actions)`) beside `brain`, with a one-line comment saying
+why. It passes `actions` rather than a copy of its ids, so a verdict can only
+name capabilities on the card. Each call was confirmed against the vendor's
+current release and run against a local mock of the provider — one request,
+no tools, the timeout firing — and each generated file end to end, through
+the agent's own `/a2a`:
+
+| Template | `ask` calls |
+|---|---|
+| pip `google-adk`, `google-adk-handler` | google-genai on `gemini-3.5-flash`, ADK's own default (Google now limits 2.5 Flash to projects that already used it), with automatic function calling off |
+| pip `langgraph`; npm `langgraph`, `langchain` | LangChain's own chat model, `init_chat_model("openai:gpt-4o-mini")` / `initChatModel`; pip reads the reply through `StrOutputParser`, since `reply.text` is a method on langchain-core 0.3 |
+| pip `crewai` | a fresh `crewai.LLM("gpt-4o-mini")` — not the crew's own, whose reads may wait ten minutes |
+| pip and npm `openai-agents` | a fresh `Agent` on your agent's model: one turn, tracing off |
+| pip and npm `claude-agent-sdk` | `query()` on Haiku with no tools and one turn, none of your settings, hooks, CLAUDE.md, skills or MCP servers, and `@path` text left as text |
+| pip `bedrock` | Converse on `BEDROCK_EVAL_MODEL_ID` (default `global.amazon.nova-2-lite-v1:0`), one try |
+| npm `vercel-ai` | `generateText` on your configured model, without the tools your handler adds |
+| npm `mastra` | a fresh Mastra `Agent` on `await myAgent.getModel()`, one step |
+
+Most of the obvious calls were traps. botocore's `retries={"max_attempts":
+1}` means one *retry*, two tries, 20 seconds on a stalled model; Bedrock uses
+`total_max_attempts`. Mastra's own agent with its tools turned off still ran a
+tool the model asked for, and read and wrote its memory. `clone()` of an
+OpenAI agent carried its tools and a required tool choice. The Claude Agent
+SDK's `allowed_tools=[]` still sent every tool, the operator's hooks fired
+unless settings were off, and an `@/path` in the customer's task read that
+file into the prompt.
+
+Where the framework's client is synchronous — google-genai for ADK, boto3 for
+Bedrock — `ask` is a plain function, which the SDK runs on the request's own
+thread. As an `async def` it ran on the event loop and thread pool the agent's
+own tasks share: a tool blocking that loop held the question 25 seconds, and
+sixteen busy Bedrock tasks left it no thread at all. The client's timeout ends
+a slow model's call, since a reply that is not streamed arrives whole. Every
+other `ask`, in both packages, is async and puts a 10-second deadline on the
+whole call, because a client's own timeout bounds only each read: a reply
+trickled a few bytes at a time ran 24 seconds on one, past Gjallar's 20.
+An async `ask` still waits behind anything that blocks the event loop the SDK
+runs async code on, as every async evaluator and task handler already does.
+Retries are off wherever the call lets them be: a retried timeout doubled or
+tripled the wait. Where the model's key may not be set, the client is built on
+first use, so a missing key makes the evaluator answer
+`EVALUATION_UNAVAILABLE` instead of keeping the agent from starting.
+
+The OpenAI Agents, Mastra and AI SDK asks reuse your agent's own model. The
+others name one in the file — `EVAL_MODEL` in most pip templates, a literal
+in npm and for Claude, and Bedrock's `BEDROCK_EVAL_MODEL_ID`, which
+`.env.example` now lists: change it to one your key can reach, if this one is
+not. `gjallar verify` cannot tell you it is wrong — its
+self-evaluation check sends registration's bare `probe`, which the evaluator
+declines without calling the model — so a missing key shows up as
+`Self-evaluation unanswered: the model call failed` in the agent's log. pip
+`langgraph` now adds `langchain` and `langchain-openai` to requirements.txt;
+npm `langgraph` and `langchain` add `langchain` and `@langchain/openai` to the
+install hint. The provider-backed templates (`anthropic`, `openai`,
+`openrouter`) and `custom` are unchanged: their brain is already one plain
+model call, or an echo. So is `openai-assistants`, on purpose: OpenAI shut the
+Assistants API down on 2026-08-26 and its handler now fails every task. What
+keeps such an agent off the network is registration's self-evaluation probe
+failing on that handler; an evaluator on the still-live Chat Completions
+would let it register, say yes, and fail everything it is sent. Retiring or
+migrating the template is a separate change.
+
+**`define_agent` names `eval_llm`.** It reached `build_agent` only through
+`**kwargs`, where a misspelling got as far as start-up; it is a named keyword
+now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.
+
+An existing `gjallar_deploy.py` is left as it is — `init` keeps an entry file
+it finds. To add the evaluator to yours, write a fresh copy beside it with
+`gjallar init --framework <yours> --out gjallar_deploy.new.py` and move `ask`
+and the `eval_llm` line across. The Google ADK guide shows the ADK version.
+
+Nothing on the wire changes.
+
 ## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
 
 Before Gjallar routes a task it asks each candidate agent "can you do this?" —

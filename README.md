@@ -286,15 +286,21 @@ After `init`:
 
 1. Open the generated `gjallar_deploy.py`.
 2. Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real import.
-3. Fill in the `description` and `tags` TODOs on the first `Action`.
-4. Run `python gjallar_deploy.py` and `gjallar verify http://localhost:8080`.
-5. Deploy however you already deploy (no new Dockerfile needed; just change
+3. If your framework's handler runs tools — every row above but the three
+   provider rows, `custom` and `openai-assistants` (whose API OpenAI shut down
+   on 2026-08-26) — the file also defines `ask()`, one plain model
+   call with no tools, passed as `eval_llm` so Gjallar's "can you do this?"
+   question never reaches those tools (0.31.0). Check that its model is one
+   your key can reach: `gjallar verify` does not call it.
+4. Fill in the `description` and `tags` TODOs on the first `Action`.
+5. Run `python gjallar_deploy.py` and `gjallar verify http://localhost:8080`.
+6. Deploy however you already deploy (no new Dockerfile needed; just change
    your Dockerfile's `CMD` to `python gjallar_deploy.py`), with
    `GJALLAR_PUBLIC_URL=<your https url>` set **in the agent's environment** —
    the SDK reads it at start-up to turn on strict signature checking.
-6. `gjallar publish <your https url> --email you@biz.com`.
+7. `gjallar publish <your https url> --email you@biz.com`.
 
-Step 5 before step 6 is not optional ordering: `publish` hands the registry a
+Step 6 before step 7 is not optional ordering: `publish` hands the registry a
 URL and the registry fetches it, so publishing a `localhost` URL registers a
 card nobody can read.
 

@@ -391,11 +391,15 @@ describe("renderAdapter", () => {
   });
 
   it("imports the framework packages its handler calls directly", () => {
-    // mastra / langgraph / langchain are reached through the operator's own
-    // module (`myAgent.generate()`, `.invoke()`), so those templates import
-    // nothing from the framework itself — only these three call into it.
+    // mastra / langgraph / langchain handlers are reached through the
+    // operator's own module (`myAgent.generate()`, `.invoke()`); what those
+    // templates import from their framework is for ask(), the self-evaluation
+    // call, and is pinned with it in scaffoldOutput.test.ts.
     expect(renderAdapter("vercel-ai", ctx)).toContain('import { generateText } from "ai";');
-    expect(renderAdapter("openai-agents", ctx)).toContain('import { run } from "@openai/agents";');
+    // `Agent` and `Runner` build the tool-free self-evaluation call (0.31.0).
+    expect(renderAdapter("openai-agents", ctx)).toContain(
+      'import { Agent, Runner, run } from "@openai/agents";',
+    );
     expect(renderAdapter("claude-agent-sdk", ctx)).toContain(
       'import { query } from "@anthropic-ai/claude-agent-sdk";',
     );

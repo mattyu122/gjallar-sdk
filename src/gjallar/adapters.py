@@ -189,7 +189,13 @@ ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "gjallar_deploy.py",
         ("google-adk",),
     ),
-    "langgraph": (LANGGRAPH_TEMPLATE, "gjallar_deploy.py", ("langgraph",)),
+    # langchain + langchain-openai: ask()'s own chat model (init_chat_model),
+    # since a compiled graph exposes none to reuse.
+    "langgraph": (
+        LANGGRAPH_TEMPLATE,
+        "gjallar_deploy.py",
+        ("langgraph", "langchain", "langchain-openai"),
+    ),
     "crewai": (CREWAI_TEMPLATE, "gjallar_deploy.py", ("crewai",)),
     "openai-assistants": (
         OPENAI_ASSISTANTS_TEMPLATE,

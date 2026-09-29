@@ -1,3 +1,105 @@
+# 0.31.0 — `gjallar init` answers self-evaluation in every tool-running scaffold
+
+Owner request 2026-09-29: 0.30.0 shipped `eval_llm_from` and docs saying a
+handler that runs tools needs `eval_llm`, but `gjallar init` still writes
+tool-running agents without one, so Gjallar's "can you do this?" question
+reaches the tools. Each scaffold whose handler runs tools gets
+`eval_llm=eval_llm_from(ask, actions)` (npm: `evalLlm: evalLlmFrom(...)`), an
+`ask(system, prompt)` that is one plain, tool-free call on the framework's own
+model client, and a one-line comment saying why. Both SDKs, tests first. Git is
+NOT authorised: implement, verify, stop.
+
+Worked in `.claude/worktrees/init-eval-llm` (branch `claude/init-eval-llm`):
+the main checkout holds another session's uncommitted 0.30.0 review round,
+about to be published, which a 0.31.0 version stamp must not reach.
+
+- [x] Every framework call confirmed against the vendor's current release by
+      a research agent per framework, each `ask` run against a local mock
+      provider: one request, no tools, the timeout fires (claude-agent-sdk
+      pending)
+- [x] Tests first, RED before any template changes (pip: test_scaffold.py;
+      npm: scaffoldOutput.test.ts), 40 + 30 RED on the first run:
+  - [x] every template is classified: tool-running, provider-backed, custom
+  - [x] tool-running → `eval_llm_from(ask, actions)` with a comment above it;
+        the rest → no `eval_llm`
+  - [x] `ask` is one module-level function of (system, prompt), never drives
+        the wrapped agent, passes no tools; `eval_llm_from` is imported
+  - [x] each framework's confirmed model call is emitted; new packages reach
+        requirements.txt / the install hint; every env var a file names
+        reaches .env.example
+- [x] `define_agent(eval_llm=...)` is a named parameter (it was **kwargs
+      only, which test_adapters' signature guard rejects), RED first
+- [x] Two older guards amended, not bypassed: "no optional kwargs" allows
+      exactly `eval_llm=eval_llm_from(ask, actions)`; "no system prompt in a
+      wrapping template" exempts ask(), whose `system` is Gjallar's prompt
+- [x] Templates (pip `_adapter_sources.py`, npm `adapters.ts`) + both design
+      notes (a third documented exception: `eval_llm` is code, settable
+      nowhere else) — all but claude-agent-sdk
+- [x] ADK guide: `gjallar init` now writes the `eval_llm` it shows; the
+      snippet builds the client on first use, uses gemini-3.5-flash
+- [x] langgraph's StrOutputParser variant (not the researched `reply.text`,
+      a method on langchain-core 0.3) run against langchain 0.3 AND 1.x: str
+      on both, one request, 10 s cut on a silent and a trickled body, two
+      evaluations through the agent's own /a2a
+- [ ] RELEASE-BLOCKING (corrected 2026-09-29): skill phase 4h ("then pass
+      eval_llm=...") must ship in the SAME release. The skill is packaged in
+      the wheel and the npm tarball and `init` writes it into the project,
+      so an agent following it adds a second eval_llm next to the
+      scaffold's: SyntaxError in Python, TS1117 in .ts, a silent override in
+      .js. Sibling session "Tell the gjallar-agent skill init now writes
+      eval_llm" owns it (with gjallar-web's generated `agentPrompt.ts`: set
+      GJALLAR_SDK_DIR to the SDK worktree for sync-agent-prompt.mjs and
+      agentPromptSync.test.ts, or the drift check silently skips).
+- [x] DESIGN.md module-map row (no accepted deviation: the rule is the same
+      in both SDKs); CHANGELOG 0.31.0; version 0.31.0 in the four stamps +
+      package-lock (its two version fields, nothing else)
+- [x] Gates (2026-09-29): pytest 1009 passed (941 before; 2 warnings, the
+      same Pydantic deprecation as before); ruff check + format clean; tsc
+      clean; vitest 872 passed (829 before); npm run build; cross_check.py
+      from gjallar-api against this worktree's build: "OK — npm gjallar-sdk
+      is wire-aligned", every check passing
+- [x] Every generated file run end to end against the real framework
+      packages, through the agent's own /a2a, by verification agents (mocked
+      providers on loopback, egress blocked, a recording tool on the
+      operator's agent, and a control run with eval_llm removed that DID run
+      the tools): key unset → unavailable; verdict ×2 at one request each;
+      `probe` → decline with no model call; silent and trickled replies →
+      unavailable. npm .ts variants typecheck on TS 5.9, 6.0 and 7.0
+- [x] Owner 2026-09-29: merge every worktree into main locally (no push),
+      then remove all worktrees and claude/* branches; wait for the busy
+      follow-up sessions rather than merge their half-done edits; retire the
+      openai-assistants template. This commit lands first (rebased onto
+      1cf9f8c; only tasks/todo.md conflicted), the follow-ups join 0.31.0
+      as they finish.
+- [ ] Tag / publish — needs the owner's go-ahead AND the skill fix (phase
+      4h) in the same release
+
+## Review — 0.31.0 (2026-09-29)
+
+- What the verification changed, each time for a measured reason:
+  - Bedrock `retries={"max_attempts": 1}` was two tries (botocore counts
+    retries); `total_max_attempts` is one.
+  - A per-read client timeout let a trickled reply run 20-31 s, so the async
+    asks carry a wall-clock deadline (wait_for / asyncio.timeout; npm abort
+    signals). Making ADK and Bedrock async for the same reason put their ask
+    on the worker loop async handlers share, where a blocking ADK tool held
+    it 25 s and 16 busy Bedrock tasks starved it — so those two went back to
+    plain defs (the v1 code, verified code-identical, 0.00 s under the same
+    contention). test_ask_is_bounded_without_waiting_behind_task_handlers
+    pins the split.
+  - CrewAI's eval LLM built on first use (code review); the Claude stream
+    closed with contextlib.aclosing (no stray aclose errors).
+  - The ADK guide snippet it copied built the client at import (crashes
+    without a key) on gemini-2.5-flash (limited since 2026-09-18).
+- Code review: 0 critical, 0 high; both mediums acted on.
+- Spawned, out of scope: Python Claude handler ignores `my_agent` (npm
+  passes it); `.ts` in CommonJS TS projects; the openai-assistants template
+  drives an API OpenAI shut down 2026-08-26 (owner's call); the skill's
+  phase 4h + gjallar-web's generated prompt; async evaluators sharing the
+  task loop (an SDK design question with a cross-loop client hazard).
+- Not verified: real providers (mocks only — no credentials), the Bedrock
+  IAM wording, LangChain with a non-OpenAI provider.
+
 # 0.30.0 (cont.) — review round before publishing
 
 Owner request 2026-09-29: fold the worktrees into main, commit and push every

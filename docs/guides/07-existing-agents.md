@@ -56,6 +56,9 @@ No `/health`. No `/signal`. No `/evaluate`. Specifically:
   `eval_llm_from(ask, capabilities)` builds a checked one from one plain model
   call (see the
   [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this)).
+  Since 0.31.0 `gjallar init` writes one into the adapter for every framework
+  whose handler runs tools (except `openai-assistants`, whose API OpenAI shut
+  down on 2026-08-26); check that its `ask` calls a model you can reach.
   There is no `on_evaluate` hook and no separate JSON-RPC method. (The
   pre-0.8.0 `agenthub/self_evaluate` method was removed; agents still
   receiving it should return standard `-32601`.)

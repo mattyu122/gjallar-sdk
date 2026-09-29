@@ -987,11 +987,21 @@ def test_cmd_init_all_frameworks_render(tmp_path, monkeypatch, framework):
     # None of these frameworks renders a system prompt: each forwards to an
     # agent the operator already configured, so that agent's own prompt is the
     # live one and anything written here would override it. openrouter is the
-    # exception and is covered separately below.
-    assert "system=" not in text, (
+    # exception and is covered separately below. ask() is not one: the system
+    # it hands its model is Gjallar's evaluation prompt, passed in by the SDK.
+    ask = next(
+        (
+            node
+            for node in ast.parse(text).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "ask"
+        ),
+        None,
+    )
+    outside_ask = text if ask is None else text.replace(ast.get_source_segment(text, ask), "")
+    assert "system=" not in outside_ask, (
         "Generated file should not carry a system prompt for a framework "
         "that forwards to the operator's own agent; see tests/test_adapters."
-        "py::test_non_openrouter_templates_render_no_system_prompt."
+        "py::test_wrapping_templates_render_no_system_prompt."
     )
 
 

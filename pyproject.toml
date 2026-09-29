@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "gjallar"
-version = "0.30.0"
+version = "0.31.0"
 description = "SDK for building Gjallar Protocol compatible agents"
 readme = "README.md"
 requires-python = ">=3.11"

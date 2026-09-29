@@ -244,6 +244,41 @@ def test_eval_intent_routes_to_eval_llm_when_registered():
     assert "confidence" in text
 
 
+def test_define_agent_names_eval_llm_and_routes_the_question_to_it():
+    """``define_agent(eval_llm=...)`` is a named parameter, as ``auto_needs`` is.
+
+    ``gjallar init`` writes it into every tool-running scaffold, and a keyword
+    only ``**kwargs`` accepts lets a misspelling through to start-up instead of
+    to the template guard in test_adapters.py. Named, it still reaches the
+    question and keeps it from the brain.
+    """
+    import inspect
+
+    from gjallar import define_agent
+
+    param = inspect.signature(define_agent).parameters["eval_llm"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is None
+
+    main_calls: list[str] = []
+    cheap_path_calls: list[str] = []
+
+    def main_handler(message: str) -> str:
+        main_calls.append(message)
+        return "main handler ran"
+
+    def cheap_evaluator(message: str) -> str:
+        cheap_path_calls.append(message)
+        return '{"confidence": 0.8, "can_handle": true}'
+
+    agent = define_agent(name="Test", actions=["x"], brain=main_handler, eval_llm=cheap_evaluator)
+    r = _client(agent).post("/a2a", json=_intent_eval_request("AGENTHUB EVAL PROMPT..."))
+
+    assert r.status_code == 200
+    assert cheap_path_calls == ["AGENTHUB EVAL PROMPT..."]
+    assert main_calls == []
+
+
 def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_registered():
     """eval_llm must not interfere with regular task invocations.
     Only Gjallar's question gets the cheap-path treatment — flagged with

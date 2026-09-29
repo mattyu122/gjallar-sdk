@@ -337,6 +337,7 @@ def define_agent(
     public_url: str | None = None,
     description: str = "",
     industry: str | None = None,
+    eval_llm: Handler | None = None,
     auto_needs: Any = _UNSET,
     **kwargs: Any,
 ) -> GjallarAgent:
@@ -347,7 +348,8 @@ def define_agent(
     is the handler, and ``public_url`` flows into the harness so
     ``signature_mode='auto'`` resolves to strict for a real deployment. The brain
     is intentionally just a handler here; the framework adapters are a
-    separate increment.
+    separate increment. ``eval_llm`` is :func:`build_agent`'s, named here
+    because every tool-running ``gjallar init`` scaffold passes it.
     """
     from gjallar.harness import HarnessConfig
 
@@ -363,6 +365,7 @@ def define_agent(
         capabilities=actions,
         handler=brain,
         harness=harness,
+        eval_llm=eval_llm,
         auto_needs=auto_needs,
         **kwargs,
     )

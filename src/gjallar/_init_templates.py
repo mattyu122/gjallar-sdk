@@ -67,7 +67,12 @@ FRAMEWORK_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "openai": ("OPENAI_API_KEY",),
     "openai-assistants": ("OPENAI_API_KEY",),
     "openrouter": ("OPENROUTER_API_KEY",),
-    "bedrock": ("BEDROCK_AGENT_ID", "BEDROCK_AGENT_ALIAS_ID", "AWS_REGION"),
+    "bedrock": (
+        "BEDROCK_AGENT_ID",
+        "BEDROCK_AGENT_ALIAS_ID",
+        "AWS_REGION",
+        "BEDROCK_EVAL_MODEL_ID",
+    ),
 }
 
 

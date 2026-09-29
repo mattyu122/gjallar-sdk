@@ -172,6 +172,18 @@ def test_provider_backed_system_prompt_carries_an_operator_supplied_value(framew
     assert system.value == "You book tables. Never quote prices."
 
 
+def _without_ask(source: str) -> str:
+    """The file minus ``ask()``, whose ``system`` is Gjallar's evaluation prompt.
+
+    ``eval_llm_from`` passes that prompt in; it is not a personality the file
+    gives the agent, which is what the system-prompt guard looks for.
+    """
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "ask":
+            return source.replace(ast.get_source_segment(source, node), "")
+    return source
+
+
 @pytest.mark.parametrize("framework", sorted(set(SUPPORTED_FRAMEWORKS) - SYSTEM_PROMPT_FRAMEWORKS))
 def test_wrapping_templates_render_no_system_prompt(framework):
     """Every other template forwards to an agent the operator already configured.
@@ -179,9 +191,10 @@ def test_wrapping_templates_render_no_system_prompt(framework):
     A system prompt written here would be dead text at best and a silent
     override of their own configuration at worst, so no template outside
     ``SYSTEM_PROMPT_FRAMEWORKS`` may render one — even though the renderer
-    hands every template the same ``system_block``.
+    hands every template the same ``system_block``. ``ask()`` is exempt: the
+    ``system`` it hands its model is Gjallar's evaluation prompt.
     """
-    assert "system=" not in _render(framework), (
+    assert "system=" not in _without_ask(_render(framework)), (
         f"{framework} rendered a system= kwarg. Only the provider-backed "
         f"templates, whose generated file is the whole agent, may carry one."
     )
@@ -344,7 +357,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     ``name``, ``description``, ``industry``, ``capabilities``, ``handler``.
 
     Rich card metadata (tags, location, languages, pricing_model,
-    provider, version, eval_llm) is collected at REGISTRATION time via
+    provider, version) is collected at REGISTRATION time via
     the Gjallar console, not at deploy time in Python. Embedding hints
     or TODOs for those fields in the template defeats the App Store-
     style "submit binary, fill listing later" UX and forces operators
@@ -366,6 +379,13 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     the only time. The check below therefore bans ``tags`` as a
     define_agent() keyword and bans commented tags= lines outright, while
     the promoted first Action carries its live ``tags=`` legally.
+
+    A second exception (0.31.0), in exactly one form: every template whose
+    handler runs tools passes ``eval_llm=eval_llm_from(ask, actions)``, so
+    Gjallar's "can you do this?" question never reaches those tools. It is
+    code, not listing metadata, and nothing but the deploy file can set it.
+    test_scaffold.py pins which templates carry it; any other ``eval_llm=``
+    here — a commented hint, a TODO value — is still a leak.
     """
     template, _, _ = ADAPTER_TEMPLATES[framework]
     rendered = template.format(
@@ -391,7 +411,7 @@ def test_template_stays_minimal_no_optional_kwargs_hint(framework):
     # Strip the docstring (it legitimately mentions these names in prose).
     # Templates start with a ``"""docstring"""`` block; anything after
     # the closing triple-quote is code we care about.
-    body = rendered.split('"""', 2)[-1]
+    body = rendered.split('"""', 2)[-1].replace("    eval_llm=eval_llm_from(ask, actions),\n", "")
     for kw in agent_level_kwargs:
         assert kw not in body, (
             f"Wrap template for {framework} leaked optional kwarg {kw!r} "

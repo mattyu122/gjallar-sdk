@@ -20,7 +20,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ADAPTER_BASENAME, CHOOSE_ONLY_FRAMEWORKS } from "../src/adapters.js";
+import {
+  ADAPTER_BASENAME,
+  ADAPTER_TEMPLATES,
+  CHOOSE_ONLY_FRAMEWORKS,
+  SUPPORTED_FRAMEWORKS,
+  renderAdapter,
+} from "../src/adapters.js";
+import type { FrameworkId } from "../src/adapters.js";
 import { cmdInit } from "../src/commands/init.js";
 
 let dirs: string[] = [];
@@ -164,5 +171,241 @@ describe("what gjallar init writes", () => {
     const env = readFileSync(join(freshDir, ".env.example"), "utf8");
     // The line sits directly under a comment that explains it.
     expect(env).toMatch(/(^|\n)#[^\n]+\nGJALLAR_PUBLIC_URL=\n/);
+  });
+});
+
+/**
+ * The templates whose handler hands the message to something that runs
+ * tools: an agent, a graph, a chain, a model call the operator adds tools to.
+ * Without `evalLlm` Gjallar's "can you do this?" question reaches that
+ * handler, and the tools run on the question's own words — five of six
+ * production agents did, which is why 0.30.0 made `evalLlmFrom`. Named here
+ * rather than derived, so a new template has to be put on one side on purpose.
+ * Mirrors `_TOOL_RUNNING_FRAMEWORKS` in the Python suite's `test_scaffold.py`.
+ */
+const TOOL_RUNNING_FRAMEWORKS: readonly FrameworkId[] = [
+  "mastra",
+  "langgraph",
+  "langchain",
+  "vercel-ai",
+  "openai-agents",
+  "claude-agent-sdk",
+];
+
+/**
+ * The model call each `ask` makes, confirmed against the vendor's current
+ * release: every one was run against a local mock of the provider, which saw
+ * one request, no tools, and the timeout fire. Mirrors `_CONFIRMED_ASK_CALLS`
+ * in the Python suite.
+ */
+const CONFIRMED_ASK_CALLS: Readonly<Partial<Record<FrameworkId, readonly string[]>>> = {
+  // ai 7.0 with @ai-sdk/openai 4.0. `system`, not ai 7's `instructions`: ai 5
+  // and 6 have no `instructions`, and plain JS drops an unknown option
+  // silently — with it the prompt that keeps the task as data. The abort
+  // signal is a deadline for the whole call, retries included.
+  "vercel-ai": [
+    "const { text } = await generateText({",
+    "model: myAgent,",
+    "system,",
+    "prompt,",
+    "maxRetries: 0,",
+    "abortSignal: AbortSignal.timeout(10_000),",
+  ],
+  // @mastra/core 1.71. A fresh Agent on the operator's model: their own agent
+  // with tools off still ran a tool the model asked for, and read and wrote
+  // its memory. One step, so a stray tool call buys no second model call. An
+  // abort resolves with finishReason "aborted" instead of rejecting.
+  mastra: [
+    'import { Agent } from "@mastra/core/agent";',
+    "const evaluator = new Agent({",
+    "instructions: system,",
+    "model: await myAgent.getModel(),",
+    "maxSteps: 1,",
+    "abortSignal: AbortSignal.timeout(10_000),",
+    'if (finishReason === "aborted")',
+  ],
+  // @openai/agents 0.18. A fresh Agent on the operator's model: `clone()` sent
+  // their tools, a required toolChoice and their output schema. One turn — a
+  // reasoning-only reply made the default loop call the model ten times — and
+  // a Runner of its own, since top-level run() cannot turn tracing off.
+  "openai-agents": [
+    'import { Agent, Runner, run } from "@openai/agents";',
+    "const evaluator = new Agent({",
+    "instructions: system,",
+    "model: myAgent.model,",
+    "new Runner({ tracingDisabled: true }).run(evaluator, prompt, {",
+    "maxTurns: 1,",
+    "signal: AbortSignal.timeout(10_000),",
+    'return String(result.finalOutput ?? "");',
+  ],
+  // langchain 1.5 / @langchain/core 1.2. A compiled graph or a Runnable
+  // exposes no model of its own, so initChatModel builds one. The call
+  // option `timeout` is a deadline for the whole call (a trickled body
+  // stopped at 10 s), and retries off: the default six took 157 s.
+  langgraph: [
+    'import { initChatModel } from "langchain";',
+    'const model = await initChatModel("openai:gpt-4o-mini", { maxRetries: 0 });',
+    '[["system", system], ["user", prompt]],',
+    "{ timeout: 10_000 },",
+    "return reply.text;",
+  ],
+  // @anthropic-ai/claude-agent-sdk 0.3.284 (CLI 2.1.284). The SDK runs Claude
+  // Code, so a plain call means turning each part of it off; every option was
+  // seen doing harm on a mock when left out — see `_CONFIRMED_ASK_CALLS` in
+  // the Python suite. `env` replaces the child's environment here (Python's
+  // merges), hence the spread.
+  "claude-agent-sdk": [
+    "systemPrompt: system,",
+    'model: "haiku",',
+    'thinking: { type: "disabled" },',
+    "tools: [],",
+    "maxTurns: 1,",
+    "settingSources: [],",
+    "strictMcpConfig: true,",
+    "verbatimPrompts: true,",
+    "persistSession: false,",
+    "abortController,",
+    "...process.env,",
+    'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",',
+    'CLAUDE_CODE_MAX_RETRIES: "0",',
+    'API_TIMEOUT_MS: "8000",',
+    "const timer = setTimeout(() => abortController.abort(), 10_000);",
+    "if (msg.error) throw new Error(`model call failed: ${msg.error}`);",
+    '} else if (msg.type === "result" && msg.is_error) {',
+  ],
+};
+// The same call: LangChain's own chat model is the one plain call either way.
+const CONFIRMED = CONFIRMED_ASK_CALLS as Partial<Record<FrameworkId, readonly string[]>>;
+CONFIRMED.langchain = CONFIRMED_ASK_CALLS.langgraph;
+
+/** Packages an `ask` imports that its framework does not already bring. */
+const ASK_PACKAGES: Readonly<Partial<Record<FrameworkId, readonly string[]>>> = {
+  langgraph: ["langchain", "@langchain/openai"],
+  langchain: ["langchain", "@langchain/openai"],
+};
+
+const RENDER = {
+  name: "Bella Italia",
+  description: "Books tables.",
+  industry: "restaurant",
+  capabilities: [],
+  lang: "js" as const,
+};
+
+/** The generated `ask`, from its signature to its closing brace. */
+function askSource(source: string): string {
+  const start = source.search(/^(async )?function ask\(/m);
+  expect(start, "no top-level function ask(").toBeGreaterThanOrEqual(0);
+  return source.slice(start, source.indexOf("\n}\n", start) + 2);
+}
+
+describe("how a scaffold answers Gjallar's self-evaluation", () => {
+  it("classifies every template: tool-running, standalone or the blank slate", () => {
+    const standalone = SUPPORTED_FRAMEWORKS.filter((f) => ADAPTER_TEMPLATES[f].agentImport === null);
+    expect([...TOOL_RUNNING_FRAMEWORKS, ...standalone, "custom"].sort()).toEqual(
+      [...SUPPORTED_FRAMEWORKS].sort(),
+    );
+  });
+
+  it.each(SUPPORTED_FRAMEWORKS)(
+    "%s: evalLlm answers it with ask() exactly where the handler runs tools",
+    (framework) => {
+      const source = renderAdapter(framework, RENDER);
+      if (!TOOL_RUNNING_FRAMEWORKS.includes(framework)) {
+        // A standalone brain is one model call that follows the question's
+        // instructions, and `custom` echoes: the default path is right.
+        expect(source).not.toContain("evalLlm");
+        return;
+      }
+      // `actions`, not a copy of its ids: the verdict may name only
+      // capabilities on the card, and the card is built from that list.
+      expect(source).toContain("\n  evalLlm: evalLlmFrom(ask, actions),\n");
+      expect(source).toMatch(/^import \{[^}]*\bevalLlmFrom\b[^}]*\} from "gjallar-sdk";$/m);
+    },
+  );
+
+  it.each(TOOL_RUNNING_FRAMEWORKS)("%s: one comment line above evalLlm says why", (framework) => {
+    const lines = renderAdapter(framework, RENDER).split("\n");
+    const at = lines.findIndex((line) => line.trimStart().startsWith("evalLlm:"));
+    expect(at, "no evalLlm: line").toBeGreaterThan(1);
+    expect(lines[at - 1]).toMatch(/^\s*\/\/ .*\btools\b/);
+    // The reason fits on one line.
+    expect(lines[at - 2]).not.toMatch(/^\s*\/\//);
+  });
+
+  it.each(TOOL_RUNNING_FRAMEWORKS)("%s: ask takes the system prompt and the question", (framework) => {
+    expect(askSource(renderAdapter(framework, RENDER))).toMatch(
+      /^(async )?function ask\(system, prompt\) \{/,
+    );
+    expect(askSource(renderAdapter(framework, { ...RENDER, lang: "ts" }))).toMatch(
+      /^(async )?function ask\(system: string, prompt: string\): (Promise<string>|string) \{/,
+    );
+  });
+
+  it.each(TOOL_RUNNING_FRAMEWORKS)("%s: ask puts a ten-second deadline on the whole call", (framework) => {
+    // Gjallar allows about 20 s for the round, and a client's own timeout
+    // bounds each read, not the call. An abort signal, an aborted controller
+    // or LangChain's call `timeout` ends the whole call. Mirrors the async
+    // half of test_ask_is_bounded_without_waiting_behind_task_handlers in the
+    // Python suite: every npm client is async, and Node has one event loop, so
+    // there is no request thread to keep a plain ask on as Python does for its
+    // synchronous clients.
+    expect(askSource(renderAdapter(framework, RENDER))).toMatch(
+      /AbortSignal\.timeout\(10_000\)|abortController\.abort\(\), 10_000\)|\{ timeout: 10_000 \}/,
+    );
+  });
+
+  it.each(TOOL_RUNNING_FRAMEWORKS)(
+    "%s: ask never drives the wrapped agent and passes no tools",
+    (framework) => {
+      const ask = askSource(renderAdapter(framework, RENDER));
+      // Never the handler, never a method that runs the operator's agent,
+      // never the agent handed to a runner or passed as the call's options.
+      expect(ask).not.toMatch(/\bhandler\(/);
+      expect(ask).not.toMatch(/\bmyAgent\.(generate|stream|invoke|batch|run|execute)\w*\(/);
+      expect(ask).not.toMatch(/\brun\(\s*myAgent\b|\boptions: myAgent\b/);
+      // An empty list is how some clients spell "no tools"; nothing else is.
+      expect(ask).not.toMatch(/\btools: \[\s*[^\]\s]/);
+    },
+  );
+
+  it("has a confirmed call for every tool-running template", () => {
+    expect(Object.keys(CONFIRMED_ASK_CALLS).sort()).toEqual([...TOOL_RUNNING_FRAMEWORKS].sort());
+  });
+
+  it.each(Object.keys(CONFIRMED_ASK_CALLS) as FrameworkId[])(
+    "%s: ask makes the confirmed model call",
+    (framework) => {
+      const source = renderAdapter(framework, RENDER);
+      for (const fragment of CONFIRMED_ASK_CALLS[framework] ?? []) {
+        expect(source).toContain(fragment);
+      }
+    },
+  );
+
+  it.each(Object.keys(ASK_PACKAGES) as FrameworkId[])(
+    "%s: the packages ask imports reach the install hint",
+    async (framework) => {
+      const packages = ASK_PACKAGES[framework] ?? [];
+      expect(ADAPTER_TEMPLATES[framework].packages).toEqual(expect.arrayContaining(packages));
+      const dir = scratch("gjallar-eval-");
+      expect(await cmdInit({ ...MINIMAL_METADATA, framework, cwd: dir, prompt: noPrompt })).toBe(0);
+
+      const printed = vi
+        .mocked(process.stdout.write)
+        .mock.calls.map(([chunk]) => String(chunk))
+        .join("");
+      const install = printed.split("\n").find((line) => line.includes("npm install "));
+      expect(install, printed).toBeDefined();
+      for (const pkg of packages) expect(install?.split(/\s+/)).toContain(pkg);
+    },
+  );
+
+  it.each(TOOL_RUNNING_FRAMEWORKS)("%s: init writes the evaluator into the entry file", async (framework) => {
+    const dir = scratch("gjallar-eval-");
+    expect(await cmdInit({ ...MINIMAL_METADATA, framework, cwd: dir, prompt: noPrompt })).toBe(0);
+    expect(readFileSync(join(dir, ENTRY), "utf8")).toContain(
+      "\n  evalLlm: evalLlmFrom(ask, actions),\n",
+    );
   });
 });

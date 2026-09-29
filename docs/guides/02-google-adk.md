@@ -26,7 +26,7 @@ your ADK project
 ├── requirements.txt
 ├── Dockerfile
 │
-└── gjallar_deploy.py           ← new, ~40 lines. Imports your agent.
+└── gjallar_deploy.py           ← new, one file. Imports your agent.
 ```
 
 Your ADK agent is the intelligence. Gjallar is the directory that
@@ -125,16 +125,24 @@ The generated `gjallar_deploy.py`:
 
 ```python
 """Gjallar deployment adapter for a Google ADK agent."""
+import functools
 import os
 
-from gjallar import Action, define_agent
+from gjallar import Action, define_agent, eval_llm_from
 
 # TODO (1 of 2): point this import at your existing ADK agent.
 from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # ← EDIT THIS LINE
 
+from google import genai
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
-from google.genai.types import Content, Part
+from google.genai.types import (
+    AutomaticFunctionCallingConfig,
+    Content,
+    GenerateContentConfig,
+    HttpOptions,
+    Part,
+)
 
 _session_service = InMemorySessionService()
 _runner = Runner(
@@ -171,6 +179,30 @@ async def handler(message: str, ctx) -> str:
     return final_text or "(no response)"
 
 
+EVAL_MODEL = "gemini-3.5-flash"  # the model ask() calls: ADK's own default
+
+
+@functools.cache
+def _gemini() -> genai.Client:
+    return genai.Client()  # built on first use; reads GOOGLE_API_KEY or GEMINI_API_KEY
+
+
+def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A plain def on purpose: the SDK runs it on the request's own thread, clear
+    # of the event loop your agent's tools run on, so no tool can hold it up.
+    reply = _gemini().models.generate_content(
+        model=EVAL_MODEL,
+        contents=prompt,
+        config=GenerateContentConfig(
+            system_instruction=system,
+            http_options=HttpOptions(timeout=10_000),  # milliseconds, per read
+            automatic_function_calling=AutomaticFunctionCallingConfig(disable=True),
+        ),
+    )
+    return reply.text or ""
+
+
 # TODO (2 of 2): fill in the first Action below.
 actions = [
     Action(
@@ -189,6 +221,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
 )
 
 if __name__ == "__main__":
@@ -347,26 +381,45 @@ and Gjallar ranks you on its own capability guess and records that you did not
 answer.
 
 Pass `eval_llm`. The quickest correct one is `eval_llm_from` (new in 0.30.0):
-one plain model call and your card's capabilities. In `gjallar_deploy.py`:
+one plain model call and your card's capabilities. Since 0.31.0 `gjallar init`
+writes it into `gjallar_deploy.py` for you — the listing in Step 2 carries it.
+A file generated before 0.31.0 has none; add the same lines by hand:
 
 ```python
+import functools
+
 from google import genai
-from google.genai import types
+from google.genai.types import (
+    AutomaticFunctionCallingConfig,
+    GenerateContentConfig,
+    HttpOptions,
+)
 
 from gjallar import Action, define_agent, eval_llm_from
 
-_genai = genai.Client()  # reads GOOGLE_API_KEY from the environment
+# The model ask() below calls. Any Gemini model your key can use works; this
+# is ADK's own default.
+EVAL_MODEL = "gemini-3.5-flash"
+
+
+@functools.cache
+def _gemini() -> genai.Client:
+    # Built on first use, not at import: with no key set the evaluator then
+    # reports "unavailable" instead of the agent failing to start.
+    return genai.Client()  # reads GOOGLE_API_KEY, GEMINI_API_KEY or Vertex AI settings
 
 
 def ask(system: str, prompt: str) -> str:
-    # One plain Gemini call: no tools, no Runner, and its own timeout.
-    # Gjallar allows about 20 seconds for the whole round.
-    reply = _genai.models.generate_content(
-        model="gemini-2.5-flash",
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A plain def on purpose: the SDK runs it on the request's own thread, clear
+    # of the event loop your agent's tools run on, so no tool can hold it up.
+    reply = _gemini().models.generate_content(
+        model=EVAL_MODEL,
         contents=prompt,
-        config=types.GenerateContentConfig(
+        config=GenerateContentConfig(
             system_instruction=system,
-            http_options=types.HttpOptions(timeout=10_000),  # milliseconds
+            http_options=HttpOptions(timeout=10_000),  # milliseconds, per read
+            automatic_function_calling=AutomaticFunctionCallingConfig(disable=True),
         ),
     )
     return reply.text or ""
@@ -379,9 +432,32 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
     eval_llm=eval_llm_from(ask, actions),  # Action objects and bare ids alike
 )
 ```
+
+Four choices in there are deliberate. `ask` is a plain function, not an
+`async def`: the SDK runs a plain evaluator on the request's own thread, and
+an async one on the same event loop as your agent — where, in testing, a tool
+that blocked that loop held Gjallar's question for 25 seconds. The client is
+built on first use because `genai.Client()` raises without a key, and at
+import that would stop an agent whose own model needs no Google key from
+starting at all. `gemini-3.5-flash` is ADK's own default, and Google now
+limits 2.5 Flash to projects that already used it. And with function calling
+disabled, google-genai skips its automatic-function-calling wrapper and the
+warning it logs, so nothing in your logs suggests a tool ran.
+
+The 10-second timeout bounds each read rather than the whole call, but Gemini
+sends a reply that is not streamed in one piece, so a slow model is cut at 10
+seconds, inside Gjallar's 20; only a reply trickled a few bytes at a time runs
+longer. google-genai does not retry unless you configure it to.
+
+`gjallar verify` cannot tell you the model is wrong: its self-evaluation check
+sends registration's bare `probe`, which the evaluator declines without
+calling Gemini. A missing key or an unreachable model shows up instead as
+`Self-evaluation unanswered: the model call failed (...)` in your logs, and as
+"did not answer" in Gjallar's records.
 
 The evaluator answers registration's handshake — the bare word `probe` under
 the same flag, where an error fails the check — with a decline, without

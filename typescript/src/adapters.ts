@@ -40,7 +40,15 @@
  * publicUrl). Rich listing metadata is collected at REGISTRATION time in the
  * Gjallar console, not at deploy time in code — so the generated file stays
  * minimal forever. Do not re-introduce an optional-kwargs hint here without a
- * strong product reason.
+ * strong product reason: a value that can be set nowhere else.
+ *
+ * `evalLlm: evalLlmFrom(ask, actions)` clears that bar (0.31.0) on every
+ * template whose handler runs tools. Without it Gjallar's "can you do this?"
+ * question reaches that handler and the tools run on the question's own words;
+ * five of six production agents did. `ask` is one plain call on the
+ * framework's own model client, and a function is code, not listing metadata.
+ * The standalone brains are already that one plain call, and `custom` echoes,
+ * so neither gets one.
  */
 
 import type { ProjectLang } from "./project-detection.js";
@@ -113,6 +121,15 @@ interface AdapterSpec {
    * intentionally read loosely.
    */
   body(lang: ProjectLang): readonly string[];
+  /**
+   * The body of `ask(system, prompt)`, for a template whose handler runs
+   * tools: one plain call on the framework's own model client, with no tools
+   * and its own timeout. Indented like `body`. The renderer wires it as
+   * `evalLlm: evalLlmFrom(ask, actions)`, so Gjallar's "can you do this?"
+   * question never reaches the handler. Absent for the standalone templates,
+   * whose brain is already that one plain call, and for `custom`, which echoes.
+   */
+  ask?(lang: ProjectLang): readonly string[];
 }
 
 interface AgentImport {
@@ -164,6 +181,25 @@ export function slugify(name: string): string {
 // Framework templates
 // ---------------------------------------------------------------------------
 
+/**
+ * `ask` for both LangChain templates. A compiled graph or a Runnable exposes
+ * no model of its own, so LangChain's `initChatModel` builds one. Needs the
+ * `langchain` and `@langchain/openai` packages both specs list.
+ */
+function langchainAsk(): readonly string[] {
+  return [
+    '  // A plain chat model: no graph, no tools. Any "provider:model" id works',
+    "  // with that provider's @langchain package installed and its key set; this",
+    "  // one needs @langchain/openai and OPENAI_API_KEY.",
+    '  const model = await initChatModel("openai:gpt-4o-mini", { maxRetries: 0 });',
+    "  const reply = await model.invoke(",
+    '    [["system", system], ["user", prompt]],',
+    "    { timeout: 10_000 }, // a deadline for the whole call",
+    "  );",
+    "  return reply.text;",
+  ];
+}
+
 const MASTRA: AdapterSpec = {
   id: "mastra",
   label: "a Mastra agent",
@@ -172,7 +208,7 @@ const MASTRA: AdapterSpec = {
     "Wraps an existing Mastra agent so it speaks Gjallar. Your agent stays",
     "unchanged — this adapter imports it and forwards calls.",
   ],
-  imports: [],
+  imports: ['import { Agent } from "@mastra/core/agent";'],
   agentImport: {
     target: "your existing Mastra agent",
     example: 'import { supportAgent as myAgent } from "./src/agents/support.js";',
@@ -188,17 +224,34 @@ const MASTRA: AdapterSpec = {
     `  const result = ${cast(lang, `await ${AGENT_BINDING}.generate(message)`, "{ text?: string }")};`,
     '  return result.text || "(no response)";',
   ],
+  ask: () => [
+    "  // A fresh agent on your agent's model: none of its tools, memory or",
+    "  // processors come with it.",
+    "  const evaluator = new Agent({",
+    '    id: "gjallar-self-evaluation",',
+    '    name: "gjallar-self-evaluation",',
+    "    instructions: system,",
+    `    model: await ${AGENT_BINDING}.getModel(),`,
+    "  });",
+    "  const { text, finishReason } = await evaluator.generate(prompt, {",
+    "    maxSteps: 1, // a stray tool call must not buy a second model call",
+    "    abortSignal: AbortSignal.timeout(10_000),",
+    "  });",
+    "  // Mastra resolves, rather than rejects, when the timeout aborts the call.",
+    '  if (finishReason === "aborted") throw new Error("self-evaluation timed out");',
+    "  return text;",
+  ],
 };
 
 const LANGGRAPH: AdapterSpec = {
   id: "langgraph",
   label: "a LangGraph agent",
-  packages: ["@langchain/langgraph"],
+  packages: ["@langchain/langgraph", "langchain", "@langchain/openai"],
   header: [
     "Wraps an existing compiled LangGraph so it speaks Gjallar. Your graph",
     "stays unchanged.",
   ],
-  imports: [],
+  imports: ['import { initChatModel } from "langchain";'],
   agentImport: {
     target: "your compiled LangGraph workflow",
     example: 'import { graph as myAgent } from "./src/graph.js";',
@@ -222,17 +275,18 @@ const LANGGRAPH: AdapterSpec = {
     '  if (typeof content === "string" && content !== "") return content;',
     '  return content === undefined ? "(no response)" : JSON.stringify(content);',
   ],
+  ask: langchainAsk,
 };
 
 const LANGCHAIN: AdapterSpec = {
   id: "langchain",
   label: "a LangChain agent",
-  packages: ["@langchain/core"],
+  packages: ["@langchain/core", "langchain", "@langchain/openai"],
   header: [
     "Wraps an existing LangChain Runnable — a chain, a chat model, an agent",
     "executor — so it speaks Gjallar. Your chain stays unchanged.",
   ],
-  imports: [],
+  imports: ['import { initChatModel } from "langchain";'],
   agentImport: {
     target: "your existing LangChain Runnable",
     example: 'import { chain as myAgent } from "./src/chain.js";',
@@ -254,6 +308,7 @@ const LANGCHAIN: AdapterSpec = {
     "  const out = result?.content ?? result?.output ?? result?.text;",
     '  return typeof out === "string" && out !== "" ? out : JSON.stringify(result);',
   ],
+  ask: langchainAsk,
 };
 
 const VERCEL_AI: AdapterSpec = {
@@ -283,6 +338,17 @@ const VERCEL_AI: AdapterSpec = {
     )};`,
     '  return result.text || "(no response)";',
   ],
+  ask: () => [
+    "  // Your model, without the tools the handler above may give it.",
+    "  const { text } = await generateText({",
+    `    model: ${AGENT_BINDING},`,
+    "    system, // ai 7 prefers `instructions`, which ai 5 and 6 would ignore",
+    "    prompt,",
+    "    maxRetries: 0,",
+    "    abortSignal: AbortSignal.timeout(10_000),",
+    "  });",
+    "  return text;",
+  ],
 };
 
 const OPENAI_AGENTS: AdapterSpec = {
@@ -293,7 +359,7 @@ const OPENAI_AGENTS: AdapterSpec = {
     "Wraps an existing `@openai/agents` Agent so it speaks Gjallar. Your agent",
     "stays unchanged — this adapter imports it and forwards calls to `run()`.",
   ],
-  imports: ['import { run } from "@openai/agents";'],
+  imports: ['import { Agent, Runner, run } from "@openai/agents";'],
   agentImport: {
     target: "your existing OpenAI Agents SDK agent",
     example: 'import { triageAgent as myAgent } from "./src/agent.js";',
@@ -311,6 +377,20 @@ const OPENAI_AGENTS: AdapterSpec = {
     "  const out = result.finalOutput;",
     '  if (typeof out === "string" && out !== "") return out;',
     '  return out === undefined || out === null ? "(no response)" : JSON.stringify(out);',
+  ],
+  ask: () => [
+    "  // A fresh agent on your agent's model: none of its tools, handoffs or",
+    "  // output type come with it, and no trace per evaluation in your dashboard.",
+    "  const evaluator = new Agent({",
+    '    name: "self-evaluation",',
+    "    instructions: system,",
+    `    model: ${AGENT_BINDING}.model,`,
+    "  });",
+    "  const result = await new Runner({ tracingDisabled: true }).run(evaluator, prompt, {",
+    "    maxTurns: 1, // a reply with no message must not buy nine more model calls",
+    "    signal: AbortSignal.timeout(10_000),",
+    "  });",
+    '  return String(result.finalOutput ?? "");',
   ],
 };
 
@@ -341,6 +421,50 @@ const CLAUDE_AGENT_SDK: AdapterSpec = {
     "    }",
     "  }",
     '  return parts.join("") || "(no response)";',
+  ],
+  ask: () => [
+    "  // Claude Code with every part a customer's text must not reach turned off.",
+    "  const abortController = new AbortController();",
+    "  const timer = setTimeout(() => abortController.abort(), 10_000);",
+    "  try {",
+    '    let text = "";',
+    "    for await (const msg of query({",
+    "      prompt,",
+    "      options: {",
+    "        systemPrompt: system,",
+    '        model: "haiku",',
+    '        thinking: { type: "disabled" },',
+    "        tools: [], // no tools at all; allowedTools: [] would leave every one on",
+    "        maxTurns: 1, // one model call: a refused tool call must not loop",
+    "        settingSources: [], // none of your settings, hooks, CLAUDE.md or skills",
+    "        strictMcpConfig: true, // none of your MCP servers",
+    '        verbatimPrompts: true, // "@/some/path" in the task is text, not a file read',
+    "        persistSession: false,",
+    "        abortController,",
+    "        env: {",
+    "          ...process.env, // env replaces the CLI's environment, so keep yours",
+    "          // No background call repeating the prompt, no retries, and the",
+    "          // CLI's own timeout inside this one.",
+    '          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",',
+    '          CLAUDE_CODE_MAX_RETRIES: "0",',
+    '          API_TIMEOUT_MS: "8000",',
+    "        },",
+    "      },",
+    "    })) {",
+    '      if (msg.type === "assistant") {',
+    "        // A failed API call arrives as assistant text.",
+    "        if (msg.error) throw new Error(`model call failed: ${msg.error}`);",
+    "        for (const block of msg.message.content) {",
+    '          if (block.type === "text") text += block.text;',
+    "        }",
+    '      } else if (msg.type === "result" && msg.is_error) {',
+    "        throw new Error(`model call failed: ${msg.subtype}`);",
+    "      }",
+    "    }",
+    "    return text;",
+    "  } finally {",
+    "    clearTimeout(timer);",
+    "  }",
   ],
 };
 
@@ -672,12 +796,21 @@ function renderHandlerSignature(spec: AdapterSpec, lang: ProjectLang): string {
     : "async function handler(message: string): Promise<string> {";
 }
 
+function renderAskSignature(lang: ProjectLang): string {
+  return lang === "ts"
+    ? "async function ask(system: string, prompt: string): Promise<string> {"
+    : "async function ask(system, prompt) {";
+}
+
 function renderSdkImports(spec: AdapterSpec, lang: ProjectLang): string[] {
-  const lines = [
-    `import { Action, defineAgent, resolvePort, setGjallarLogLevel } from ${lit(
-      SDK_PACKAGE,
-    )};`,
+  const names = [
+    "Action",
+    "defineAgent",
+    ...(spec.ask === undefined ? [] : ["evalLlmFrom"]),
+    "resolvePort",
+    "setGjallarLogLevel",
   ];
+  const lines = [`import { ${names.join(", ")} } from ${lit(SDK_PACKAGE)};`];
   if (lang === "ts" && spec.usesContext) {
     lines.push(`import type { AgentContext } from ${lit(SDK_PACKAGE)};`);
   }
@@ -716,6 +849,18 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
       ...spec.body(lang),
       "}",
     ],
+    ...(spec.ask === undefined
+      ? []
+      : [
+          [
+            ...docComment([
+              "One plain model call for Gjallar's self-evaluation: no tools, its own timeout.",
+            ]),
+            renderAskSignature(lang),
+            ...spec.ask(lang),
+            "}",
+          ],
+        ]),
     renderActions(ctx.capabilities),
     [
       "export const agent = defineAgent({",
@@ -729,6 +874,12 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
       '  publicUrl: process.env["GJALLAR_PUBLIC_URL"] ?? null,',
       "  actions,",
       "  brain: handler,",
+      ...(spec.ask === undefined
+        ? []
+        : [
+            "  // Without this, Gjallar's \"can you do this?\" question runs your agent's tools.",
+            "  evalLlm: evalLlmFrom(ask, actions),",
+          ]),
       "  // Lets your model say what it needs with no tool wired: the SDK adds one",
       "  // instruction to each message and reads a GJALLAR_NEED line from the reply,",
       "  // ending the turn asking Gjallar for that detail.",

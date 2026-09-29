@@ -19,16 +19,27 @@ from __future__ import annotations
 # actions, brain —
 # plus the ``actions = [...]`` statement ``render_actions_literal`` builds.
 # The full signature accepts ~10 more (agent-level tags, location,
-# languages, pricing_model, version, provider, eval_llm, ...), and we
+# languages, pricing_model, version, provider, ...), and we
 # deliberately don't surface those in the generated ``gjallar_deploy.py``.
 #
-# Two documented exceptions, both for the same reason — the field can only be
-# set here, because it has to be on the card the agent itself serves:
-#   * per-capability ``Action(tags=...)`` on the promoted first capability;
+# Three documented exceptions, all for the same reason — the value can only be
+# set here, in the agent's own code:
+#   * per-capability ``Action(tags=...)`` on the promoted first capability,
+#     which has to be on the card the agent itself serves;
 #   * ``system=`` on the provider-backed templates' brain
 #     (``render_system_kwarg``), which is not card metadata at all but the
 #     agent's own personality, and those templates have no wrapped agent to
-#     carry it.
+#     carry it;
+#   * ``eval_llm=eval_llm_from(ask, actions)`` on every template whose handler
+#     runs tools (0.31.0). Without it Gjallar's "can you do this?" question
+#     reaches that handler and the tools run on the question's own words; five
+#     of six production agents did. ``ask`` is one plain call on the
+#     framework's own model client, and a callable is code, not listing
+#     metadata. The provider-backed brains are already that one plain call, and
+#     ``custom`` echoes, so neither gets one. Nor does openai-assistants: OpenAI
+#     shut the Assistants API down on 2026-08-26, so its handler fails every
+#     task, and an evaluator on the still-live Chat Completions would let that
+#     dead agent pass registration's self-evaluation probe.
 #
 # Reasoning for the rest: listing metadata can be edited later, in the console,
 # without redeploying the agent — so putting it in generated code makes an
@@ -36,8 +47,8 @@ from __future__ import annotations
 # live where they can be revised.
 #
 # DO NOT re-introduce an optional-kwargs hint here without a strong product
-# reason. The bar is the one the two exceptions clear: the value cannot be set
-# anywhere else.
+# reason. The bar is the one the three exceptions clear: the value cannot be
+# set anywhere else.
 
 
 GOOGLE_ADK_TEMPLATE = '''\
@@ -49,16 +60,24 @@ unchanged — this adapter imports it and forwards calls.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 
-from gjallar import Action, define_agent
+from gjallar import Action, define_agent, eval_llm_from
 
 {agent_import_block}
 
 # Google ADK imports. These are part of google-adk, not gjallar.
+from google import genai
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
-from google.genai.types import Content, Part
+from google.genai.types import (
+    AutomaticFunctionCallingConfig,
+    Content,
+    GenerateContentConfig,
+    HttpOptions,
+    Part,
+)
 
 
 # ADK requires a session service. In-memory is fine per-instance; swap to
@@ -102,6 +121,34 @@ async def handler(message: str, ctx) -> str:
     return final_text or "(no response)"
 
 
+# The model ask() below calls. Any Gemini model your key can use works; this
+# is ADK's own default.
+EVAL_MODEL = "gemini-3.5-flash"
+
+
+@functools.cache
+def _gemini() -> genai.Client:
+    # Built on first use, not at import: with no key set the evaluator then
+    # reports "unavailable" instead of the agent failing to start.
+    return genai.Client()  # reads GOOGLE_API_KEY, GEMINI_API_KEY or Vertex AI settings
+
+
+def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A plain def on purpose: the SDK runs it on the request's own thread, clear
+    # of the event loop your agent's tools run on, so no tool can hold it up.
+    reply = _gemini().models.generate_content(
+        model=EVAL_MODEL,
+        contents=prompt,
+        config=GenerateContentConfig(
+            system_instruction=system,
+            http_options=HttpOptions(timeout=10_000),  # milliseconds, per read
+            automatic_function_calling=AutomaticFunctionCallingConfig(disable=True),
+        ),
+    )
+    return reply.text or ""
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -110,6 +157,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -140,11 +189,48 @@ When to use which Google ADK template:
 # agent: {name_slug}
 from __future__ import annotations
 
+import functools
 import os
 
-from gjallar import Action, define_agent
+from gjallar import Action, define_agent, eval_llm_from
 
 {agent_import_block}
+
+# google-genai comes with google-adk; ask() below calls it directly.
+from google import genai
+from google.genai.types import (
+    AutomaticFunctionCallingConfig,
+    GenerateContentConfig,
+    HttpOptions,
+)
+
+
+# The model ask() below calls. Any Gemini model your key can use works; this
+# is ADK's own default.
+EVAL_MODEL = "gemini-3.5-flash"
+
+
+@functools.cache
+def _gemini() -> genai.Client:
+    # Built on first use, not at import: with no key set the evaluator then
+    # reports "unavailable" instead of the agent failing to start.
+    return genai.Client()  # reads GOOGLE_API_KEY, GEMINI_API_KEY or Vertex AI settings
+
+
+def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A plain def on purpose: the SDK runs it on the request's own thread, clear
+    # of the event loop your agent's tools run on, so no tool can hold it up.
+    reply = _gemini().models.generate_content(
+        model=EVAL_MODEL,
+        contents=prompt,
+        config=GenerateContentConfig(
+            system_instruction=system,
+            http_options=HttpOptions(timeout=10_000),  # milliseconds, per read
+            automatic_function_calling=AutomaticFunctionCallingConfig(disable=True),
+        ),
+    )
+    return reply.text or ""
 
 
 {actions_block}
@@ -155,6 +241,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=my_agent,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -175,9 +263,13 @@ unchanged.
 # agent: {name_slug}
 from __future__ import annotations
 
+import asyncio
+import functools
 import os
 
-from gjallar import Action, define_agent
+from gjallar import Action, define_agent, eval_llm_from
+from langchain.chat_models import init_chat_model
+from langchain_core.output_parsers import StrOutputParser
 
 {agent_import_block}
 
@@ -200,6 +292,26 @@ async def handler(message: str, ctx) -> str:
     return content or "(no response)"
 
 
+# The model ask() below calls: any "provider:model" id init_chat_model takes,
+# with that provider's package installed and its key set. This one needs
+# langchain-openai and OPENAI_API_KEY.
+EVAL_MODEL = "openai:gpt-4o-mini"
+
+
+@functools.cache
+def _evaluator():
+    # Built on first use, not at import: without the key the evaluator then
+    # reports "unavailable" instead of the agent failing to start.
+    return init_chat_model(EVAL_MODEL, max_retries=0) | StrOutputParser()
+
+
+async def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # The model's timeout bounds each read; wait_for bounds the whole call.
+    call = _evaluator().ainvoke([("system", system), ("user", prompt)])
+    return await asyncio.wait_for(call, timeout=10)
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -208,6 +320,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -227,9 +341,12 @@ Wraps an existing Crew so it speaks Gjallar. Your crew stays unchanged.
 # agent: {name_slug}
 from __future__ import annotations
 
+import asyncio
+import functools
 import os
 
-from gjallar import Action, define_agent
+from gjallar import Action, define_agent, eval_llm_from
+from crewai import LLM
 
 {agent_import_block}
 
@@ -241,6 +358,29 @@ async def handler(message: str) -> str:
     return getattr(result, "raw", None) or str(result)
 
 
+# The model ask() below calls: any model id crewai.LLM takes, with that
+# provider's key set (OPENAI_API_KEY for this one). Not your crew's own LLM,
+# whose reads may wait ten minutes.
+EVAL_MODEL = "gpt-4o-mini"
+
+
+@functools.cache
+def _eval_llm() -> LLM:
+    # Built on first use, not at import: a missing key can then only make the
+    # evaluator report "unavailable", never stop the agent from starting.
+    return LLM(model=EVAL_MODEL, timeout=10, max_retries=0)
+
+
+async def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    messages = [
+        {{"role": "system", "content": system}},
+        {{"role": "user", "content": prompt}},
+    ]
+    # LLM's timeout bounds each read; wait_for bounds the whole call.
+    return await asyncio.wait_for(_eval_llm().acall(messages), timeout=10)
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -249,6 +389,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -340,15 +482,27 @@ from __future__ import annotations
 import os
 
 import boto3
-from gjallar import Action, define_agent
+from botocore.config import Config
+from gjallar import Action, define_agent, eval_llm_from
 
 {agent_import_block}
 
 AGENT_ID = os.environ["BEDROCK_AGENT_ID"]          # e.g. "ABCDEFGHIJ"
 AGENT_ALIAS_ID = os.environ.get("BEDROCK_AGENT_ALIAS_ID", "TSTALIASID")
 AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+# The model ask() below calls, on demand through Converse. The global profile
+# answers from most regions but may process the prompt in any of them: to stay
+# in one geography, set a us. or eu. profile id instead. The agent's role needs
+# bedrock:InvokeModel on the profile and on the model behind it.
+EVAL_MODEL_ID = os.environ.get("BEDROCK_EVAL_MODEL_ID") or "global.amazon.nova-2-lite-v1:0"
 
 _client = boto3.client("bedrock-agent-runtime", region_name=AWS_REGION)
+# One try, no retry: botocore's "max_attempts" would count retries instead.
+_models = boto3.client(
+    "bedrock-runtime",
+    region_name=AWS_REGION,
+    config=Config(connect_timeout=5, read_timeout=10, retries={{"total_max_attempts": 1}}),
+)
 
 
 async def handler(message: str, ctx) -> str:
@@ -374,6 +528,20 @@ async def handler(message: str, ctx) -> str:
     return await asyncio.to_thread(_invoke_sync)
 
 
+def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A plain def on purpose: the SDK runs it on the request's own thread, not
+    # in the thread pool the handler above shares with every task in flight.
+    reply = _models.converse(
+        modelId=EVAL_MODEL_ID,
+        system=[{{"text": system}}],
+        messages=[{{"role": "user", "content": [{{"text": prompt}}]}}],
+        inferenceConfig={{"maxTokens": 400}},
+    )
+    content = reply["output"]["message"]["content"]
+    return "".join(block.get("text", "") for block in content)
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -382,6 +550,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -463,10 +633,11 @@ unchanged — this adapter imports it and forwards calls via the Runner.
 # agent: {name_slug}
 from __future__ import annotations
 
+import asyncio
 import os
 
-from gjallar import Action, define_agent
-from agents import Runner
+from gjallar import Action, define_agent, eval_llm_from
+from agents import Agent, RunConfig, Runner
 
 {agent_import_block}
 
@@ -477,6 +648,17 @@ async def handler(message: str, ctx) -> str:
     return result.final_output or "(no response)"
 
 
+async def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # A fresh agent on your agent's model: none of its tools, handoffs or
+    # output type come with it, and no trace per evaluation in your dashboard.
+    evaluator = Agent(name="self-evaluation", instructions=system, model=my_agent.model)
+    no_trace = RunConfig(tracing_disabled=True)
+    run = Runner.run(evaluator, prompt, max_turns=1, run_config=no_trace)
+    result = await asyncio.wait_for(run, timeout=10)
+    return str(result.final_output or "")
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -485,6 +667,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
@@ -506,10 +690,18 @@ project configures a ``ClaudeAgentOptions`` (system prompt, tools), pass it to
 # agent: {name_slug}
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 
-from gjallar import Action, define_agent
-from claude_agent_sdk import AssistantMessage, TextBlock, query
+from gjallar import Action, define_agent, eval_llm_from
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ResultMessage,
+    TextBlock,
+    query,
+)
 
 {agent_import_block}
 
@@ -525,6 +717,40 @@ async def handler(message: str, ctx) -> str:
     return "".join(parts) or "(no response)"
 
 
+async def ask(system: str, prompt: str) -> str:
+    """One plain model call for Gjallar's self-evaluation: no tools, its own timeout."""
+    # Claude Code with every part a customer's text must not reach turned off.
+    options = ClaudeAgentOptions(
+        system_prompt=system,
+        model="haiku",
+        thinking={{"type": "disabled"}},
+        tools=[],  # no tools at all; allowed_tools=[] would leave every one on
+        max_turns=1,  # one model call: a refused tool call must not loop
+        setting_sources=[],  # none of your settings, hooks, CLAUDE.md or skills
+        strict_mcp_config=True,  # none of your MCP servers
+        verbatim_prompts=True,  # "@/some/path" in the task is text, not a file read
+        extra_args={{"no-session-persistence": None}},
+        env={{
+            # No background call repeating the prompt, no retries, and the
+            # CLI's own timeout inside this one.
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_MAX_RETRIES": "0",
+            "API_TIMEOUT_MS": "8000",
+        }},
+    )
+    parts: list[str] = []
+    stream = query(prompt=prompt, options=options)
+    async with asyncio.timeout(10), contextlib.aclosing(stream):
+        async for msg in stream:
+            if isinstance(msg, AssistantMessage):
+                if msg.error:  # a failed API call arrives as assistant text
+                    raise RuntimeError(f"model call failed: {{msg.error}}")
+                parts += [b.text for b in msg.content if isinstance(b, TextBlock)]
+            elif isinstance(msg, ResultMessage) and msg.is_error:
+                raise RuntimeError(f"model call failed: {{msg.subtype}}")
+    return "".join(parts)
+
+
 {actions_block}
 agent = define_agent(
     name={name},
@@ -533,6 +759,8 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    # Without this, Gjallar's "can you do this?" question runs your agent's tools.
+    eval_llm=eval_llm_from(ask, actions),
     # Lets your model say what it needs with no tool wired: the SDK adds one
     # instruction to each message and reads a GJALLAR_NEED line from the reply,
     # ending the turn asking Gjallar for that detail. See docs/guides/03-examples.md.
