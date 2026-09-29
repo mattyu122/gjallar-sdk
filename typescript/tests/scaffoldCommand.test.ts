@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ADAPTER_TEMPLATES,
   CHOOSE_ONLY_FRAMEWORKS,
+  PYTHON_ONLY_FRAMEWORKS,
   SUPPORTED_FRAMEWORKS,
   isSupportedFramework,
   renderAdapter,
@@ -32,8 +33,18 @@ import {
   DETECTABLE_FRAMEWORKS,
   detectFrameworks,
   detectWorkspaceSubprojects,
+  findAssistantsApiCalls,
   inspectProject,
+  MAX_SOURCE_FILES,
 } from "../src/project-detection.js";
+import {
+  ASSISTANTS_API_SHUTDOWN,
+  ASSISTANTS_MIGRATION_URL,
+  RETIRED_FRAMEWORKS,
+  assistantsApiError,
+  assistantsApiWarning,
+  retiredFrameworkError,
+} from "../src/retired-frameworks.js";
 
 // --- tmp project scaffolding -------------------------------------------------
 
@@ -662,7 +673,7 @@ describe("cmdInit", () => {
     const root = makeProject({ "package.json": { name: "x" } });
     expect(await cmdInit({ ...base, cwd: root, framework: "openai-assistants" })).toBe(1);
     const out = output();
-    expect(out).toContain("retired in 0.31.0");
+    expect(out).toContain("--framework openai-assistants was removed");
     expect(out).toContain("2026-08-26");
     expect(out).toContain("--framework openai-agents");
     expect(out).not.toContain("pip install gjallar");
@@ -772,5 +783,162 @@ describe("cmdInit", () => {
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain('name: "Flagged"');
     expect(written).toContain('industry: "logistics"');
+  });
+});
+
+// ===========================================================================
+// Retired frameworks (mirrors ../tests/test_retired_frameworks.py)
+// ===========================================================================
+
+describe("retired frameworks", () => {
+  const base = {
+    yes: true as const,
+    name: "Probe",
+    prompt: async (_q: string, d: string) => d,
+  };
+  const lines = (text: string): string[] => text.split("\n").map((l) => l.trim());
+
+  it("offers a retired key nowhere", () => {
+    for (const key of RETIRED_FRAMEWORKS) {
+      expect(isSupportedFramework(key)).toBe(false);
+      expect(Object.keys(PYTHON_ONLY_FRAMEWORKS)).not.toContain(key);
+      expect(Object.values(PYTHON_ONLY_FRAMEWORKS)).not.toContain(key);
+      expect(DETECTABLE_FRAMEWORKS).not.toContain(key);
+    }
+  });
+
+  it("explains the Assistants API shutdown instead of sending Node users to pip", async () => {
+    const root = makeProject({ "package.json": { name: "x" } });
+    expect(await cmdInit({ ...base, cwd: root, framework: "OpenAI-Assistants" })).toBe(1);
+    const out = lines(output());
+    expect(out.some((l) => l.includes(ASSISTANTS_API_SHUTDOWN))).toBe(true);
+    expect(out).toContain(
+      'export const supportAgent = new Agent({ name: "support", prompt: { promptId: "pmpt_..." } });',
+    );
+    expect(out).toContain("gjallar init --framework openai-agents");
+    expect(out).toContain("gjallar init --framework openai");
+    expect(out).toContain("gjallar init --framework custom");
+    expect(out).toContain(`OpenAI's migration guide: ${ASSISTANTS_MIGRATION_URL}`);
+    expect(output()).not.toContain("pip install gjallar");
+  });
+
+  it("answers a retired key typed at the framework prompt like the flag", async () => {
+    // Nothing is detected here, so init asks. cmdInit has no `yes` switch:
+    // it asks the injected prompt for the name and the framework whenever no
+    // flag supplies them.
+    const root = makeProject({ "package.json": { name: "x" } });
+    const rc = await cmdInit({
+      cwd: root,
+      prompt: async (question, fallback) =>
+        question.startsWith("Framework") ? "openai-assistants" : fallback,
+    });
+    expect(rc).toBe(1);
+    expect(output()).toContain(ASSISTANTS_API_SHUTDOWN);
+    expect(output()).not.toContain("unknown framework");
+  });
+
+  it("calls a name every object inherits an unknown framework at the prompt", async () => {
+    // `constructor` is inherited from Object.prototype: a plain lookup in the
+    // alias table finds a function, not a framework key, and must not crash.
+    const root = makeProject({ "package.json": { name: "x" } });
+    await expect(
+      cmdInit({
+        cwd: root,
+        prompt: async (question, fallback) =>
+          question.startsWith("Framework") ? "constructor" : fallback,
+      }),
+    ).resolves.toBe(1);
+    expect(output()).toContain("unknown framework 'constructor'");
+  });
+
+  it("uses the caller's command", () => {
+    const out = lines(retiredFrameworkError("openai-assistants", "npx gjallar init").join("\n"));
+    expect(out).toContain("npx gjallar init --framework openai-agents");
+  });
+
+  it("lists dead call sites, then summarises", () => {
+    const scan = {
+      sites: Array.from({ length: 12 }, (_, i) => [`src/m${i + 1}.ts`, i + 1] as const),
+      truncated: true,
+    };
+    const out = lines(assistantsApiError(scan).join("\n"));
+    expect(out).toContain("src/m1.ts:1");
+    expect(out).toContain("src/m10.ts:10");
+    expect(out).not.toContain("src/m11.ts:11");
+    expect(out).toContain("... and 2 more");
+    expect(out.some((l) => l.includes("stopped after"))).toBe(true);
+    expect(out).toContain("--framework <key> to choose a template yourself.");
+  });
+
+  it("warns with each site", () => {
+    const out = lines(assistantsApiWarning({ sites: [["old.ts", 3]], truncated: false }).join("\n"));
+    expect(out).toContain("old.ts:3");
+    expect(out.some((l) => l.includes(ASSISTANTS_API_SHUTDOWN))).toBe(true);
+  });
+
+  it("refuses a project whose only agent is the Assistants API, naming the lines", async () => {
+    const root = makeProject({
+      "package.json": { name: "x", dependencies: { openai: "^4" } },
+      "src/assistant.ts":
+        'import OpenAI from "openai";\nconst client = new OpenAI();\nawait client.beta.threads.create();\n',
+    });
+    expect(await cmdInit({ ...base, cwd: root })).toBe(1);
+    const out = lines(output());
+    expect(out).toContain("src/assistant.ts:3");
+    expect(out.some((l) => l.includes(ASSISTANTS_API_SHUTDOWN))).toBe(true);
+    expect(out).toContain("gjallar init --framework openai-agents");
+  });
+
+  it("wraps the live framework and warns about leftover Assistants calls", async () => {
+    const root = makeProject({
+      "package.json": {
+        name: "x",
+        type: "module",
+        dependencies: { openai: "^4", "@openai/agents": "^0.1" },
+      },
+      "old.ts": "await client.beta.assistants.create({});\n",
+    });
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
+    const out = lines(output());
+    expect(out).toContain("detected: openai-agents");
+    expect(out).toContain("old.ts:1");
+  });
+
+  it("honours an explicit framework without scanning", async () => {
+    const root = makeProject({
+      "package.json": { name: "x", type: "module", dependencies: { openai: "^4" } },
+      "a.ts": "client.beta.threads.create();\n",
+    });
+    expect(await cmdInit({ ...base, cwd: root, framework: "custom" })).toBe(0);
+    expect(output()).not.toContain("a.ts:1");
+  });
+
+  it("finds nothing without an openai dependency, and skips comment lines", () => {
+    const noDep = makeProject({
+      "package.json": { name: "x" },
+      "a.ts": "client.beta.threads.create();\n",
+    });
+    expect(findAssistantsApiCalls(noDep)).toEqual({ sites: [], truncated: false });
+    const commented = makeProject({
+      "package.json": { name: "x", dependencies: { openai: "^4" } },
+      "a.ts": "// was: client.beta.threads.create();\n",
+    });
+    expect(findAssistantsApiCalls(commented).sites).toEqual([]);
+  });
+
+  it("counts lines like an editor, a form feed included", () => {
+    const root = makeProject({
+      "package.json": { name: "x", dependencies: { openai: "^4" } },
+      "a.ts": "const x = 1;\n\f\nclient.beta.threads.create();\n",
+    });
+    expect(findAssistantsApiCalls(root).sites).toEqual([["a.ts", 3]]);
+  });
+
+  it("says when the file budget ran out", () => {
+    const files: Record<string, string | object> = {
+      "package.json": { name: "x", dependencies: { openai: "^4" } },
+    };
+    for (let i = 0; i <= MAX_SOURCE_FILES; i += 1) files[`f${i}.ts`] = "export {};\n";
+    expect(findAssistantsApiCalls(makeProject(files)).truncated).toBe(true);
   });
 });

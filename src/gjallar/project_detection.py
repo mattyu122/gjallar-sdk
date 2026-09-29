@@ -10,10 +10,10 @@ Detection is signal-driven (deps + imports), never guesswork:
 * ``google-adk``        — ``google-adk`` dep OR ``from google.adk`` import
 * ``langgraph``         — ``langgraph`` dep OR ``from langgraph`` import
 * ``crewai``            — ``crewai`` dep OR ``from crewai`` import
-* ``openai-assistants`` — ``openai`` dep AND ``beta.threads``/``beta.assistants`` usage.
-                        Still detected after its template was retired in 0.31.0
-                        (OpenAI shut the API down on 2026-08-26), so ``init`` can
-                        say why instead of scaffolding it onto ``custom``.
+* ``beta.threads`` / ``beta.assistants`` — no longer a framework. OpenAI shut
+                        the Assistants API down on 2026-08-26;
+                        ``find_assistants_api_calls`` reports those lines so
+                        ``init`` can say the agent is down instead of wrapping it.
 * ``bedrock``           — ``boto3`` dep AND ``bedrock-agent-runtime`` usage
 * ``anthropic`` / ``openai`` / ``openrouter``
                         — deliberately NOT auto-detected. These are model
@@ -58,6 +58,7 @@ import os
 import re
 import tomllib
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -368,9 +369,11 @@ _CLAUDE_AGENT_SDK_IMPORT_RE = re.compile(
     r"^\s*(?:from|import)\s+claude_agent_sdk\b",
     re.MULTILINE,
 )
-# beta.threads/beta.assistants are method-chain accesses on an OpenAI client
-# object — ``\b`` boundaries reject things like ``my_beta.threadsx``.
-_OPENAI_ASSISTANTS_USAGE_RE = re.compile(r"\bbeta\.(?:threads|assistants)\b")
+# The Assistants surface of an ``openai`` client: method-chain accesses such
+# as ``client.beta.threads``, where ``\b`` rejects ``my_beta.threadsx``. OpenAI
+# shut the API down on 2026-08-26, so a match is dead code to report
+# (find_assistants_api_calls), not a framework to detect.
+_ASSISTANTS_API_USAGE_RE = re.compile(r"\bbeta\.(?:threads|assistants)\b")
 # bedrock-agent-runtime is always a string literal passed to boto3.client(...).
 # Anchoring on the quote characters rejects matches in comments / docstrings.
 _BEDROCK_AGENT_RUNTIME_RE = re.compile(r"['\"]bedrock-agent-runtime['\"]")
@@ -399,15 +402,6 @@ def _detect_claude_agent_sdk(deps: set[str], src: str) -> bool:
     return "claude-agent-sdk" in deps or bool(_CLAUDE_AGENT_SDK_IMPORT_RE.search(src))
 
 
-def _detect_openai_assistants(deps: set[str], src: str) -> bool:
-    # `openai` in deps is necessary but NOT sufficient — vanilla chat.completions
-    # users would get the wrong template. Confirm the Assistants beta surface
-    # is used.
-    if "openai" not in deps:
-        return False
-    return bool(_OPENAI_ASSISTANTS_USAGE_RE.search(src))
-
-
 def _detect_bedrock(deps: set[str], src: str) -> bool:
     # `boto3` covers all AWS — narrow to AgentCore by requiring the agent-runtime
     # client name. Bedrock's foundation-model invoke uses a different client
@@ -426,9 +420,22 @@ _DETECTORS: tuple[tuple[str, _Detector], ...] = (
     ("crewai", _detect_crewai),
     ("openai-agents", _detect_openai_agents),
     ("claude-agent-sdk", _detect_claude_agent_sdk),
-    ("openai-assistants", _detect_openai_assistants),
     ("bedrock", _detect_bedrock),
 )
+
+
+@dataclass(frozen=True)
+class AssistantsApiScan:
+    """Where a project still calls OpenAI's Assistants API.
+
+    ``sites`` holds ``(path relative to the project root, 1-based line)``
+    pairs in scan order. ``truncated`` is True when the ``_MAX_PY_FILES``
+    budget ran out before the walk did, so a short list means "not found in
+    the files read", never "not there".
+    """
+
+    sites: tuple[tuple[str, int], ...] = ()
+    truncated: bool = False
 
 
 def detect_frameworks(root: Path) -> list[str]:
@@ -514,6 +521,43 @@ def detect_frameworks(root: Path) -> list[str]:
         logger.debug("source walk failed under %s", root, exc_info=True)
 
     return [name for name, _ in _DETECTORS if name in fired]
+
+
+def find_assistants_api_calls(root: Path) -> AssistantsApiScan:
+    """Every non-comment line under ``root`` that calls OpenAI's Assistants API.
+
+    The retired ``openai-assistants`` detector's signal, an ``openai``
+    dependency AND ``beta.threads`` / ``beta.assistants`` in source, now
+    recorded by line: the answer is "this code is down", and the operator
+    needs the lines to act on it. Same walk, budget and forgiveness as
+    ``detect_frameworks``: any failure means "no signal".
+    """
+    try:
+        if "openai" not in _collect_deps(root):
+            return AssistantsApiScan()
+    except Exception:
+        logger.debug("dep collection failed under %s", root, exc_info=True)
+        return AssistantsApiScan()
+
+    sites: list[tuple[str, int]] = []
+    truncated = False
+    try:
+        # One file past the budget tells "stopped early" from "read them all".
+        for index, path in enumerate(_iter_py_files(root, _MAX_PY_FILES + 1)):
+            if index == _MAX_PY_FILES:
+                truncated = True
+                break
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            rel = path.relative_to(root).as_posix()
+            for lineno, line in enumerate(text.split("\n"), start=1):
+                if not line.lstrip().startswith("#") and _ASSISTANTS_API_USAGE_RE.search(line):
+                    sites.append((rel, lineno))
+    except Exception:
+        logger.debug("assistants scan failed under %s", root, exc_info=True)
+    return AssistantsApiScan(sites=tuple(sites), truncated=truncated)
 
 
 # ---------------------------------------------------------------------------

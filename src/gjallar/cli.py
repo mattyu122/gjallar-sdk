@@ -43,6 +43,12 @@ from pathlib import Path
 from gjallar import __version__
 from gjallar import telemetry as _telemetry
 from gjallar._api_base import _api_base as _resolve_api_base
+from gjallar._retired_frameworks import (
+    RETIRED_FRAMEWORKS,
+    assistants_api_error,
+    assistants_api_warning,
+    retired_framework_error,
+)
 
 # ---------------------------------------------------------------------------
 # Terminal color helpers — re-exported from ``_term`` so tests that
@@ -78,6 +84,7 @@ from gjallar.project_detection import (
     detect_adk_handler_shape,
     detect_frameworks,
     detect_workspace_subprojects,
+    find_assistants_api_calls,
 )
 
 # Telemetry events use ``_SDK_VERSION`` to make the call site self-documenting
@@ -213,74 +220,25 @@ def _print_workspace_error(
     print()
 
 
-def _print_http_framework_removed_error() -> None:
-    """Print the helpful error shown when someone invokes
-    ``gjallar init --framework http`` post-0.9.0.
-
-    The HTTP shim template was removed in 0.9.0 — see CHANGELOG and
-    ``docs/protocols/Gjallar-migration-http-shim.md`` for rationale. This
-    helper centralizes the "what to do instead" message so the scaffolding
-    command surfaces three concrete migration paths instead of just
-    "unknown framework" boilerplate.
-    """
+def _print_lines(lines: list[str]) -> None:
+    """Print a pre-formatted block between blank lines."""
     print()
-    print("  error: --framework http was removed in 0.9.0.")
-    print()
-    print("     The HTTP shim created a SECOND service that proxied to your")
-    print("     already-deployed agent. Doubled infra surface, added 50-100ms")
-    print("     per invoke for no architectural benefit. Migrate to one of:")
-    print()
-    print("     1. Mount Gjallar routes into your existing FastAPI app:")
-    print("          from gjallar import build_agent")
-    print("          app.mount('/gjallar', build_agent(...).create_app())")
-    print()
-    print("     2. Implement the Gjallar spec in your existing language (2 HTTP")
-    print("        routes, no Python dependency required):")
-    print("          run `gjallar spec` to print the spec, or see")
-    print("          docs/protocols/GJALLAR-spec.md")
-    print()
-    print("     3. Use a framework-native template:")
-    print(f"          gjallar init --framework <{'|'.join(sorted(SUPPORTED_FRAMEWORKS))}>")
-    print()
-    print("     Full migration guide: docs/protocols/Gjallar-migration-http-shim.md")
-    print()
-
-
-def _print_openai_assistants_retired_error() -> None:
-    """Print why ``openai-assistants`` is gone and what replaces it (0.31.0).
-
-    OpenAI shut the Assistants API down on 2026-08-26 (/v1/threads answers
-    404), so the template scaffolded an agent whose every task failed. Shown
-    for the flag and for a project that still calls ``beta.threads``, which
-    would otherwise fall through to the blank ``custom`` template.
-    """
-    print()
-    print("  error: --framework openai-assistants was retired in 0.31.0.")
-    print()
-    print("     OpenAI shut the Assistants API down on 2026-08-26, so an agent")
-    print("     built on it fails every task. Migrate to one of:")
-    print()
-    print("     1. The OpenAI Agents SDK (openai-agents), OpenAI's successor:")
-    print("          gjallar init --framework openai-agents")
-    print()
-    print("     2. A plain model call, with no agent of your own:")
-    print("          gjallar init --framework openai")
+    for line in lines:
+        print(line)
     print()
 
 
 def _validate_framework_flag(raw: str) -> str | int:
     """Normalise an explicit ``--framework`` value, or return an exit code.
 
-    ``http`` (removed in 0.9.0) and ``openai-assistants`` (retired in 0.31.0)
-    get their migration-specific messages rather than the flat "unknown
-    framework" line that would hide WHY they went away.
+    A retired key (``http``, ``openai-assistants``) gets its own explanation
+    from ``_retired_frameworks`` rather than the flat "unknown framework"
+    line that would hide WHY it went away. ``--framework`` has no argparse
+    ``choices`` precisely so that a retired key reaches this function.
     """
     framework = raw.lower()
-    if framework == "http":
-        _print_http_framework_removed_error()
-        return 1
-    if framework == "openai-assistants":
-        _print_openai_assistants_retired_error()
+    if framework in RETIRED_FRAMEWORKS:
+        _print_lines(retired_framework_error(framework))
         return 1
     if framework not in ADAPTER_TEMPLATES:
         print(
@@ -305,6 +263,10 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
     they are actually in a monorepo root. Detection is cheap (one iterdir +
     a few stat calls per child) and the explicit cd-into-subproject hint is
     dramatically more useful than the generic disambiguation suggestion.
+
+    A project that still calls OpenAI's Assistants API (shut down on
+    2026-08-26) is refused when that is its only agent signal, and warned
+    about beside a live framework.
     """
     workspace_subprojects = detect_workspace_subprojects(root)
     if len(workspace_subprojects) >= 2:
@@ -312,6 +274,15 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
         return 1
 
     detected = detect_frameworks(root)
+    dead_calls = find_assistants_api_calls(root)
+    if dead_calls.sites and not detected:
+        # The only agent here calls an API OpenAI removed. Falling through to
+        # the framework prompt would scaffold a template around code that is
+        # already down, and hide that.
+        _print_lines(assistants_api_error(dead_calls, command=command))
+        return 1
+    if dead_calls.sites:
+        _print_lines(assistants_api_warning(dead_calls))
     if len(detected) > 1:
         # Ambiguous — refuse to guess. Real case: monorepo with both an
         # ADK and a CrewAI agent. The user must pick.
@@ -325,10 +296,6 @@ def _auto_detect_framework(root: Path, *, command: str) -> str | None | int:
         return None
 
     framework = detected[0]
-    if framework == "openai-assistants":
-        print("  detected: openai-assistants (the OpenAI Assistants API)")
-        _print_openai_assistants_retired_error()
-        return 1
     # ADK shape refinement: google-adk has two valid project shapes
     # (Agent-instance export vs callable-handler export). Picking the
     # wrong template TypeErrors at runtime — see Voyager case. Shape
@@ -618,9 +585,13 @@ def main(argv: list[str] | None = None) -> int:
             "--industry",
             help="industry term (free-form). Defaults to a TODO placeholder.",
         )
+        # No ``choices=``: argparse would answer a retired key such as
+        # ``http`` or ``openai-assistants`` with a bare "invalid choice"
+        # before _validate_framework_flag could explain what replaced it.
+        # The metavar prints the live keys exactly as ``choices`` used to.
         p.add_argument(
             "--framework",
-            choices=sorted(SUPPORTED_FRAMEWORKS),
+            metavar="{" + ",".join(sorted(SUPPORTED_FRAMEWORKS)) + "}",
             help=f"which template to write (default: auto-detect, else '{DEFAULT_INIT_FRAMEWORK}')",
         )
         p.add_argument(

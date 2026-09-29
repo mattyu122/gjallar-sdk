@@ -103,17 +103,14 @@ def _detect_existing_project(path: Path) -> str | None:
     return None
 
 
-def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
-    """Pick the template ``init`` writes, or return an exit code.
+def _resolve_explicit_framework(args: argparse.Namespace) -> str | int | None:
+    """``--framework`` or the deprecated ``--provider``, checked before
+    ``init`` touches the filesystem, so that a refused key (a typo, or a
+    retired key such as ``openai-assistants``) leaves nothing behind.
 
-    Priority: ``--framework`` > deprecated ``--provider`` alias >
-    auto-detection of ``root`` (including its workspace and ambiguity
-    refusals) > a prompt whose default is the
-    old ``--provider`` default mapped through the alias table. The prompt
-    lists only the choose-only keys because anything detectable would have
-    been detected; any table key is still accepted.
+    Returns the key, an exit code, or ``None`` when neither flag was given.
     """
-    from gjallar.cli import _auto_detect_framework, _prompt, _validate_framework_flag
+    from gjallar.cli import _validate_framework_flag
 
     framework_flag = getattr(args, "framework", None)
     provider = getattr(args, "provider", None)
@@ -136,6 +133,24 @@ def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
             f"release; use --framework {alias} instead."
         )
         return alias
+    return None
+
+
+def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
+    """Pick the template ``init`` writes, or return an exit code.
+
+    Priority: ``--framework`` > deprecated ``--provider`` alias >
+    auto-detection of ``root`` (including its workspace and ambiguity
+    refusals) > a prompt whose default is the
+    old ``--provider`` default mapped through the alias table. The prompt
+    lists only the choose-only keys because anything detectable would have
+    been detected; any table key is still accepted.
+    """
+    from gjallar.cli import _auto_detect_framework, _prompt, _validate_framework_flag
+
+    explicit = _resolve_explicit_framework(args)
+    if explicit is not None:
+        return explicit
 
     detected = _auto_detect_framework(root, command="gjallar init")
     if detected is not None:
@@ -329,6 +344,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     from gjallar.cli import _prompt, _warn_if_system_prompt_is_unused
 
     print("\n  gjallar init — scaffold an agent\n")
+    # An explicit --framework / --provider is checked before anything is
+    # created, so a refused key leaves no directory behind.
+    explicit = _resolve_explicit_framework(args)
+    if isinstance(explicit, int):
+        return explicit
     name = args.name or _prompt("Name", "My Agent")
 
     target = _resolve_target(args, name)
@@ -338,7 +358,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         print(f"  existing Python project detected: {existing} — adding the")
         print("  Gjallar files next to it; nothing that is already there is changed.")
 
-    framework = _resolve_init_framework(args, target)
+    framework = explicit if explicit is not None else _resolve_init_framework(args, target)
     if isinstance(framework, int):
         return framework
     _template, default_entry, extra_deps = ADAPTER_TEMPLATES[framework]

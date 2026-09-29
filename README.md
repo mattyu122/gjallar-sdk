@@ -18,7 +18,7 @@ pip install gjallar
 gjallar init          # prompts for a name and a framework → writes the project
 ```
 
-**Adding to existing code** (ADK / LangGraph / CrewAI / OpenAI Assistants / …):
+**Adding to existing code** (ADK / LangGraph / CrewAI / OpenAI Agents SDK / …):
 ```bash
 pip install gjallar
 gjallar init --framework <yours>       # adapts your agent; existing files are kept
@@ -283,6 +283,14 @@ working; only the CLI flag was removed. The `openai-assistants` target was
 retired in 0.31.0: OpenAI shut the Assistants API down on 2026-08-26, so an
 agent built on it fails every task. Use `openai-agents`, OpenAI's successor,
 or `openai` for a plain model call.)
+
+(`openai-assistants` is gone too, for a different reason: OpenAI shut the
+Assistants API down on 2026-08-26, so files generated from it fail every
+task and no release can revive them. Asking for it explains the way forward,
+usually rebuilding the assistant as a dashboard Prompt and wrapping it with
+`--framework openai-agents`. Running `init` in a project that still calls
+`beta.threads` or `beta.assistants` lists those lines: `init` stops when they
+are the only agent there, and warns beside a live framework.)
 
 After `init`:
 

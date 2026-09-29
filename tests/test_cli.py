@@ -76,9 +76,11 @@ def test_framework_http_removed_helpful_error(capsys):
     here from old docs / tutorials / muscle memory understand WHAT
     happened and where to go next.
 
-    Anti-regression: do NOT delete ``_print_http_framework_removed_error``
-    or its early-exit call site in ``_validate_framework_flag``. The helpful
-    error is the migration story for the foreseeable future.
+    Anti-regression: do NOT drop ``http`` from
+    ``_retired_frameworks.RETIRED_FRAMEWORKS`` or the retired-key check in
+    ``_validate_framework_flag``. The helpful error is the migration story
+    for the foreseeable future; tests/test_retired_frameworks.py drives the
+    same message through the real parser.
     """
 
     from gjallar.cli import _validate_framework_flag
@@ -92,7 +94,7 @@ def test_framework_http_removed_helpful_error(capsys):
     assert "removed in 0.9.0" in out
     assert "Mount Gjallar routes" in out
     assert "Implement the Gjallar spec" in out
-    assert "Gjallar-migration-http-shim.md" in out
+    assert "GJALLAR-migration-http-shim.md" in out
     # ``http`` MUST be absent from the supported-frameworks list shown
     # in the third migration path.
     list_section = out.split("framework-native template")[1]
@@ -114,7 +116,7 @@ def test_framework_openai_assistants_retired_helpful_error(capsys):
     out = capsys.readouterr().out
 
     assert rc == 1
-    assert "retired in 0.31.0" in out
+    assert "--framework openai-assistants was removed" in out
     assert "2026-08-26" in out
     assert "--framework openai-agents" in out
     assert "openai-assistants" not in SUPPORTED_FRAMEWORKS
@@ -134,14 +136,17 @@ def test_cmd_init_refuses_a_project_on_the_retired_assistants_api(tmp_path, monk
     )
 
     assert cli.cmd_init(args) == 1
-    assert "retired in 0.31.0" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "2026-08-26" in out
+    assert "assistant.py:2" in out  # the dead call, by file and line
+    assert "--framework openai-agents" in out
     assert not (tmp_path / "gjallar_deploy.py").exists()
 
 
 def test_supported_frameworks_does_not_include_http():
-    """0.9.0 dropped ``http`` from ``SUPPORTED_FRAMEWORKS``. The CLI
-    --framework argparse choices use this tuple, so leaking ``http``
-    back in would silently reactivate the removed flag."""
+    """0.9.0 dropped ``http`` from ``SUPPORTED_FRAMEWORKS``. ``init``
+    renders from ADAPTER_TEMPLATES, so leaking ``http`` back in would
+    silently reactivate the removed flag."""
     from gjallar.adapters import ADAPTER_TEMPLATES, SUPPORTED_FRAMEWORKS
 
     assert "http" not in SUPPORTED_FRAMEWORKS
@@ -1003,8 +1008,7 @@ def _init_args(**kw) -> object:
 
 @pytest.mark.parametrize(
     "framework",
-    # ``http`` removed in 0.9.0 — see test_framework_http_removed_helpful_error;
-    # ``openai-assistants`` retired in 0.31.0 — see its helpful-error test.
+    # ``http`` removed in 0.9.0 — see test_framework_http_removed_helpful_error
     ["google-adk", "langgraph", "crewai", "bedrock", "custom"],
 )
 def test_cmd_init_all_frameworks_render(tmp_path, monkeypatch, framework):

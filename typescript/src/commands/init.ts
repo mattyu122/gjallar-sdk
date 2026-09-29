@@ -40,7 +40,6 @@ import {
   ADAPTER_BASENAME,
   ADAPTER_TEMPLATES,
   SUPPORTED_FRAMEWORKS,
-  isSupportedFramework,
   renderAdapter,
 } from "../adapters.js";
 import type { FrameworkId } from "../adapters.js";
@@ -58,7 +57,7 @@ import {
 import { describeSkillWrite, installSkill } from "./skill.js";
 import { adapterExtension, inspectProject } from "../project-detection.js";
 import type { ProjectProfile } from "../project-detection.js";
-import { installCommand, resolveFramework } from "./scaffold.js";
+import { installCommand, resolveFramework, validateFrameworkKey } from "./scaffold.js";
 
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
@@ -316,12 +315,10 @@ function requestedFramework(args: InitArgs): string | number | null {
 async function promptFramework(prompt: PromptFn): Promise<FrameworkId | number> {
   const answer = (await prompt("Framework (anthropic/openai/custom)", DEFAULT_FRAMEWORK))
     .toLowerCase();
-  const key = PROVIDER_ALIASES[answer] ?? answer;
-  if (!isSupportedFramework(key)) {
-    print(`  error: unknown framework '${answer}'. use ${SUPPORTED_FRAMEWORKS.join(", ")}.`);
-    return 1;
-  }
-  return key;
+  const alias = Object.prototype.hasOwnProperty.call(PROVIDER_ALIASES, answer)
+    ? PROVIDER_ALIASES[answer]
+    : undefined;
+  return validateFrameworkKey(alias ?? answer);
 }
 
 // ---------------------------------------------------------------------------

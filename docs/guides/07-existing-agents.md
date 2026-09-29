@@ -105,10 +105,15 @@ gjallar init
 ```
 
 Framework detection is signal-driven, not guesswork: it distinguishes
-`langgraph` from plain `langchain`, requires the OpenAI *Assistants* surface
-rather than just the `openai` package, and narrows Bedrock to the
-`bedrock-agent-runtime` client. Detection failing never blocks the scaffold —
-it falls back to `custom`.
+`langgraph` from plain `langchain`, never counts the `openai` package alone as
+a framework, and narrows Bedrock to the `bedrock-agent-runtime` client.
+Detection failing never blocks the scaffold — `init` asks which template to write instead (the default is `anthropic`).
+
+One signal stops it instead: code that calls OpenAI's Assistants API
+(`beta.threads` / `beta.assistants`), which OpenAI shut down on 2026-08-26.
+If that is the only agent in the project, `init` lists those lines and the way
+forward rather than wrapping code that can no longer answer. Beside a live
+framework it scaffolds that framework and lists the lines as a warning.
 
 <!-- This table is locked to ADAPTER_TEMPLATES in src/gjallar/adapters.py by
      tests/test_docs_sync.py — change the registry and this table together. -->

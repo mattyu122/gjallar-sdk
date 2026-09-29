@@ -18,8 +18,10 @@ from gjallar import cli
 from gjallar.adapters import CHOOSE_ONLY_FRAMEWORKS, SUPPORTED_FRAMEWORKS
 from gjallar.project_detection import (
     _DETECTORS,
+    AssistantsApiScan,
     detect_adk_handler_shape,
     detect_frameworks,
+    find_assistants_api_calls,
 )
 
 # ---------------------------------------------------------------------------
@@ -66,28 +68,54 @@ def test_detect_crewai_from_pipfile(tmp_path):
     assert detect_frameworks(tmp_path) == ["crewai"]
 
 
-def test_openai_assistants_requires_beta_threads_usage(tmp_path):
-    """``openai`` in deps alone is NOT enough — that would mis-template vanilla
-    chat.completions agents. The beta.threads / beta.assistants surface must
-    actually be used in source."""
-    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
-    (tmp_path / "agent.py").write_text(
-        "from openai import OpenAI\n"
-        "client = OpenAI()\n"
-        "resp = client.chat.completions.create(model='gpt-4', messages=[])\n"
-    )
-    # No beta.threads → no match. Falls through to custom in cmd_init.
-    assert detect_frameworks(tmp_path) == []
-
-
-def test_openai_assistants_detected_when_beta_threads_used(tmp_path):
+def test_assistants_api_usage_is_no_longer_a_framework(tmp_path):
+    """OpenAI shut the Assistants API down on 2026-08-26, so ``beta.threads``
+    usage marks code to report as dead, not a template to pick."""
     (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
     (tmp_path / "assistant.py").write_text(
         "from openai import AsyncOpenAI\n"
         "client = AsyncOpenAI()\n"
         "thread = await client.beta.threads.create()\n"
     )
-    assert detect_frameworks(tmp_path) == ["openai-assistants"]
+    assert detect_frameworks(tmp_path) == []
+    assert find_assistants_api_calls(tmp_path) == AssistantsApiScan(sites=(("assistant.py", 3),))
+
+
+def test_assistants_api_scan_needs_the_openai_dependency(tmp_path):
+    (tmp_path / "notes.py").write_text("client.beta.threads.create()\n")
+    assert find_assistants_api_calls(tmp_path) == AssistantsApiScan()
+
+
+def test_assistants_api_scan_skips_comment_lines(tmp_path):
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    (tmp_path / "agent.py").write_text(
+        "# we used to call client.beta.threads.create() here\n"
+        "client.chat.completions.create(model='gpt-4o-mini', messages=[])\n"
+    )
+    assert find_assistants_api_calls(tmp_path).sites == ()
+
+
+def test_assistants_api_scan_says_when_the_file_budget_ran_out(tmp_path, monkeypatch):
+    monkeypatch.setattr("gjallar.project_detection._MAX_PY_FILES", 2)
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    for name in ("a.py", "b.py", "c.py"):
+        (tmp_path / name).write_text("x = 1\n")
+    assert find_assistants_api_calls(tmp_path).truncated is True
+
+
+def test_assistants_api_scan_counts_lines_like_an_editor(tmp_path):
+    """A form feed is a line break to ``str.splitlines`` but not to an editor."""
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    (tmp_path / "a.py").write_text("x = 1\n\x0c\nclient.beta.threads.create()\n")
+    assert find_assistants_api_calls(tmp_path).sites == (("a.py", 3),)
+
+
+def test_assistants_api_scan_reports_nested_paths_and_beta_assistants(tmp_path):
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    nested = tmp_path / "app" / "agents"
+    nested.mkdir(parents=True)
+    (nested / "support.py").write_text("x = 1\nbot = client.beta.assistants.create(model='m')\n")
+    assert find_assistants_api_calls(tmp_path).sites == (("app/agents/support.py", 2),)
 
 
 def test_bedrock_requires_agent_runtime_usage(tmp_path):
@@ -141,6 +169,12 @@ def test_no_detector_targets_a_choose_only_framework():
     )
     assert set(SUPPORTED_FRAMEWORKS) >= CHOOSE_ONLY_FRAMEWORKS
     assert {"anthropic", "openai", "openrouter", "custom"} <= CHOOSE_ONLY_FRAMEWORKS
+
+
+def test_every_detector_names_a_registry_key():
+    """``cmd_init`` looks a detected key up in ADAPTER_TEMPLATES, so a detector
+    whose key left the registry would crash ``gjallar init`` with KeyError."""
+    assert {name for name, _ in _DETECTORS} <= set(SUPPORTED_FRAMEWORKS)
 
 
 def test_openai_and_anthropic_deps_do_not_make_a_langgraph_project_ambiguous(tmp_path):
@@ -370,9 +404,9 @@ def test_deps_only_detection_skips_source_pass(tmp_path):
     (tmp_path / "requirements.txt").write_text(
         "google-adk>=0.2\nlanggraph>=0.2\ncrewai>=0.30\nopenai>=1.50\nboto3>=1.34\n"
     )
-    # Source has assistants + bedrock-agent-runtime usage. Should still
-    # contribute to detection since deps alone won't satisfy the openai-
-    # assistants + bedrock detectors (they require src signal too).
+    # Source has bedrock-agent-runtime usage, which the bedrock detector needs
+    # on top of the boto3 dep. The beta.threads line fires no detector any
+    # more: OpenAI shut the Assistants API down (find_assistants_api_calls).
     (tmp_path / "extra.py").write_text(
         "client.beta.threads.create()\nboto3.client('bedrock-agent-runtime')\n"
     )
@@ -381,7 +415,6 @@ def test_deps_only_detection_skips_source_pass(tmp_path):
         "google-adk",
         "langgraph",
         "crewai",
-        "openai-assistants",
         "bedrock",
     }
 
@@ -490,6 +523,48 @@ def test_cmd_init_refuses_to_guess_on_ambiguous_detection(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert "multiple frameworks detected" in out
     assert "google-adk" in out and "langgraph" in out
+
+
+def test_cmd_init_refuses_when_the_only_agent_is_the_assistants_api(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    (tmp_path / "assistant.py").write_text(
+        "from openai import AsyncOpenAI\n"
+        "client = AsyncOpenAI()\n"
+        "thread = await client.beta.threads.create()\n"
+    )
+    assert cli.cmd_init(_args()) == 1
+    assert not (tmp_path / "gjallar_deploy.py").exists()
+    out = capsys.readouterr().out
+    assert "assistant.py:3" in out
+    assert "2026-08-26" in out
+    assert "gjallar init --framework openai-agents" in out
+
+
+def test_cmd_init_wraps_the_live_framework_and_warns_about_dead_calls(
+    tmp_path, monkeypatch, capsys
+):
+    """Half-migrated: an Agents SDK agent beside leftover Assistants calls.
+    Before this change both detectors fired, and the ambiguity error offered
+    the dead key as a choice."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\nopenai-agents>=0.2\n")
+    (tmp_path / "old_assistant.py").write_text("client.beta.threads.create()\n")
+    assert cli.cmd_init(_args()) == 0
+    assert "Runner.run" in (tmp_path / "gjallar_deploy.py").read_text()
+    out = capsys.readouterr().out
+    assert "detected: openai-agents" in out
+    assert "old_assistant.py:1" in out
+    assert "multiple frameworks detected" not in out
+
+
+def test_cmd_init_explicit_framework_skips_the_assistants_scan(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("openai>=1.50\n")
+    (tmp_path / "assistant.py").write_text("client.beta.threads.create()\n")
+    assert cli.cmd_init(_args(framework="custom")) == 0
+    assert (tmp_path / "gjallar_deploy.py").exists()
+    assert "assistant.py:1" not in capsys.readouterr().out
 
 
 def test_cmd_init_does_not_report_multiple_frameworks_for_an_openai_dependency(

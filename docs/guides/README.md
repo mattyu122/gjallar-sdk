@@ -267,7 +267,7 @@ If you would rather not use the CLI, the
 ## Already Have an Agent on Another Framework?
 
 If your code already runs as a Google ADK / LangGraph / CrewAI / OpenAI
-Assistants / Bedrock / generic HTTP service, don't start over. One command
+Agents SDK / Bedrock / generic HTTP service, don't start over. One command
 generates a thin adapter file that imports your existing agent and adapts it
 to the Gjallar protocol:
 

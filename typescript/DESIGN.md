@@ -48,6 +48,7 @@ this document has a bug (fix it).
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too |
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts` |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `cli.py` (`_validate_framework_flag`, `_auto_detect_framework`), `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`. (0.31.0) Where the handler runs tools, the file also carries `ask(system, prompt)` — one plain call on the framework's own model client — wired as `evalLlm: evalLlmFrom(ask, actions)`; Python's templates do the same for theirs, and neither SDK gives one to a standalone brain or to `custom`. Every npm `ask` is async with an abort deadline on the whole call. Python's are too, except where the client is synchronous (Gemini for ADK, boto3 for Bedrock): those stay plain functions, which Python runs on the request's own thread, clear of the worker loop and thread pool its async task handlers share. Node has one event loop, so there is no such thread to keep them on |
+| `retired-frameworks.ts` | `_retired_frameworks.py` | the `--framework` keys `init` no longer accepts, and why: `openai-assistants` (OpenAI shut the Assistants API down on 2026-08-26), plus the refusal and warning for projects that still call it (`findAssistantsApiCalls` in `project-detection.ts`) |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
 | `index.ts` | `__init__.py` | re-export the public surface; `VERSION`, the same number as Python's `__version__` (checked by `../tests/test_version_parity.py`) |
 
@@ -145,9 +146,16 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks 2026-09-29)
 
 These are intentional and do not affect conformant Gjallar traffic:
+
+- **`--framework http` is explained only by Python.** Python removed it in
+  0.9.0, before this port existed, and still answers it with a migration
+  message; it was never a Node key, so Node gives the generic
+  unknown-framework line. `openai-assistants` is retired in both, with the
+  same facts and each ecosystem's own recipe (`prompt={"id": ...}` in
+  Python, `prompt: { promptId }` in Node).
 
 - **Self-evaluation verdicts: Python's rules, not CPython's limits.**
   `evaluation.ts` reads a model's reply by Python's rules wherever

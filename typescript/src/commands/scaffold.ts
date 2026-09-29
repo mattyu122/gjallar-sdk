@@ -28,7 +28,17 @@ import {
   isSupportedFramework,
 } from "../adapters.js";
 import type { FrameworkId } from "../adapters.js";
-import { detectFrameworks, detectWorkspaceSubprojects } from "../project-detection.js";
+import {
+  RETIRED_FRAMEWORKS,
+  assistantsApiError,
+  assistantsApiWarning,
+  retiredFrameworkError,
+} from "../retired-frameworks.js";
+import {
+  detectFrameworks,
+  detectWorkspaceSubprojects,
+  findAssistantsApiCalls,
+} from "../project-detection.js";
 import type { ProjectProfile, WorkspaceSubproject } from "../project-detection.js";
 
 const print = (line = ""): void => {
@@ -36,6 +46,13 @@ const print = (line = ""): void => {
 };
 
 const FRAMEWORK_CHOICES = SUPPORTED_FRAMEWORKS.join("|");
+
+/** Print a pre-formatted block between blank lines. */
+function printLines(lines: readonly string[]): void {
+  print();
+  for (const line of lines) print(line);
+  print();
+}
 
 // ---------------------------------------------------------------------------
 // Framework resolution
@@ -59,28 +76,6 @@ function printWorkspaceError(
   print();
   print(`    cd ${(subprojects[0] as WorkspaceSubproject).name}`);
   print(`    gjallar init`);
-  print();
-}
-
-/**
- * `openai-assistants` was retired from the Python SDK in 0.31.0: OpenAI shut
- * the Assistants API down on 2026-08-26, so an agent built on it fails every
- * task. It used to be listed as Python-only here; sending a Node operator to
- * `pip install` for it would point them at a dead agent. Mirrors the pip
- * `_print_openai_assistants_retired_error`.
- */
-function printAssistantsRetiredError(): void {
-  print();
-  print("  error: --framework openai-assistants was retired in 0.31.0.");
-  print();
-  print("     OpenAI shut the Assistants API down on 2026-08-26, so an agent");
-  print("     built on it fails every task. Migrate to one of:");
-  print();
-  print("     1. The OpenAI Agents SDK (@openai/agents), OpenAI's successor:");
-  print("          gjallar init --framework openai-agents");
-  print();
-  print("     2. A plain model call, with no agent of your own:");
-  print("          gjallar init --framework openai");
   print();
 }
 
@@ -109,6 +104,34 @@ function printPythonFrameworkError(
 }
 
 /**
+ * Check a framework key the operator typed, from `--framework` or the init
+ * prompt, and print why it is refused: retired, Python-only, or unknown.
+ * Returns the key, or 1. Port of Python's `_validate_framework_flag`, which
+ * serves both paths the same way.
+ */
+export function validateFrameworkKey(requested: string): FrameworkId | number {
+  const key = requested.toLowerCase();
+  if (RETIRED_FRAMEWORKS.has(key)) {
+    printLines(retiredFrameworkError(key));
+    return 1;
+  }
+  // An own-property check: a plain-object lookup would also match inherited
+  // names such as "constructor" and call them Python frameworks.
+  if (Object.prototype.hasOwnProperty.call(PYTHON_ONLY_FRAMEWORKS, key)) {
+    printPythonFrameworkError(key, PYTHON_ONLY_FRAMEWORKS[key] as string);
+    return 1;
+  }
+  if (!isSupportedFramework(key)) {
+    print(
+      `  error: unknown framework '${key}'. ` +
+        `Supported: ${SUPPORTED_FRAMEWORKS.join(", ")}`,
+    );
+    return 1;
+  }
+  return key;
+}
+
+/**
  * Decide which adapter template to use.
  *
  * `requested` is the `--framework` value (any table key, case-insensitive).
@@ -117,8 +140,9 @@ function printPythonFrameworkError(
  *   - a framework id when one was requested or unambiguously detected;
  *   - `null` when nothing was requested and nothing was detected — the caller
  *     picks its own fallback (`init` asks);
- *   - an exit code when we refuse to guess: unknown name, workspace root, or
- *     several frameworks detected at once.
+ *   - an exit code when we refuse to guess: unknown or retired name,
+ *     workspace root, several frameworks detected at once, or a project whose
+ *     only agent calls the retired Assistants API.
  *
  * Detection never yields a choose-only key (`anthropic`, `openai`, `custom`):
  * those have no detector, and this filters defensively should one ever grow
@@ -140,30 +164,20 @@ export function resolveFramework(
     }
   }
 
-  if (requested) {
-    const key = requested.toLowerCase();
-    if (key === "openai-assistants") {
-      printAssistantsRetiredError();
-      return 1;
-    }
-    const pythonName = PYTHON_ONLY_FRAMEWORKS[key];
-    if (pythonName !== undefined) {
-      printPythonFrameworkError(key, pythonName);
-      return 1;
-    }
-    if (!isSupportedFramework(key)) {
-      print(
-        `  error: unknown framework '${key}'. ` +
-          `Supported: ${SUPPORTED_FRAMEWORKS.join(", ")}`,
-      );
-      return 1;
-    }
-    return key;
-  }
+  if (requested) return validateFrameworkKey(requested);
 
   const detected = detectFrameworks(root).filter(
     (name): name is FrameworkId => isSupportedFramework(name) && !CHOOSE_ONLY_FRAMEWORKS.has(name),
   );
+  const deadCalls = findAssistantsApiCalls(root);
+  if (deadCalls.sites.length > 0 && detected.length === 0) {
+    // The only agent here calls an API OpenAI removed. Falling through to
+    // the framework prompt would scaffold a template around code that is
+    // already down, and hide that.
+    printLines(assistantsApiError(deadCalls));
+    return 1;
+  }
+  if (deadCalls.sites.length > 0) printLines(assistantsApiWarning(deadCalls));
   if (detected.length === 1) {
     const only = detected[0] as FrameworkId;
     print(`  detected: ${only}`);

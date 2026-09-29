@@ -8,7 +8,7 @@
  *
  * Port of the Python SDK's `adapters.py` + `_adapter_blocks.py`, retargeted at
  * the JavaScript ecosystem. The Python templates wrap Python frameworks (ADK,
- * CrewAI, the Assistants API, Bedrock); wrapping those from Node is
+ * CrewAI, Bedrock); wrapping those from Node is
  * meaningless, so the *structure* is ported — framework detection, a TODO'd
  * import of the operator's agent, a forwarding handler, an Action
  * scaffold, `publicUrl` from the environment — while the frameworks are the

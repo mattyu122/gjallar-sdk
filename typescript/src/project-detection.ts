@@ -40,7 +40,7 @@
  */
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 
 import { logger } from "./logger.js";
 
@@ -69,7 +69,18 @@ const SKIP_DIRS: ReadonlySet<string> = new Set([
 ]);
 
 /** Cap the source scan so detection stays fast on huge monorepos. */
-const MAX_SOURCE_FILES = 200;
+export const MAX_SOURCE_FILES = 200;
+
+/**
+ * Where a project still calls OpenAI's Assistants API: `[path relative to the
+ * project root, POSIX separators; 1-based line]`, in scan order. `truncated`
+ * means the file budget ran out first, so a short list is "not found in the
+ * files read", never "not there". Port of Python's `AssistantsApiScan`.
+ */
+export interface AssistantsApiScan {
+  readonly sites: readonly (readonly [string, number])[];
+  readonly truncated: boolean;
+}
 
 /**
  * Cap the manifest walk. Monorepos commonly nest agent projects 2-3 levels
@@ -209,6 +220,12 @@ function collectDeps(root: string): Set<string> {
 // Per-framework detectors
 // ---------------------------------------------------------------------------
 
+/** A line comment or JSDoc line; shared by import matching and the Assistants scan. */
+function isCommentLine(line: string): boolean {
+  const t = line.trimStart();
+  return t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
+}
+
 /**
  * Drop line comments before import matching so a commented-out
  * `// import { Agent } from "@mastra/core"` (or a package name mentioned in a
@@ -218,10 +235,7 @@ function collectDeps(root: string): Set<string> {
 function stripCommentLines(src: string): string {
   return src
     .split("\n")
-    .filter((line) => {
-      const t = line.trimStart();
-      return !(t.startsWith("//") || t.startsWith("*") || t.startsWith("/*"));
-    })
+    .filter((line) => !isCommentLine(line))
     .join("\n");
 }
 
@@ -370,6 +384,56 @@ export function detectFrameworks(root: string): string[] {
     const stronger = SUBSUMED_BY[name] ?? [];
     return !stronger.some((s) => fired.has(s));
   });
+}
+
+/**
+ * The Assistants surface of an `openai` client (`client.beta.threads`, ...).
+ * OpenAI shut the API down on 2026-08-26, so a match is dead code to report,
+ * not a framework to detect.
+ */
+const ASSISTANTS_API_USAGE_RE = /\bbeta\.(?:threads|assistants)\b/;
+
+/**
+ * Every non-comment line under `root` that calls OpenAI's Assistants API.
+ *
+ * Port of Python's `find_assistants_api_calls`: an `openai` dependency AND
+ * `beta.threads` / `beta.assistants` in source, recorded by line so `init` can
+ * tell the operator which code is down. Same walk and budget as
+ * {@link detectFrameworks}; any failure means "no signal".
+ */
+export function findAssistantsApiCalls(root: string): AssistantsApiScan {
+  let deps: Set<string>;
+  try {
+    deps = collectDeps(root);
+  } catch {
+    logger.debug(`init: dependency collection failed under ${root}`);
+    return { sites: [], truncated: false };
+  }
+  if (!deps.has("openai")) return { sites: [], truncated: false };
+
+  const sites: [string, number][] = [];
+  let truncated = false;
+  try {
+    let index = 0;
+    // One file past the budget tells "stopped early" from "read them all".
+    for (const path of iterSourceFiles(root, MAX_SOURCE_FILES + 1)) {
+      if (index === MAX_SOURCE_FILES) {
+        truncated = true;
+        break;
+      }
+      index += 1;
+      const text = safeReadText(path);
+      if (text === null) continue;
+      const rel = relative(root, path).split(sep).join("/");
+      text.split("\n").forEach((line, i) => {
+        if (!isCommentLine(line) && ASSISTANTS_API_USAGE_RE.test(line)) sites.push([rel, i + 1]);
+      });
+    }
+  } catch {
+    // Detection must never block `gjallar init`: keep what was found so far.
+    logger.debug(`init: assistants scan failed under ${root}`);
+  }
+  return { sites, truncated };
 }
 
 // ---------------------------------------------------------------------------

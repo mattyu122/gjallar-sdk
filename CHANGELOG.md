@@ -69,18 +69,26 @@ install hint. The provider-backed templates (`anthropic`, `openai`,
 model call, or an echo.
 
 **`openai-assistants` is retired.** OpenAI shut the Assistants API down on
-2026-08-26 — `/v1/threads` answers 404 — so the agent that template
-scaffolded failed every task. It gets no evaluator either: an evaluator on the
-still-live Chat Completions would have let that dead agent pass
-registration's self-evaluation probe, which its failing handler otherwise
-fails. `gjallar init --framework openai-assistants` now says so and names the
-successors, `openai-agents` (OpenAI's Agents SDK) or `openai` for a plain
-model call, as `--framework http` has since 0.9.0; a project that still calls
-`beta.threads` gets the same answer instead of the blank `custom` template.
-npm's `init` gives it too, where it used to call this a Python framework.
-BREAKING for scripts that pass `--framework openai-assistants`. A
-`gjallar_deploy.py` it already generated is left as it is, and fails as it
-already does.
+2026-08-26 — every `beta.threads` call the template made now answers 404 — so
+the agent it scaffolded could neither register nor finish a task. The key is
+gone from both SDKs. It gets no evaluator either: one on the still-live Chat
+Completions would have let that dead agent pass registration's
+self-evaluation probe, which its failing handler otherwise fails. Asking for
+it, with `--framework` or at the init prompt, explains the shutdown and the
+way forward: usually rebuild the assistant as a Prompt in the OpenAI
+dashboard and wrap it with `--framework openai-agents`
+(`Agent(name=..., prompt={"id": "pmpt_..."})`; in Node, `prompt: { promptId }`),
+otherwise `openai` or `custom`. `init` in a project whose only agent still
+calls `beta.threads` or `beta.assistants` stops and lists those calls by file
+and line; beside a live framework it lists them as a warning. Both SDKs keep
+the retired keys, `http` included, in one table (`_retired_frameworks.py`,
+`retired-frameworks.ts`). pip's `--framework` no longer carries argparse
+`choices`, which had answered every retired key with "invalid choice" before
+its explanation could run — `http`'s since 0.9.0 — so the flag is now
+checked by the validator before anything is written, case-insensitively as
+npm already did; `--help` lists the live keys as before. BREAKING for scripts
+that pass `--framework openai-assistants`. A `gjallar_deploy.py` it already
+generated is left as it is, and fails as it already does.
 
 **The coding-agent skill agrees.** Phase 4h of the gjallar-agent skill —
 which ships in both packages, and which `init` writes into your project for

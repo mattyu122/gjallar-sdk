@@ -434,7 +434,7 @@ if __name__ == "__main__":
 # scaffolded failed every task. ``gjallar init --framework openai-assistants``
 # and a project still calling ``beta.threads`` get an error naming the
 # successors (openai-agents, or openai for a plain model call); see
-# ``cli._print_openai_assistants_retired_error``.
+# ``gjallar._retired_frameworks``.
 
 
 BEDROCK_TEMPLATE = '''\
@@ -536,7 +536,7 @@ if __name__ == "__main__":
 # better options:
 #   * Mount Gjallar into your existing FastAPI app (one service, zero hop)
 #   * Implement the 2-route Gjallar spec in any language (no Python needed)
-# See ``docs/protocols/Gjallar-migration-http-shim.md`` for migration
+# See ``docs/protocols/GJALLAR-migration-http-shim.md`` for migration
 # recipes (Express, Go net/http, FastAPI router-mount).
 
 
