@@ -236,6 +236,23 @@ thread is still running it. Twenty simultaneous tasks against real crewai: no
 failures, no reply sent to the wrong customer. A file generated earlier keeps
 the old handler; regenerate it with `--out` and move the handler across.
 
+**npm: the `langchain` scaffold gives each conversation its own memory.** Its
+handler called `myAgent.invoke(message)` with no config, so LangChain had
+nothing to tell customers apart by: `RunnableWithMessageHistory` refused every
+call ("sessionId is required"), and a langchain v1 `createAgent` with a
+checkpointer threw on the missing `thread_id` from a background write nothing
+awaited, so the agent's Node process exited on its first message. The handler
+now takes `ctx` and passes `{ configurable: { sessionId: ctx.contextId,
+thread_id: ctx.contextId } }`, the two keys LangChain JS reads, as the
+langgraph template already did with `thread_id`. Against @langchain/core 1.2,
+@langchain/classic 1.0, @langchain/langgraph 1.4 and langchain 1.5, eight
+customers talking at once each heard only itself and remembered its first
+turn. A memory attached to the chain itself (`memory: new BufferMemory()` on a
+classic chain or AgentExecutor) is one memory for every customer, and no config
+can separate them; the generated comment now says so. A file generated earlier
+keeps the old handler: add `ctx` as its second parameter and pass the config
+as `invoke`'s second argument. pip has no plain LangChain template.
+
 **Every pip scaffold's import TODO asks for what its handler uses.** Three
 did not. `custom` wrote a live `from YOUR_MODULE import …` although its
 handler echoes until the operator writes one, so the untouched file stopped

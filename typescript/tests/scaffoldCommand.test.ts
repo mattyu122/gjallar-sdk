@@ -413,7 +413,7 @@ describe("renderAdapter", () => {
     expect(renderAdapter("mastra", ctx)).toContain("await myAgent.generate(message)");
     expect(renderAdapter("langgraph", ctx)).toContain("await myAgent.invoke(");
     expect(renderAdapter("langgraph", ctx)).toContain("thread_id: ctx.contextId");
-    expect(renderAdapter("langchain", ctx)).toContain("await myAgent.invoke(message)");
+    expect(renderAdapter("langchain", ctx)).toContain("await myAgent.invoke(message, config)");
     expect(renderAdapter("vercel-ai", ctx)).toContain("await generateText({");
     expect(renderAdapter("openai-agents", ctx)).toContain("await run(myAgent, message)");
     expect(renderAdapter("openai-agents", ctx)).toContain("result.finalOutput");
