@@ -72,6 +72,71 @@ def test_claude_agent_sdk_target_renders_and_collects_text():
     assert "TextBlock" in src
 
 
+def test_claude_agent_sdk_brain_runs_the_operators_options():
+    """The brain must run the operator's agent, not a stock Claude Code session.
+
+    A Claude Agent SDK agent is its ``ClaudeAgentOptions``: system prompt,
+    tools, MCP servers, model. The template had the operator import it as
+    ``my_agent`` and then called ``query(prompt=message)`` without it, so every
+    request ran Claude Code's defaults and none of that configuration.
+
+    Only the brain's ``query()`` is checked: another one in the file may rightly
+    build options of its own. And ``my_agent`` has to reach its ``options=``,
+    not be the whole expression, so the operator's options with a default
+    added still count as the operator's agent.
+    """
+    from gjallar.adapters import render_adapter_source
+
+    tree = ast.parse(
+        render_adapter_source(
+            "claude-agent-sdk",
+            name="Bella",
+            description="An agent",
+            capabilities=["reservations"],
+            industry="restaurant",
+            system_prompt=None,
+        )
+    )
+    define = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "define_agent"
+    )
+    brain = {kw.arg: kw.value for kw in define.keywords}["brain"]
+    handler = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == brain.id
+    )
+    calls = [
+        node
+        for node in ast.walk(handler)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "query"
+    ]
+    assert len(calls) == 1, [ast.unparse(call) for call in calls]
+    options = {kw.arg: kw.value for kw in calls[0].keywords}.get("options")
+    assert options is not None and any(
+        isinstance(node, ast.Name) and node.id == "my_agent" for node in ast.walk(options)
+    ), f"the brain runs a default session: {ast.unparse(calls[0])}"
+
+
+def test_claude_agent_sdk_import_todo_asks_for_its_options():
+    """The import TODO must ask for what the brain hands to ``query()``.
+
+    With no entry of its own the framework fell through to the ``custom``
+    block, "point this import at your existing agent", and the Claude Agent SDK
+    has no agent object to point at: its agent is a ``ClaudeAgentOptions``.
+    """
+    from gjallar.cli import _render_agent_import_block
+
+    block = _render_agent_import_block("claude-agent-sdk")
+    assert block != _render_agent_import_block("custom"), (
+        "claude-agent-sdk fell through to the custom import block; add its own "
+        "entry to _adapter_blocks._AGENT_IMPORT_FALLBACK_BLOCKS."
+    )
+    assert "ClaudeAgentOptions" in block
+
+
 def test_detect_claude_agent_sdk():
     from gjallar.project_detection import detect_frameworks
 

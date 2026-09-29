@@ -381,7 +381,7 @@ describe("renderAdapter", () => {
     expect(renderAdapter("openai-agents", ctx)).toContain("await run(myAgent, message)");
     expect(renderAdapter("openai-agents", ctx)).toContain("result.finalOutput");
     expect(renderAdapter("claude-agent-sdk", ctx)).toContain(
-      "for await (const msg of query({ prompt: message, options: myAgent }))",
+      "for await (const msg of query({ prompt: message, options: forCustomers(myAgent) }))",
     );
     expect(renderAdapter("claude-agent-sdk", ctx)).toContain('block.type === "text"');
     expect(renderAdapter("anthropic", ctx)).toContain('fetch("https://api.anthropic.com/v1/messages"');

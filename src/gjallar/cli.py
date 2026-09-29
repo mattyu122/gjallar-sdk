@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -531,6 +532,16 @@ def _warn_if_system_prompt_is_unused(
     )
 
 
+_REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _requirement_name(line: str) -> str | None:
+    """The project a requirements line names, normalised as pip compares names
+    (PEP 503), or ``None`` for a line naming none: blank, comment, ``-r``/option."""
+    match = _REQUIREMENT_NAME.match(line.strip())
+    return re.sub(r"[-_.]+", "-", match.group()).lower() if match else None
+
+
 def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     """Append ``pkg`` to ``root/requirements.txt`` if one exists and the pkg is missing.
 
@@ -543,14 +554,9 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     if not req.exists():
         return
     existing = req.read_text()
-    # Match pkg name regardless of version pin
-    lines = existing.splitlines()
-    base_names = {
-        line.split("==")[0].split(">=")[0].split("[")[0].strip().lower()
-        for line in lines
-        if line and not line.startswith("#")
-    }
-    if pkg.lower() in base_names:
+    # Match by project name, whatever the pin or spelling: pip reads
+    # "claude_agent_sdk==0.2.160" and "claude-agent-sdk>=0.2.158" as one package.
+    if _requirement_name(pkg) in {_requirement_name(line) for line in existing.splitlines()}:
         return
     trailing_nl = "" if existing.endswith("\n") else "\n"
     req.write_text(existing + trailing_nl + f"{pkg}\n")

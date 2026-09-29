@@ -216,6 +216,59 @@ conversation history *into the message text* before it reaches you, as a
 `[CONVERSATION HISTORY]` block. Handlers stay stateless. Use `ctx.context_id` as a
 cache key if you want per-conversation caching of your own.
 
+### Claude Agent SDK: a customer's message is text, not input to Claude Code
+
+The Claude Agent SDK runs Claude Code, and Claude Code reads a prompt the way
+it reads a person typing into it. At the SDK's defaults, `@/some/path` in a
+message puts that file's contents in the prompt before the model sees it — no
+tool is involved, so `tools=[]` does not stop it — and a message starting with
+`/name` runs your slash command `name`, shell lines included. The session also
+loads the Claude Code settings of whatever machine it runs on: the hooks, MCP
+servers and `CLAUDE.md` in that machine's `~/.claude` run and speak on every
+customer's task. The message is not only the customer's own words either:
+Gjallar puts the conversation history into it, so text quoted from anyone in
+the conversation arrives the same way.
+
+The generated handler runs every task on a copy of your options with two
+defaults added; a value you set yourself wins:
+
+| Option (pip / npm) | Added default | What it keeps out |
+|---|---|---|
+| `verbatim_prompts` / `verbatimPrompts` | on | file reads from `@path` and commands from `/name` in a message |
+| `setting_sources` / `settingSources` | `["project"]`, when you set none | this machine's `~/.claude` (its hooks, MCP servers, skills, `CLAUDE.md`) and the uncommitted `.claude/settings.local.json`; your project's `.claude/settings.json`, `CLAUDE.md`, skills and `.mcp.json` still load |
+
+What it costs, from Claude Code itself: a prompt delivered as written goes
+without the context Claude Code attaches at the start of a turn (nested
+`CLAUDE.md` and rules files, skill and tool listings) until the turn's first
+tool call, and an `@server:resource` MCP mention stays text. In pip the first
+default is always on, because `ClaudeAgentOptions` cannot tell a
+`verbatim_prompts=False` you wrote from its own default; change it in
+`for_customers()` if you must. In npm an explicit `verbatimPrompts: false` in
+your options is kept.
+
+It needs `claude-agent-sdk` 0.2.158 or later — `init` adds
+`claude-agent-sdk>=0.2.158` to `requirements.txt` unless the file already names
+the package, which it leaves as written, and an older version raises
+`TypeError` on the first task — or `@anthropic-ai/claude-agent-sdk` 0.3.280 or
+later, which `init` cannot check for you: an older one fails to compile in
+TypeScript and is silently ignored in JavaScript, leaving the file reads on.
+Those versions come with a Claude Code CLI that honours the option (2.1.248 or
+later). A CLI of your own choosing must be as new: the one your options name
+(`cli_path` / `pathToClaudeCodeExecutable`), or in pip the `claude` on your
+`PATH`, which the SDK runs when it has none bundled. An older CLI ignores the
+option, with a warning in pip's log and none in npm's.
+
+**No `for_customers()` / `forCustomers()` in your generated file?** It
+predates this, and upgrading gjallar does not change it: `init` never
+overwrites the file (`--force` would, and your edits would go with it). Copy
+the function from a freshly generated file and pass your options through it,
+or set both options on the object you pass yourself.
+
+What the scaffold does not decide for you: the tools you allow and your
+permission mode. Anything the agent can reach, a customer can ask it to use.
+`strict_mcp_config` / `strictMcpConfig` narrows MCP servers to the ones in
+your code, dropping your project's `.mcp.json` as well.
+
 ---
 
 ## 4 — Declare actions

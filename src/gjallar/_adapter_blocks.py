@@ -79,6 +79,13 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
         "#     from app.graph import workflow as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
+    "claude-agent-sdk": (
+        "# TODO (1 of 2): point this import at your ClaudeAgentOptions.\n"
+        "# Example:\n"
+        "#     from app.agent import options as my_agent\n"
+        "# No options of your own? Write my_agent = ClaudeAgentOptions() instead.\n"
+        "from YOUR_MODULE import YOUR_OPTIONS as my_agent  # noqa"
+    ),
     "crewai": (
         "# TODO (1 of 2): point this import at your CrewAI Crew instance.\n"
         "# Example:\n"

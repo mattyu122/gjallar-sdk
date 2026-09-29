@@ -1,3 +1,66 @@
+# Security — the Claude Agent SDK scaffold hands a customer's text to Claude Code as typed input
+
+Owner report 2026-09-29: unless verbatim prompts are on, Claude Code expands
+`@/path` in the prompt into that file's contents before the model sees it, even
+with `tools=[]`; the generated task handler (pip `query(prompt=message)`, npm
+`options: myAgent`) serves real customer tasks that way. Git is NOT authorised:
+implement, verify, stop. Coordination (peer session "Wire eval_llm into gjallar
+init scaffolds", integrating six sibling tasks into one release): no version
+bump and no versioned CHANGELOG heading (the paragraph goes in the report);
+built on main c8cead7 (0.31.0 and the openai-assistants retirement, both
+committed there mid-task); this change also does the sibling task "Pass the
+operator's options in the Python Claude scaffold" (same line).
+
+- [x] Reproduce end to end (scratch harness: real CLI 2.1.284 via SDK 0.2.161 /
+      0.3.284, mock Messages API, planted traps). Unfixed pip and npm scaffolds:
+      the secret file reached the model; user + project CLAUDE.md, skills and
+      commands reached it; user, project and local hooks and both MCP servers
+      ran; pip never passed the operator's options. Also found: a customer
+      message `/name` ran that project slash command's shell line.
+- [x] Decide the "consider" items by evidence: `setting_sources=["project"]`
+      when the operator set none (drops ~/.claude, ~/.claude.json MCP servers
+      and settings.local.json, keeps the agent's own project config);
+      `strict_mcp_config` stays the operator's (it would drop the project's own
+      .mcp.json); `[]` would drop the project CLAUDE.md.
+- [x] Tests first, RED: pip tests/test_claude_agent_sdk_scaffold.py (runs the
+      rendered handler against a stand-in SDK; 9 of 9 RED, "query() got no
+      options"), npm typescript/tests/claudeAgentSdkScaffold.test.ts (the
+      rendered JS, and the TS with types stripped; 6 RED, 10 green guards of
+      what npm already did). The duplicate-line test also exposed an old bug:
+      `claude_agent_sdk==0.2.160` got a second `claude-agent-sdk` appended.
+- [x] Both templates: `for_customers` / `forCustomers` merged under the
+      operator's options; pip passes `my_agent` at all; import TODO names the
+      options; pip requirement floor `claude-agent-sdk>=0.2.158`
+      (`_ensure_requirement` compares PEP 503 names, not whole specifiers)
+- [x] Guide 07 (the risk, what the scaffold does and costs, what an existing
+      file must change, the CLI a SDK version brings), npm README note,
+      DESIGN.md accepted deviation (pip cannot see an explicit
+      `verbatim_prompts=False`; the vendors find their CLI differently)
+- [x] Harness re-run on the fixed scaffolds, pre- and post-rebase: no secret,
+      no `~/.claude` context, no customer shell line, operator options used,
+      only the project's hooks and MCP. TS variant compiles against the real
+      0.3.284 types (untyped literal, typed Options, `{}`); against 0.2.117 it
+      fails with TS2353/TS2339 naming `verbatimPrompts`, as the docs say.
+- [x] Rebased onto main c8cead7 in a scratch clone first (two conflicts: the
+      template's import block, this file), then into the worktree; the
+      stand-ins gained the names 0.31.0 imports (`ResultMessage`,
+      `evalLlmFrom`)
+- [x] Gates on c8cead7: pytest 1010, ruff clean, tsc 0, vitest 895, build 0
+- [x] Review round (security + code/parity reviewers, both approve, no
+      critical/high): acted on the CLI-fallback caveat, the TS comment that
+      said "ignore" where TypeScript fails to compile, and the missing check
+      that verbatim stays on beside explicit setting sources (mutation-checked:
+      coupling the two now fails 3 pip and 6 npm cases)
+- [x] Compose with the sibling "operator's options" patch (worktree
+      peaceful-hamilton-779a5c): take this template, docstring and import
+      TODO (theirs says to delete `options=my_agent`, which would drop the
+      defaults; both add a `claude-agent-sdk` dict key, which ruff flags as
+      F601), keep their tests. Checked on c8cead7 with this patch plus only
+      their tests: pytest 1012, tsc 0, vitest 898, their 2 + 3 cases green.
+- [x] cross_check.py from the gjallar-api venv: "OK — npm gjallar-sdk is
+      wire-aligned" (no wire shape changed)
+- [ ] Owner: version bump (asked for; the integrator asked every task not to)
+
 # 0.31.0 — `gjallar init` answers self-evaluation in every tool-running scaffold
 
 Owner request 2026-09-29: 0.30.0 shipped `eval_llm_from` and docs saying a

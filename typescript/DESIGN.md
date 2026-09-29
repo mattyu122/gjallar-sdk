@@ -278,6 +278,26 @@ These are intentional and do not affect conformant Gjallar traffic:
   escaping). Two residual gaps remain, both requiring non-conformant input in a
   textless message: V8 reorders integer-like object keys before parse, and JS
   cannot re-emit a float `1.0` as `1.0`. See `src/pyjson.ts`.
+- **Claude Agent SDK scaffold: an explicit `verbatimPrompts: false` is kept
+  here, not in Python.** Both scaffolds run every task on a copy of the
+  operator's options with verbatim prompts on and `settingSources`
+  `["project"]` where the operator set none (why: guide 07, "Claude Agent
+  SDK"). An omitted option is `undefined` here, so `forCustomers()` keeps a
+  `false` the operator wrote. Python's `ClaudeAgentOptions.verbatim_prompts`
+  defaults to `False`, the same value as one written by hand, so
+  `for_customers()` always turns it on and its opt-out is that line of the
+  generated file. `setting_sources` defaults to `None`, so both keep an
+  explicit value, `[]` included. The version floor differs in form: pip's
+  `requirements.txt` line is `claude-agent-sdk>=0.2.158` (older has no such
+  option and raises `TypeError`), while npm's `init` records package names
+  only, so 0.3.280 is stated in the file's header; with an older SDK the
+  TypeScript file fails to compile and the JavaScript one ignores the option.
+  The two vendor SDKs also find their CLI differently, and neither scaffold
+  can change it: npm runs its bundled binary or throws, while pip, with none
+  bundled, runs the `claude` on `PATH` and only warns when it predates 2.1.248
+  and so ignores the option. A CLI the operator names (`cli_path` /
+  `pathToClaudeCodeExecutable`) is theirs to keep current in both; guide 07
+  says so.
 
 ### Concurrency model (server.py port note)
 Python bounds a threadpool; Node is a single-threaded event loop, so the

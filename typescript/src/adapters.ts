@@ -96,6 +96,8 @@ interface AdapterSpec {
   header: readonly string[];
   /** Framework import lines placed above the operator's agent import. */
   imports: readonly string[];
+  /** Type-only framework imports, emitted in the TypeScript variant only. */
+  typeImports?: readonly string[];
   /**
    * The operator's own agent import, or `null` for a standalone template
    * (`anthropic`, `openai`) where there is no existing agent: the file IS the
@@ -111,10 +113,11 @@ interface AdapterSpec {
   /** `true` when the handler takes (and uses) the `ctx` argument. */
   usesContext: boolean;
   /**
-   * Module-level declarations placed between the imports and the handler
-   * (API key check, system prompt). Only standalone templates have one.
+   * Module-level declarations placed between the imports and the handler:
+   * the standalone templates' API key check and system prompt, the Claude
+   * Agent SDK template's `forCustomers()`.
    */
-  prelude?(name: string): readonly string[];
+  prelude?(name: string, lang: ProjectLang): readonly string[];
   /**
    * The handler body. Returns lines already indented two spaces. `lang` lets a
    * template add a TypeScript cast where the framework's return shape is
@@ -401,9 +404,12 @@ const CLAUDE_AGENT_SDK: AdapterSpec = {
   header: [
     "Wraps the Claude Agent SDK's one-shot `query()` so it speaks Gjallar.",
     "`myAgent` is your Options object (system prompt, allowed tools, model);",
-    "delete the `options` line below if your project does not configure one.",
+    "every task runs on a copy that `forCustomers()` below makes fit for a",
+    "customer's text. With no Options of your own, replace the import with",
+    "`const myAgent = {};`. Needs @anthropic-ai/claude-agent-sdk 0.3.280 or later.",
   ],
   imports: ['import { query } from "@anthropic-ai/claude-agent-sdk";'],
+  typeImports: ['import type { Options } from "@anthropic-ai/claude-agent-sdk";'],
   agentImport: {
     target: "your existing Claude Agent SDK options",
     example: 'import { options as myAgent } from "./src/agent.js";',
@@ -411,10 +417,30 @@ const CLAUDE_AGENT_SDK: AdapterSpec = {
   },
   envKey: null,
   usesContext: false,
+  prelude: (_name, lang) => [
+    ...docComment(["A copy of your options for a customer's message, with two defaults."]),
+    lang === "ts"
+      ? "function forCustomers(options: Options): Options {"
+      : "function forCustomers(options) {",
+    "  return {",
+    "    ...options,",
+    '    // Without it, "@/any/path" in a message puts that file in the prompt and',
+    '    // a message starting with "/" runs your slash command. A value you set',
+    lang === "ts"
+      ? "    // yourself wins. With an SDK before 0.3.280 this line does not compile."
+      : "    // yourself wins. SDK versions before 0.3.280 silently ignore it.",
+    "    verbatimPrompts: options.verbatimPrompts ?? true,",
+    "    // Unless you chose: your project's own .claude/settings.json, CLAUDE.md,",
+    "    // skills and .mcp.json, not this machine's ~/.claude (its hooks, MCP",
+    "    // servers and CLAUDE.md) or the uncommitted .claude/settings.local.json.",
+    '    settingSources: options.settingSources ?? ["project"],',
+    "  };",
+    "}",
+  ],
   body: (lang) => [
     "  // Stream the one-shot query and collect the assistant's text blocks.",
     `  const parts${lang === "ts" ? ": string[]" : ""} = [];`,
-    `  for await (const msg of query({ prompt: message, options: ${AGENT_BINDING} })) {`,
+    `  for await (const msg of query({ prompt: message, options: forCustomers(${AGENT_BINDING}) })) {`,
     '    if (msg.type !== "assistant") continue;',
     "    for (const block of msg.message.content) {",
     '      if (block.type === "text") parts.push(block.text);',
@@ -835,9 +861,15 @@ export function renderAdapter(framework: FrameworkId, ctx: AdapterContext): stri
       `  3. run it, then \`gjallar verify <url>\` and \`gjallar publish\``,
     ]),
     [`// agent: ${slugify(ctx.name)}`],
-    ['import { pathToFileURL } from "node:url";', "", ...renderSdkImports(spec, lang), ...spec.imports],
+    [
+      'import { pathToFileURL } from "node:url";',
+      "",
+      ...renderSdkImports(spec, lang),
+      ...spec.imports,
+      ...(lang === "ts" ? (spec.typeImports ?? []) : []),
+    ],
     ...(spec.agentImport === null ? [] : [[renderAgentImportBlock(framework, lang)]]),
-    ...(spec.prelude === undefined ? [] : [spec.prelude(ctx.name)]),
+    ...(spec.prelude === undefined ? [] : [spec.prelude(ctx.name, lang)]),
     [
       ...docComment([
         spec.agentImport === null

@@ -199,10 +199,14 @@ ADAPTER_TEMPLATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     # Assistants API down on 2026-08-26. The CLI answers the flag, and a
     # project still calling ``beta.threads``, with the successors.
     "openai-agents": (OPENAI_AGENTS_TEMPLATE, "gjallar_deploy.py", ("openai-agents",)),
+    # 0.2.158 added the verbatim_prompts option the handler sets. The floor is
+    # what upgrades an install that predates it: an unpinned line leaves it be.
+    # A line the operator already has is kept as written; a pin below 0.2.158
+    # raises TypeError on the first task rather than running without it.
     "claude-agent-sdk": (
         CLAUDE_AGENT_SDK_TEMPLATE,
         "gjallar_deploy.py",
-        ("claude-agent-sdk",),
+        ("claude-agent-sdk>=0.2.158",),
     ),
     "bedrock": (BEDROCK_TEMPLATE, "gjallar_deploy.py", ("boto3",)),
     # NOTE: the empty deps tuples below are deliberate. The brain is gjallar's

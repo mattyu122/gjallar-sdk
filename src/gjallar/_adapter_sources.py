@@ -619,15 +619,17 @@ if __name__ == "__main__":
 CLAUDE_AGENT_SDK_TEMPLATE = '''\
 """Gjallar deployment adapter for a Claude Agent SDK agent.
 
-Wraps the claude_agent_sdk one-shot ``query()`` so it speaks Gjallar. If your
-project configures a ``ClaudeAgentOptions`` (system prompt, tools), pass it to
-``query(prompt=message, options=my_agent)`` below.
+Wraps the claude_agent_sdk one-shot ``query()`` so it speaks Gjallar.
+``my_agent`` is your ``ClaudeAgentOptions`` (system prompt, tools, model);
+every task runs on a copy that ``for_customers()`` below makes fit for a
+customer's text. Needs claude-agent-sdk 0.2.158 or later.
 """
 # agent: {name_slug}
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import os
 
 from gjallar import Action, define_agent, eval_llm_from
@@ -642,10 +644,26 @@ from claude_agent_sdk import (
 {agent_import_block}
 
 
+def for_customers(options: ClaudeAgentOptions) -> ClaudeAgentOptions:
+    """A copy of your options for a customer's message, with two defaults."""
+    sources = options.setting_sources
+    return dataclasses.replace(
+        options,
+        # Without it, "@/any/path" in a message puts that file in the prompt and
+        # a message starting with "/" runs your slash command. Always on here:
+        # ClaudeAgentOptions cannot tell a False you wrote from its default.
+        verbatim_prompts=True,
+        # Unless you chose: your project's own .claude/settings.json, CLAUDE.md,
+        # skills and .mcp.json, not this machine's ~/.claude (its hooks, MCP
+        # servers and CLAUDE.md) or the uncommitted .claude/settings.local.json.
+        setting_sources=["project"] if sources is None else sources,
+    )
+
+
 async def handler(message: str, ctx) -> str:
     """Stream the one-shot query and collect the assistant's text reply."""
     parts: list[str] = []
-    async for msg in query(prompt=message):
+    async for msg in query(prompt=message, options=for_customers(my_agent)):
         if isinstance(msg, AssistantMessage):
             for block in msg.content:
                 if isinstance(block, TextBlock):

@@ -40,6 +40,17 @@ npx gjallar init --framework anthropic   # empty directory → whole project
 npx gjallar init                         # existing project → adapter + what is missing
 ```
 
+With `claude-agent-sdk`, every task runs on a copy of your Claude Agent SDK
+options with `verbatimPrompts` on and `settingSources: ["project"]` wherever
+you set neither. At the SDK's defaults, `@/some/path` in a customer's message
+puts that file's contents in the prompt, `/name` runs your slash command, and
+the machine's own `~/.claude` hooks and MCP servers run on the task. It needs
+`@anthropic-ai/claude-agent-sdk` 0.3.280 or later: with an older one a
+TypeScript project fails to compile and a JavaScript one ignores the option,
+as does a Claude Code CLI older than 2.1.248 named by
+`pathToClaudeCodeExecutable`. A file generated before this has no
+`forCustomers()`, and `init` does not overwrite it: add one by hand.
+
 **By hand.** `serve()` is the shorthand for the same two endpoints. It stays a
 public API; no scaffold writes it.
 

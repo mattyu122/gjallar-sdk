@@ -94,6 +94,28 @@ at a model the project already uses, and add one only where there is none —
 and that `gjallar verify` cannot catch a wrong eval model. The site's copy of
 the prompt (gjallar-web's `agentPrompt.ts`) follows it.
 
+**The Claude Agent SDK scaffold stops handing customers your machine.**
+Claude Code reads a prompt as typed input: unless verbatim prompts are on, an
+`@/any/path` in a customer's message put that file's contents in front of the
+model, and a message starting with `/` ran that project's slash command —
+shell lines included. It also loaded this machine's `~/.claude`: its hooks,
+MCP servers and CLAUDE.md. And the pip scaffold never used your options at
+all: it imported your `ClaudeAgentOptions` as `my_agent`, then called
+`query(prompt=message)` without them, so every task ran a default Claude Code
+session (npm always passed them). Both handlers now run every task on a copy
+of your options from `for_customers()` / `forCustomers()`: verbatim prompts
+on, and `setting_sources` `["project"]` unless you chose — your project's own
+settings, CLAUDE.md, skills and `.mcp.json`, not `~/.claude` or the
+uncommitted `settings.local.json`. npm keeps a `verbatimPrompts: false` you
+wrote; Python cannot tell one from the default, so its opt-out is that line
+of the file (`typescript/DESIGN.md`). The import TODO asks for your options,
+with `ClaudeAgentOptions()` / `{}` if you have none. pip's requirements line
+is `claude-agent-sdk>=0.2.158`, the release that added the option (older
+raises `TypeError`); npm's header names 0.3.280. requirements.txt matching now
+compares package names as pip does, so `claude_agent_sdk==0.2.160` no longer
+gets a second line appended. A `gjallar_deploy.py` generated earlier still
+has all of this: guide 07 says what to change.
+
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword
 now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.
