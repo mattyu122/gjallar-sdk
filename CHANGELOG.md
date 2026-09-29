@@ -198,6 +198,21 @@ thread is still running it. Twenty simultaneous tasks against real crewai: no
 failures, no reply sent to the wrong customer. A file generated earlier keeps
 the old handler; regenerate it with `--out` and move the handler across.
 
+**Every pip scaffold's import TODO asks for what its handler uses.** Three
+did not. `custom` wrote a live `from YOUR_MODULE import …` although its
+handler echoes until the operator writes one, so the untouched file stopped
+at start-up on `ModuleNotFoundError: No module named 'YOUR_MODULE'`; the
+import is now commented out, as npm's always was, and the file runs as
+generated. `bedrock` asked for "your Bedrock AgentCore config" through an
+import the file never read — the handler invokes the agent
+`BEDROCK_AGENT_ID` names — so its TODO is now that variable, with no import.
+`openai-agents` had no block of its own and got `custom`'s "your existing
+agent"; it now asks for your OpenAI Agents SDK agent, as npm does. New tests
+in both packages hold every template to it: a live `my_agent` import must be
+read by the task handler, not only by `ask()`, and a template that reads
+`my_agent` must import it. The quickstart, README and guide 07 say what the
+file now does.
+
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword
 now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.

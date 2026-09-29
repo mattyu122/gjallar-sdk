@@ -288,6 +288,8 @@ After `init`:
 
 1. Open the generated `gjallar_deploy.py`.
 2. Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real import.
+   `custom` writes it commented out, since its handler echoes until you
+   write one; `bedrock` has none: export `BEDROCK_AGENT_ID` instead.
 3. If your framework's handler runs tools — every row above but the three
    provider rows and `custom` — the file also defines `ask()`, one plain model
    call with no tools, passed as `eval_llm` so Gjallar's "can you do this?"

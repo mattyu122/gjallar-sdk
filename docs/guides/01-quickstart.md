@@ -213,8 +213,7 @@ long comment blocks, which are trimmed here):
 """Gjallar deployment adapter — custom.
 
 Fill in the handler body. Anything works: call an LLM directly, drive a
-framework, hit an internal service, etc. Must return a string — or
-need_input(...) when a required detail is missing.
+framework, hit an internal service, etc. Must return a string.
 """
 # agent: my-agent
 from __future__ import annotations
@@ -226,10 +225,11 @@ from gjallar import Action, define_agent
 # (~10 lines of import bootstrap, so that `from agent import ...` resolves
 #  whether the file is run directly, as a module, or from Docker.)
 
-# TODO (1 of 2): point this import at your existing agent.
+# TODO (1 of 2): point this import at your existing agent, uncomment
+# it, and call it from handler() below.
 # Example:
 #     from app.my_agent import agent as my_agent
-from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa
+# from YOUR_MODULE import YOUR_AGENT_VAR as my_agent
 
 
 async def handler(message: str, ctx) -> str:
@@ -258,18 +258,19 @@ agent = define_agent(
     public_url=os.environ.get("GJALLAR_PUBLIC_URL"),
     actions=actions,
     brain=handler,
+    auto_needs=True,
 )
 
 if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-> ⚠️ **This file does not run as written.** `TODO (1 of 2)` is not a comment —
-> the `from YOUR_MODULE import YOUR_AGENT_VAR` under it is a real import, so `python
-> gjallar_deploy.py` raises `ModuleNotFoundError: No module named
-> 'YOUR_MODULE'` until you point it at your own code — or delete it, if your
-> handler calls nothing you need to import. Step 3 is that edit. Do it before
-> Step 4.
+The file runs as written: until Step 3, its handler echoes the message back,
+so `python gjallar_deploy.py` starts a working (if unhelpful) agent. The
+import under `TODO (1 of 2)` is commented out for that reason. The framework
+templates write theirs live, because their handler calls your agent from the
+first task, and those files stop on `ModuleNotFoundError: No module named
+'YOUR_MODULE'` until you make that edit.
 
 `public_url` is what turns signature checking from warn into strict; the SDK
 reads `GJALLAR_PUBLIC_URL` itself whenever no explicit `public_url` is passed,
@@ -279,9 +280,9 @@ so a hand-written `serve()` script picks it up too.
 
 ## Step 3 — Wire up your agent
 
-**Two edits, and the file will not import until you have made the first.**
-Replace the `from YOUR_MODULE import YOUR_AGENT_VAR` line with your real
-import (or delete it), then replace the `handler` body with whatever calls
+**Two edits.** Point the commented-out `from YOUR_MODULE import
+YOUR_AGENT_VAR` line at your real import and uncomment it (skip it if your
+handler imports nothing), then replace the `handler` body with whatever calls
 your agent.
 
 ```python

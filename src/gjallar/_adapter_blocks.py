@@ -92,17 +92,29 @@ _AGENT_IMPORT_FALLBACK_BLOCKS: dict[str, str] = {
         "#     from app.crew import support_crew as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
-    "bedrock": (
-        "# TODO (1 of 2): point this import at your Bedrock AgentCore config.\n"
+    "openai-agents": (
+        "# TODO (1 of 2): point this import at your existing OpenAI Agents SDK agent.\n"
         "# Example:\n"
-        "#     from app.config import bedrock_agent as my_agent\n"
+        "#     from app.agents import triage_agent as my_agent\n"
         "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
     ),
+    # The handler invokes the agent BEDROCK_AGENT_ID names; there is no Python
+    # object to import, so the edit is the environment, as for the provider
+    # targets below.
+    "bedrock": (
+        "# TODO (1 of 2): export BEDROCK_AGENT_ID (and BEDROCK_AGENT_ALIAS_ID\n"
+        "# unless you use the test alias) before running this file. Nothing to\n"
+        "# import: the handler below invokes the Bedrock agent that id names."
+    ),
+    # Commented out, as npm's is: the handler echoes until the operator
+    # writes one, so a live placeholder would stop an otherwise runnable file
+    # at import with nothing yet to point it at.
     "custom": (
-        "# TODO (1 of 2): point this import at your existing agent.\n"
+        "# TODO (1 of 2): point this import at your existing agent, uncomment\n"
+        "# it, and call it from handler() below.\n"
         "# Example:\n"
         "#     from app.my_agent import agent as my_agent\n"
-        "from YOUR_MODULE import YOUR_AGENT_VAR as my_agent  # noqa"
+        "# from YOUR_MODULE import YOUR_AGENT_VAR as my_agent"
     ),
     # The provider-backed targets (SYSTEM_PROMPT_FRAMEWORKS in adapters.py)
     # have NO existing agent to import — the brain is gjallar's own claude()

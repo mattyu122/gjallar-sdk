@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import pathlib
+import runpy
+import sys
 import tempfile
 
 import pytest
@@ -267,3 +270,117 @@ def test_openrouter_is_not_auto_detected():
         'KEY = os.environ["OPENROUTER_API_KEY"]\n'
     )
     assert detect_frameworks(d) == []
+
+
+# --- The operator's agent import ----------------------------------------------
+
+
+def _scaffold_source(framework: str) -> str:
+    """The file ``gjallar init --framework <framework>`` writes."""
+    from gjallar.adapters import render_adapter_source
+
+    return render_adapter_source(
+        framework,
+        name="Bella",
+        description="An agent",
+        capabilities=["reservations"],
+        industry="restaurant",
+        system_prompt=None,
+    )
+
+
+def _imports_my_agent(tree: ast.Module) -> bool:
+    """Whether a live import binds ``my_agent``; a commented-out one is not in the tree."""
+    return any(
+        (alias.asname or alias.name) == "my_agent"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in node.names
+    )
+
+
+def _where_my_agent_is_read(tree: ast.Module) -> set[str]:
+    """The top-level function reading ``my_agent``, or ``"<module>"`` for a
+    top-level statement: google-adk builds its Runner there, once."""
+    return {
+        stmt.name if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) else "<module>"
+        for stmt in tree.body
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.Name) and node.id == "my_agent" and isinstance(node.ctx, ast.Load)
+    }
+
+
+def test_every_framework_has_its_own_import_block():
+    """A framework with no entry got ``custom``'s "point this import at your
+    existing agent", and nothing said so: openai-agents and claude-agent-sdk
+    both shipped that way. An entry a removed framework left behind is dead
+    text."""
+    from gjallar._adapter_blocks import _AGENT_IMPORT_FALLBACK_BLOCKS
+
+    assert set(_AGENT_IMPORT_FALLBACK_BLOCKS) == set(ADAPTER_TEMPLATES)
+
+
+@pytest.mark.parametrize("framework", sorted(ADAPTER_TEMPLATES))
+def test_the_agent_the_operator_imports_is_the_one_tasks_run_on(framework):
+    """A live ``my_agent`` import is an edit the file will not start without,
+    so the file must use what it imports — on a task, not only in ``ask()``,
+    which answers Gjallar's self-evaluation and never a task.
+
+    bedrock invokes the agent its environment names, custom echoes until the
+    operator writes a handler, and claude-agent-sdk called ``query()`` without
+    its options: each made the operator point the import at something, then
+    never read it.
+    """
+    tree = ast.parse(_scaffold_source(framework))
+    if _imports_my_agent(tree):
+        assert _where_my_agent_is_read(tree) - {"ask"}, (
+            f"{framework} imports my_agent but no task ever reaches it"
+        )
+
+
+@pytest.mark.parametrize("framework", sorted(ADAPTER_TEMPLATES))
+def test_a_scaffold_that_reads_the_agent_imports_it(framework):
+    """The converse, and the reason the placeholder import is live at all: a
+    file that needs the agent stops at start-up on ``YOUR_MODULE`` rather than
+    answering its first task with ``NameError: my_agent``. A commented-out
+    import, custom's, is right only where nothing reads ``my_agent``."""
+    tree = ast.parse(_scaffold_source(framework))
+    if _where_my_agent_is_read(tree):
+        assert _imports_my_agent(tree), f"{framework} reads my_agent but never imports it"
+
+
+def test_an_unedited_custom_scaffold_starts_and_echoes(tmp_path, monkeypatch):
+    """custom's handler echoes until the operator writes one, so the file must
+    run as generated. Its placeholder import was live and raised
+    ``ModuleNotFoundError: No module named 'YOUR_MODULE'`` before there was
+    anything to point it at; the npm scaffold has always commented it out."""
+    entry = tmp_path / "gjallar_deploy.py"
+    entry.write_text(_scaffold_source("custom"))
+    # The file's import bootstrap puts its own directory on sys.path.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    scaffold = runpy.run_path(str(entry))  # not as __main__, so it does not serve
+
+    assert asyncio.run(scaffold["handler"]("hello", None)) == "You said: hello"
+
+
+def test_bedrock_import_todo_is_the_agent_id_it_invokes():
+    """The handler invokes the agent ``BEDROCK_AGENT_ID`` names, so that id is
+    the edit, and there is no Python object to import. The TODO asked for
+    "your Bedrock AgentCore config" through a live placeholder import the file
+    never read."""
+    from gjallar.cli import _render_agent_import_block
+
+    block = _render_agent_import_block("bedrock")
+    assert "TODO (1 of 2)" in block
+    assert "BEDROCK_AGENT_ID" in block
+    assert "YOUR_MODULE" not in block
+    ast.parse(block)
+
+
+def test_openai_agents_import_todo_asks_for_an_openai_agents_sdk_agent():
+    """With no entry of its own the framework fell through to ``custom``'s
+    "your existing agent"; npm's names the OpenAI Agents SDK agent."""
+    from gjallar.cli import _render_agent_import_block
+
+    assert "OpenAI Agents SDK agent" in _render_agent_import_block("openai-agents")

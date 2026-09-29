@@ -193,10 +193,11 @@ Re-running is a no-op.
 
 ## 3 — Wire the handler
 
-The generated file has exactly one line you must change:
+The generated file has two lines to change: the import, which `custom`
+writes commented out, and the handler's return.
 
 ```python
-from agent import run as my_agent          # was: from YOUR_MODULE import YOUR_AGENT_VAR
+from agent import run as my_agent          # was: # from YOUR_MODULE import YOUR_AGENT_VAR as my_agent
 
 
 async def handler(message: str, ctx) -> str:
