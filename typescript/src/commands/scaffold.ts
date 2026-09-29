@@ -1,40 +1,34 @@
 /**
- * The scaffolding pieces `gjallar init` is built from.
+ * The two things `gjallar init` takes from here: which adapter template to
+ * use, and how to install the packages that template imports.
  *
- * Port of the Python SDK's `cmd_init` helpers (see `../src/gjallar/cli.py`),
- * retargeted at the Node ecosystem. This file was `wrap.ts` and backed a second
- * command of that name; 0.23.0 removed the command and kept the machinery,
- * which `init` had already been sharing.
+ * `resolveFramework` checks an explicit `--framework`; without one it refuses
+ * a workspace root and otherwise detects the framework from the project. It
+ * ports pip's `_validate_framework_flag` and `_auto_detect_framework` (see
+ * `../src/gjallar/cli.py`). `installCommand` spells the install line for the
+ * project's own package manager. `init.ts` owns the command, the project files
+ * and the next-steps banner that prints that line.
  *
- * What lives here: the workspace check, framework resolution, metadata
- * collection and the install-command helper — everything `init` needs before
- * it renders. `init.ts` owns the command itself and the project files.
+ * This file was `wrap.ts`, home of `gjallar wrap` until 0.22.0 folded that
+ * command into `init`; 0.23.0 removed the name and renamed the file. What
+ * remains is the part `init` uses.
  *
- * Deviation from Python, deliberate: **no dependency file is edited.** Python
- * appends to `requirements.txt` when one exists. Hand-editing `package.json`
- * means inventing a semver range and desynchronising the lockfile, so we print
- * the exact install command for the project's package manager instead.
+ * Deviation from Python, deliberate: **the framework's packages are not
+ * written into the dependency file.** Python appends them to
+ * `requirements.txt`. `init` adds only this SDK to `package.json`, whose range
+ * it knows; writing in someone else's package means inventing a semver range
+ * for it, so the next steps print the install command and let the package
+ * manager choose one.
  */
 
-import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-
 import {
-  ADAPTER_BASENAME,
-  ADAPTER_TEMPLATES,
   CHOOSE_ONLY_FRAMEWORKS,
   PYTHON_ONLY_FRAMEWORKS,
   SUPPORTED_FRAMEWORKS,
   isSupportedFramework,
-  renderAdapter,
 } from "../adapters.js";
 import type { FrameworkId } from "../adapters.js";
-import { entryRunCommand } from "../templates.js";
-import {
-  detectFrameworks,
-  detectWorkspaceSubprojects,
-  inspectProject,
-} from "../project-detection.js";
+import { detectFrameworks, detectWorkspaceSubprojects } from "../project-detection.js";
 import type { ProjectProfile, WorkspaceSubproject } from "../project-detection.js";
 
 const print = (line = ""): void => {
@@ -42,30 +36,6 @@ const print = (line = ""): void => {
 };
 
 const FRAMEWORK_CHOICES = SUPPORTED_FRAMEWORKS.join("|");
-
-
-export interface WrapArgs {
-  /** `--framework` — skip auto-detection. */
-  framework?: string | null;
-  /** `--name` / `--description` / `--capabilities` / `--industry`. */
-  name?: string | null;
-  description?: string | null;
-  /** Comma-separated capability ids. */
-  capabilities?: string | null;
-  industry?: string | null;
-  /** `--out` — output path (default `gjallar_deploy.<ext>` in the project). */
-  out?: string | null;
-  /** `--force` — overwrite the output file if it exists. */
-  force?: boolean;
-  /** `--dry-run` — print the adapter, write nothing. */
-  dryRun?: boolean;
-  /** `--yes` — never prompt; take every default. */
-  yes?: boolean;
-  /** Project root. Defaults to `process.cwd()`. */
-  cwd?: string;
-  /** Injected prompt, for tests and for hosts that own their own IO. */
-  prompt?: (question: string, fallback: string) => Promise<string>;
-}
 
 // ---------------------------------------------------------------------------
 // Framework resolution
@@ -93,11 +63,6 @@ function printWorkspaceError(
 }
 
 /**
- * Framework names that only exist in the Python SDK. Operators copying a
- * command out of the Python docs get a specific answer rather than a flat
- * "unknown framework" that hides *why* the name is missing.
- */
-/**
  * `openai-assistants` was retired from the Python SDK in 0.31.0: OpenAI shut
  * the Assistants API down on 2026-08-26, so an agent built on it fails every
  * task. It used to be listed as Python-only here; sending a Node operator to
@@ -119,6 +84,11 @@ function printAssistantsRetiredError(): void {
   print();
 }
 
+/**
+ * Framework names that only exist in the Python SDK. Operators copying a
+ * command out of the Python docs get a specific answer rather than a flat
+ * "unknown framework" that hides *why* the name is missing.
+ */
 function printPythonFrameworkError(
   requested: string,
   pythonName: string,
@@ -211,155 +181,11 @@ export function resolveFramework(
 }
 
 // ---------------------------------------------------------------------------
-// Metadata
+// Install command
 // ---------------------------------------------------------------------------
-
-export interface WrapMetadata {
-  name: string;
-  description: string;
-  capabilities: string[];
-  industry: string;
-}
-
-/** `@acme/support-agent` → `Support Agent`; a decent default, never a lie. */
-function titleFromPackageName(pkg: string | null): string | null {
-  if (pkg === null) return null;
-  const bare = pkg.includes("/") ? (pkg.split("/").pop() as string) : pkg;
-  const words = bare
-    .split(/[-_.\s]+/)
-    .filter((w) => w !== "")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
-  return words.length > 0 ? words.join(" ") : null;
-}
-
-function splitCapabilities(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((c) => c.trim())
-    .filter((c) => c !== "");
-}
-
-async function defaultPrompt(question: string, fallback: string): Promise<string> {
-  const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const suffix = fallback === "" ? "" : ` [${fallback}]`;
-    const answer = (await rl.question(`  ${question}${suffix}: `)).trim();
-    return answer === "" ? fallback : answer;
-  } finally {
-    rl.close();
-  }
-}
-
-/**
- * Resolve the card metadata: explicit flags win, then `package.json`, then an
- * interactive prompt. In a non-TTY (CI, pipes) the defaults are taken silently
- * — prompting there would deadlock.
- */
-async function collectMetadata(args: WrapArgs, profile: ProjectProfile): Promise<WrapMetadata> {
-  const interactive =
-    args.yes !== true &&
-    (args.prompt !== undefined ||
-      (process.stdin.isTTY === true && process.stdout.isTTY === true));
-  const ask = args.prompt ?? defaultPrompt;
-
-  const nameDefault = titleFromPackageName(profile.packageName) ?? "My Agent";
-  const descriptionDefault = profile.packageDescription ?? "";
-
-  const name = args.name ?? (interactive ? await ask("Name", nameDefault) : nameDefault);
-  const description =
-    args.description ??
-    (interactive ? await ask("What do you solve?", descriptionDefault) : descriptionDefault);
-  const capabilities =
-    args.capabilities != null
-      ? splitCapabilities(args.capabilities)
-      : interactive
-        ? splitCapabilities(await ask("Capabilities (comma-separated)", ""))
-        : [];
-
-  return {
-    name,
-    description,
-    capabilities,
-    industry: args.industry ?? "general",
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Output
-// ---------------------------------------------------------------------------
-
-function fileExists(path: string): boolean {
-  try {
-    statSync(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** tmp-write + rename, same as Python's `_atomic_write`: a crash mid-write
- * never leaves a truncated adapter where a valid one used to be. */
-function atomicWrite(path: string, contents: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, contents, "utf8");
-  renameSync(tmp, path);
-}
 
 /** `npm install a b` / `pnpm add a b` — the project's own package manager. */
 export function installCommand(profile: ProjectProfile, packages: readonly string[]): string {
   const verb = profile.packageManager === "npm" ? "install" : "add";
   return `${profile.packageManager} ${verb} ${packages.join(" ")}`;
 }
-
-function runCommand(profile: ProjectProfile, file: string): string {
-  return entryRunCommand(profile.lang, file).join(" ");
-}
-
-function printNextSteps(opts: {
-  outPath: string;
-  displayFile: string;
-  profile: ProjectProfile;
-  framework: FrameworkId;
-}): void {
-  const { displayFile, profile, framework } = opts;
-  const missing = [
-    ...(profile.hasSdkDep ? [] : ["gjallar-sdk"]),
-    ...ADAPTER_TEMPLATES[framework].packages.filter((p) => !profile.deps.has(p)),
-  ];
-
-  print();
-  print(`  ✓ wrote ${opts.outPath}`);
-  print();
-  print("  next:");
-  let step = 1;
-  print(
-    `    ${step++}. open ${displayFile}: point the import at your agent, ` +
-      "then describe each capability in your customer's words",
-  );
-  if (missing.length > 0) {
-    print(`    ${step++}. ${installCommand(profile, missing)}`);
-  }
-  print(`    ${step++}. ${runCommand(profile, displayFile)}   (leave it running)`);
-
-  // verify talks to the RUNNING agent over HTTP — it no longer imports the
-  // operator's module, so there is nothing to point at and no build ordering
-  // to explain. That is the whole benefit of dropping the probe runner.
-  print(
-    `    ${step++}. npx gjallar verify http://localhost:8080   (check it answers)`,
-  );
-  print(
-    `    ${step++}. deploy with GJALLAR_PUBLIC_URL=<your https url> set in the ` +
-      "agent's environment",
-  );
-  print(
-    `    ${step++}. npx gjallar publish <your https url> --email you@biz.com`,
-  );
-  print();
-}
-
-// ---------------------------------------------------------------------------
-// Command
-// ---------------------------------------------------------------------------
-
