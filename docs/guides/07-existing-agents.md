@@ -340,10 +340,10 @@ It posts to `POST /api/v1/registry/apply` at the resolved API base —
 environment you ran `gjallar login` against, or the registry will reject your
 token.
 
-Registration then runs five automated checks — including a live `/a2a` probe:
+Registration then runs six automated checks — including a live `/a2a` probe:
 the bare word `probe` under `intent=self_evaluate`, so it reaches your
 `eval_llm` if you passed one, and an error there fails the check. That probe
-gets the *evaluate* budget, not the 3s probe budget, so a cold agent isn't
+gets the *evaluate* budget, not the 5s probe budget, so a cold agent isn't
 false-failed into `needs_fixes`.
 
 **Use an `@example.com` address.** Pydantic's `EmailStr` rejects reserved TLDs

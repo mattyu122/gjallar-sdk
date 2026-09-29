@@ -307,7 +307,8 @@ gjallar verify http://localhost:8080     # protocol conformance check
 Run it against `http://localhost:8080` while you are still editing — that is the
 fast loop. It overlaps the registry's checks without matching them: `verify`
 sends registration's own self-evaluation call and grades it the same way, is
-stricter on the card fetch and on a real `/a2a` reply, and adds an
+stricter on the card fetch's timing and on a real `/a2a` reply but reads only
+`endpoints.invoke` from the card, which registration validates in full, and adds an
 unknown-method probe and a signature-gate check the registry never runs,
 while the registry additionally requires a non-empty description and at least
 one capability and reads your domain's registration age and DNS records, none

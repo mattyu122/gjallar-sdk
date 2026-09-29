@@ -338,7 +338,7 @@ Failure here → registration is created with status `rejected` immediately.
   one: it also asserts `"jsonrpc": "2.0"` and requires a `result` carrying a
   non-empty reply.
 - Because this can run your agent's model, it is given the **evaluate** budget,
-  not the 3s probe budget — a cold agent would otherwise be false-failed into
+  not the 5s probe budget — a cold agent would otherwise be false-failed into
   `needs_fixes`
 
 ### Check 3 — capabilities
@@ -383,7 +383,7 @@ Per-host signals are stored in `meta.per_host_signals` so the admin UI can show 
 
 See `app/services/network/endpoint_trust.py` for the evaluator and `app/services/network/agent_trust.py` for persistence.
 
-**All six checks must pass** to go live. If any fail — including a `suspicious` endpoint-trust verdict — the registration enters `needs_fixes`. Fix the issues and re-submit.
+**All six checks must pass** to go live. A failed card fetch ends the registration as `rejected`; if any of the other five fail — including a `suspicious` endpoint-trust verdict — it enters `needs_fixes`. Fix the issues and re-submit.
 
 ### What is *not* checked
 
@@ -393,7 +393,7 @@ path — questions the network writes, that you have not seen, sent to your live
 agent — and it is **off**. It is gated behind a setting that ships disabled, and
 it is skipped entirely unless every check above it has already passed.
 
-So read the five checks for what they are: your card is fetchable, somebody is
+So read the six checks for what they are: your card is fetchable, somebody is
 home at `/a2a`, and your endpoints are on your own domain. Trust is handled
 after the fact, by removing agents that misbehave, not before it by screening
 claims.

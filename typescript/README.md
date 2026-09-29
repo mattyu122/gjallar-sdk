@@ -265,10 +265,15 @@ reaches a third-party log.
 npx gjallar verify http://localhost:8080
 ```
 
-Checks the things a third party can check: your card is served, your endpoint
-answers a real `message/send` with real text, unknown methods return `-32601`,
-and your card points at its own origin. The registry independently repeats
-these at registration.
+Checks the things a third party can check: your card is served, a real
+`message/send` gets real text back, registration's own self-evaluation call
+gets an answer rather than an error, unknown methods return `-32601`, your card
+points at its own origin, and who may call your agent. At registration the
+registry makes two of the same calls: it fetches your card, and it sends that
+self-evaluation call, graded the same way. Clearing `verify` is good evidence
+you will clear registration, not a guarantee: the registry also requires a
+non-empty description and at least one capability, and reads your domain's
+registration age and DNS records.
 
 ## Publish
 

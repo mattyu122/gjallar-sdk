@@ -39,7 +39,7 @@ routes keep working.
 ```python
 # your_existing_app.py
 from fastapi import FastAPI
-from gjallar import build_agent
+from gjallar import build_agent, eval_llm_from
 
 app = FastAPI()
 
@@ -52,11 +52,17 @@ async def chat(message: str) -> dict:
 async def gjallar_handler(message: str) -> str:
     return await your_chat_logic(message)
 
+# Gjallar's "can you do this?" — one model call with no tools, never your
+# chat logic, which would run its tools on the question's own words
+def ask(system: str, prompt: str) -> str:
+    return your_model(system=system, prompt=prompt)
+
 ahp_agent = build_agent(
     name="My Agent",
     description="What my agent does.",
     capabilities=["..."],
     handler=gjallar_handler,
+    eval_llm=eval_llm_from(ask, ["..."]),
 )
 
 # Mount Gjallar routes under /gjallar. Card URL: /.well-known/gjallar.json
@@ -153,7 +159,12 @@ app.post('/a2a', async (req, res) => {
   const message = req.body.params.message || {};
   const userText = firstText(message.parts);
   const taskId = message.taskId || 'task-1';
-  const replyText = await yourExistingChatLogic(userText);
+  // Gjallar's "can you do this?" arrives flagged intent 'self_evaluate'. Answer
+  // it with one model call and no tools, whose reply is the JSON verdict —
+  // never with your chat logic (see the spec's self-evaluation section).
+  const replyText = req.body.params.metadata?.gjallar?.intent === 'self_evaluate'
+    ? await yourModelOnlyEvaluator(userText)
+    : await yourExistingChatLogic(userText);
   res.json({
     jsonrpc: '2.0',
     result: {
@@ -255,7 +266,17 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
     if taskID == "" {
         taskID = "task-1"
     }
-    replyText := yourExistingChatLogic(userText)
+    // Gjallar's "can you do this?" arrives flagged intent "self_evaluate". Answer
+    // it with one model call and no tools, whose reply is the JSON verdict —
+    // never with your chat logic (see the spec's self-evaluation section).
+    meta, _ := req.Params["metadata"].(map[string]interface{})
+    gjallarMeta, _ := meta["gjallar"].(map[string]interface{})
+    var replyText string
+    if gjallarMeta["intent"] == "self_evaluate" {
+        replyText = yourModelOnlyEvaluator(userText)
+    } else {
+        replyText = yourExistingChatLogic(userText)
+    }
     json.NewEncoder(w).Encode(map[string]interface{}{
         "jsonrpc": "2.0",
         "result": map[string]interface{}{
@@ -342,12 +363,23 @@ Whichever path you took, validate your new setup:
 gjallar verify https://your-agent.example.com
 ```
 
-All five probes should pass:
-- `[PASS] card fetch`
-- `[PASS] message/send`
-- `[PASS] unknown-method returns -32601`
-- `[PASS] HTTPS check`
-- `[PASS] card origin matches invoke origin`
+No line should read `[FAIL]`. The six checks print seven lines:
+- `agent card loads`
+- `replies to a real message`
+- `answers registration's self-evaluation check`
+- `speaks the Gjallar protocol`
+- `served over HTTPS`
+- `card points back to this same address`
+- `who can call your agent`
+
+`verify`'s own calls are unsigned, so three of those lines depend on whether
+your agent requires signed calls. In strict mode — an SDK agent with
+`GJALLAR_PUBLIC_URL` set — the reply and self-evaluation lines read
+`[SKIP] … NOT TESTED` and the last line `[PASS]`, for a summary of
+`verify: no problems found · 5 ok, 2 not tested, 0 failed`. In warn mode —
+no `GJALLAR_PUBLIC_URL`, or an agent that does not check signatures, like the
+Path 2 examples above — those two lines are `[PASS]` and the last one is
+`[WARN]`: anyone can call the agent.
 
 If you already had an active registration, your card URL doesn't need
 to change — just point your DNS / load balancer at the new service. The

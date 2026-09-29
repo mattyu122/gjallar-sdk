@@ -25,9 +25,10 @@ call** (npm: `evalLlmFrom`):
 It answers registration's bare `probe` with a decline instead of calling the
 model; keeps the customer's task as data; checks the model's verdict in code
 before sending it — an explicit `can_handle`, a confidence held to [0, 1], only
-capability ids on your own card, a one-line reason — and when the model fails
-or gives no verdict, replies `EVALUATION_UNAVAILABLE` rather than inventing
-one, so Gjallar records the truth. Whatever the model sends back or however
+capability ids on your own card, a one-line reason — and when the model fails,
+gives no verdict or gives two different ones (a draft and its correction, or a
+verdict the task talked it into repeating), replies `EVALUATION_UNAVAILABLE`
+rather than inventing or picking one, so Gjallar records the truth. Whatever the model sends back or however
 its call fails — a reply that is not text, a 400-digit number, nesting past
 the parser's limit, pages of braces (only the first 8,000 characters are read)
 — it answers rather than raising, because a raised error goes out as a
@@ -80,6 +81,19 @@ as it does in pip. What still differs is listed in `typescript/DESIGN.md`.
 BREAKING for scripts reading npm `verify` output: the check names changed
 (`[PASS] message/send` is now `[PASS] replies to a real message`), and a bare
 401 now fails the signature gate check where it used to pass.
+
+**The pip `gjallar verify` reports every reply instead of stopping on one.** A
+card that was the JSON literal `null` dropped the card check without a line,
+so verify could end "no problems found" and exit 0. A card, reply or `error`
+member of the wrong JSON type, a port that is not a number, an unbalanced `[`
+in the URL or in the card's invoke URL, and a body nested past `json`'s limit
+each stopped it with a traceback — and `gjallar publish` shared the crash on a
+URL httpx cannot send to. Each is now a FAIL of the one check it breaks, the
+other checks still run, and the line reads as npm's does. In npm, an invoke
+URL that is not a string now fails the origin check as it does in pip; a list
+holding the right URL used to pass it. And npm's `evalLlmFrom` now refuses an
+integer literal over 4,300 digits as Python's `json` does, so both packages
+pick the same verdict out of the same reply.
 
 **The docs stop promising that the default is enough** — README, the npm
 README, the guides, the protocol spec and the glossary, and the docstrings in

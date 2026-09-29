@@ -388,6 +388,13 @@ func cardHandler(w http.ResponseWriter, r *http.Request) {
     })
 }
 
+// evaluate answers "can you do this?" with one model call and no tools, whose
+// reply is the JSON verdict (see Self-evaluation). Until your model is wired
+// in, say so rather than invent a verdict.
+func evaluate(question string) string {
+    return "Self-evaluation unavailable."  // ← your model-only evaluator here
+}
+
 func a2aHandler(w http.ResponseWriter, r *http.Request) {
     // Set once, before any return: an absent A2A-Version header means 0.3
     // under the spec's own rule, so this is what makes the body below mean
@@ -417,7 +424,17 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
     msg := req.Params["message"].(map[string]interface{})
     parts := msg["parts"].([]interface{})
     userText := parts[0].(map[string]interface{})["text"].(string)
-    replyText := "You said: " + userText  // ← your real logic goes here
+
+    // Gjallar's "can you do this?" arrives on this same method, flagged
+    // intent "self_evaluate". It goes to the evaluator, never your real logic.
+    meta, _ := req.Params["metadata"].(map[string]interface{})
+    gjallarMeta, _ := meta["gjallar"].(map[string]interface{})
+    var replyText string
+    if gjallarMeta["intent"] == "self_evaluate" {
+        replyText = evaluate(userText)
+    } else {
+        replyText = "You said: " + userText  // ← your real logic goes here
+    }
 
     json.NewEncoder(w).Encode(map[string]interface{}{
         "jsonrpc": "2.0",
@@ -460,6 +477,13 @@ const card = {
   },
 };
 
+// Answers "can you do this?" with one model call and no tools, whose reply is
+// the JSON verdict (see Self-evaluation). Until your model is wired in, say so
+// rather than invent a verdict.
+async function evaluate(question) {
+  return 'Self-evaluation unavailable.';  // ← your model-only evaluator here
+}
+
 const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json');
 
@@ -492,7 +516,11 @@ const server = http.createServer(async (req, res) => {
     // Under 1.0 a Part has no discriminator — the `text` member is what makes
     // it a text part — and reading that member accepts a 0.3 caller unchanged.
     const userText = body.params.message.parts[0].text;
-    const replyText = `You said: ${userText}`;  // ← your real logic here
+    // Gjallar's "can you do this?" arrives on this same method, flagged
+    // intent 'self_evaluate'. It goes to the evaluator, never your real logic.
+    const replyText = body.params.metadata?.gjallar?.intent === 'self_evaluate'
+      ? await evaluate(userText)
+      : `You said: ${userText}`;  // ← your real logic here
 
     res.end(JSON.stringify({
       jsonrpc: '2.0',
@@ -525,8 +553,10 @@ gjallar verify https://your-agent.example.com
 
 This runs six probes:
 
-1. **Card fetch** — `GET /.well-known/gjallar.json` returns valid JSON
-   matching the schema above
+1. **Card fetch** — `GET /.well-known/gjallar.json` returns JSON naming
+   `endpoints.invoke`, within 5 seconds (over 1 second is a warning). Only
+   that field is read; registration validates the rest of the card against
+   the schema above
 2. **`message/send`** — `POST /a2a` with the canonical JSON-RPC envelope
    returns a `result` carrying a non-empty reply
 3. **Registration's self-evaluation call** — the text `probe` flagged
@@ -542,8 +572,9 @@ This runs six probes:
    can call it, reported as a warning
 
 A passing verify is strong evidence for registration, not a guarantee:
-registration also checks your capability list, your description, and your
-domain's records, none of which this command can see.
+registration also validates the rest of your card (`agent_id`, `name` and
+`description` among it), checks your capability list, and reads your
+domain's records, none of which this command checks.
 
 `verify` sends `A2A-Version: 1.0` on its own probes, but it does not yet
 assert that you echo the header back. A response missing it therefore passes

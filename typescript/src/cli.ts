@@ -6,9 +6,11 @@
  *
  *   gjallar verify <url>
  *       Check a running agent against the Gjallar unified contract.
- *       Mirrors the registration-time checks in
- *       `gjallar-api/app/services/network/registration.py` so a
- *       verify-passing agent is also a registration-passing agent.
+ *       Overlaps the registration-time checks in
+ *       `gjallar-api/app/services/network/registration.py`: passing verify
+ *       is good evidence for registration, not a guarantee. Registration
+ *       also requires a non-empty description and at least one capability,
+ *       and checks domain trust.
  *
  *   gjallar publish <url> --email EMAIL [--business NAME]
  *       Register the agent via `POST /api/v1/registry/apply` with the

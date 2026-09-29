@@ -3,10 +3,12 @@ unified contract.
 
 Overlaps the registration-time checks in
 ``gjallar-api/app/services/network/registration.py`` — the card fetch and the
-``/a2a`` call, which rung 3 sends exactly as registration does — and is
-stricter than the registry is on both. It is NOT the same list: registration
-additionally requires a non-empty capability list and description, and reads
-the domain's RDAP age and DNS records, none of which this command can see.
+``/a2a`` call, which rung 3 sends exactly as registration does. It is stricter
+than the registry on the card fetch's timing and on the reply, and looser on
+the card itself, reading only ``endpoints.invoke``. It is NOT the same list:
+registration additionally validates the rest of the card, requires a non-empty
+capability list and description, and reads the domain's RDAP age and DNS
+records, none of which this command can see.
 Passing here is good evidence for registration, not a guarantee of it.
 
 Six checks. Since 0.8.0 removed the standalone ``agenthub/self_evaluate``

@@ -152,7 +152,8 @@ These are intentional and do not affect conformant Gjallar traffic:
   reads `""` as 0 and `"0x1"` as 1), and `round()`'s ties-to-even (`toFixed`
   breaks ties upward). Checked against the Python SDK (CPython 3.11) on
   7,109 replies, hand-written and mutated: identical bytes or the same
-  refusal on every one. What remains:
+  refusal on every one; re-checked for 0.30.0's two-verdict rule on 12,000
+  generated replies, with no outcome differing. What remains:
   - A value nested deeper than 1000 levels is not read here: the decoder
     throws `JsonTooDeep` and the evaluator moves on to the next `{`, as
     Python does on its `RecursionError`. The limit is Node's: the decoder
@@ -164,8 +165,9 @@ These are intentional and do not affect conformant Gjallar traffic:
   - An integer confidence beyond float range (a 400-digit literal) is
     `EVALUATION_UNAVAILABLE` in both, logged here as not finite and in
     Python as not a number (its `float()` overflows). An integer literal
-    over 4300 digits, which CPython refuses to convert, is read here as a
-    float.
+    over 4300 digits, which CPython's `int()` refuses to convert, is not
+    JSON here either, so both move on to the next `{` — reading it as a
+    float instead once kept an object Python passed over.
   - A confidence string in non-ASCII digits (`"٠.٥"`) is refused here, as
     not a number; Python's `float()` reads it. No model writes one, and
     mapping every script's digits is code with no caller.
@@ -208,20 +210,20 @@ These are intentional and do not affect conformant Gjallar traffic:
     counts an error code of `-32000.0` as an integer. The quoting is otherwise
     Python's `repr()`, escapes included; which characters are printable follows
     the JS engine's Unicode tables rather than CPython's.
-  - A reply shaped so that Python's verify raises — a body that is JSON but not
-    an object, an `error` member that is not an object, a card that is not an
-    object or whose `endpoints` is not one, an invoke URL with an unbalanced
-    `[` — is a FAIL of that one check here, and the other checks still run.
-    Python stops with a traceback. So does a URL to verify whose port is not a
-    number from 0 to 65535 (`:abc` in its first request, `:99999` in the
-    closing hint); here each check that calls the agent fails, and the hint
-    prints. The same
-    fail-soft choice as the malformed-envelope tolerance below: importing the
-    crash buys nothing.
-  - A card that is the JSON literal `null` is a FAIL here. Python's verify
-    prints no card line for it at all and can finish "no problems found", exit
-    0 — its `if parsed is not None` drops the check. That is a bug in the
-    Python command, not a behaviour to port; fixed there, the two agree.
+  - A body nested deeper than CPython's `json` can decode (about 1,000
+    levels) is not JSON to pip, which fails each check it answers as
+    "invalid JSON" or "non-JSON response". `JSON.parse` reads it, so here the
+    card and the reply fail on their shape instead, and the protocol check
+    fails quoting the body back, since `pyReprJson` recurses. The same checks
+    fail in both; only the detail differs. No agent sends one.
+  - A URL no request can be sent to fails every check that calls the agent,
+    in both, each named by its client: httpx raises `InvalidURL` for a port
+    that is not a number or an unbalanced `[` and accepts `:99999` only to
+    fail the connection, where fetch refuses all three while parsing them.
+    The HTTPS line, the gate and the closing hint are the same. (Until
+    0.30.0 pip stopped with a traceback on these, on a reply or card of the
+    wrong JSON type, and silently dropped the card check for a `null` card;
+    it now reports each as npm always did.)
 
 - **`AgentContext.answers` is optional here, a defaulted field in Python.**
   Both read as "no answers" on a first send and carry the same

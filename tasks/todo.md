@@ -1,3 +1,41 @@
+# 0.30.0 (cont.) — review round before publishing
+
+Owner request 2026-09-29: fold the worktrees into main, commit and push every
+repo, redeploy gjallar-api and gjallar-web, republish the SDK if needed, and
+"fully review and fix". Three independent reviewers read the unpublished
+0.30.0 (Python SDK; the npm port; the docs across all three repos). Every
+finding was reproduced before acting on it.
+
+- [x] pip `verify` stops passing a `null` card and stops raising on a card,
+      reply, `error`, URL or body of the wrong shape (tests first: 31 of 34
+      RED in tests/test_verify_malformed.py); npm mirror
+      typescript/tests/verify-malformed.test.ts (35). `gjallar publish` shared
+      the crash through the gate probe.
+- [x] `eval_llm_from`: a reply carrying two different verdicts has none (the
+      Python reviewer's decoy and a draft-then-correction, RED first in both
+      packages); the same verdict twice still counts.
+- [x] npm `pyRawDecode` refuses an integer literal over 4,300 digits as
+      CPython's `int()` does (the npm reviewer's parity break: different
+      verdicts from the same reply).
+- [x] npm verify: an invoke URL that is not a string names no origin, as in
+      pip (a list holding the right URL passed; a deeply nested one threw
+      outside every check).
+- [x] Docs round (writer subagent, reviewed): the three GJALLAR-spec copies
+      re-synced — the packaged two had lacked the input-required section
+      since 0.29.0 — plus tests/test_spec_copies.py; migration shim, npm
+      README verify section, guides 04/07 counts and budget, cli.ts comment.
+- [x] Differential checks, Python vs Node: 12,000 generated replies (no
+      outcome differs; the one logged-reason difference is DESIGN.md's), and
+      7,000 well-formed and broken URLs through the verify helpers (0 differ).
+- [x] Not changed, by design (raised by both code reviewers): a message with
+      no Gjallar metadata that carries the question's header and markers goes
+      to `eval_llm`. A deployed agent refuses unsigned callers and every
+      signed Gjallar call carries metadata, so only a caller who pasted the
+      markers reaches it, for their own request, and the eval path does less
+      than the handler (one model call, no tools).
+- [ ] Commit / tag / publish (npm via the `ts-v0.30.0` pipeline; PyPI via
+      twine)
+
 # 0.30.0 (cont.) — the npm `gjallar verify` behaves like the pip one
 
 Owner request 2026-09-28: `typescript/src/commands/verify.ts` must behave like
