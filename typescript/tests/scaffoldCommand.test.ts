@@ -13,7 +13,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -218,6 +218,15 @@ describe("detectWorkspaceSubprojects", () => {
     const root = makeProject({ "package.json": { name: "x" }, "index.js": "" });
     expect(detectWorkspaceSubprojects(root)).toEqual([]);
   });
+
+  // Every entry file `init` can write marks the directory it wrote into.
+  it.each(["gjallar_deploy.js", "gjallar_deploy.mjs", "gjallar_deploy.ts", "gjallar_deploy.mts"])(
+    "counts a child holding only %s as an agent",
+    (entry) => {
+      const root = makeProject({ [`agent/${entry}`]: "export {};\n" });
+      expect(detectWorkspaceSubprojects(root)).toEqual([{ name: "agent", frameworks: [] }]);
+    },
+  );
 });
 
 // ===========================================================================
@@ -247,9 +256,26 @@ describe("inspectProject", () => {
     expect(p.ext).toBe(".mjs");
   });
 
-  it("emits .ts for a TypeScript project", () => {
-    const root = makeProject({ "package.json": { name: "x" }, "tsconfig.json": "{}" });
+  it("emits .ts for an ESM TypeScript project", () => {
+    const root = makeProject({
+      "package.json": { name: "x", type: "module" },
+      "tsconfig.json": "{}",
+    });
     expect(inspectProject(root).ext).toBe(".ts");
+  });
+
+  // The TypeScript twin of the .mjs case. tsc and tsx read a .ts file in a
+  // CommonJS package as CommonJS, where the template's top-level await and
+  // import.meta are errors; .mts is ESM whatever the package says.
+  it.each([
+    ["declares no type", { name: "x" }],
+    ['declares "type": "commonjs"', { name: "x", type: "commonjs" }],
+  ])("emits .mts for a TypeScript project whose package.json %s", (_case, manifest) => {
+    const root = makeProject({ "package.json": manifest, "tsconfig.json": "{}" });
+    const p = inspectProject(root);
+    expect(p.lang).toBe("ts");
+    expect(p.moduleKind).toBe("cjs");
+    expect(p.ext).toBe(".mts");
   });
 
   it("picks the package manager from the lockfile", () => {
@@ -506,6 +532,33 @@ describe("cmdInit", () => {
     expect(written).toContain("Promise<string>");
     expect(output()).toContain("npx tsx gjallar_deploy.ts");
     expect(output()).not.toContain("--probes-from");
+  });
+
+  it("writes .mts in a CommonJS TypeScript project so the ESM template loads", async () => {
+    const root = makeProject({
+      "package.json": { name: "x", dependencies: { "@openai/agents": "^0.1" } },
+      "tsconfig.json": "{}",
+    });
+    expect(await cmdInit({ ...base, cwd: root })).toBe(0);
+    expect(readFileSync(join(root, "gjallar_deploy.mts"), "utf8")).toContain("Promise<string>");
+    expect(existsSync(join(root, "gjallar_deploy.ts"))).toBe(false);
+    // Everything that names the entry names the file actually written.
+    expect(output()).toContain("open gjallar_deploy.mts");
+    expect(output()).toContain("npx tsx gjallar_deploy.mts");
+    expect(readFileSync(join(root, "Dockerfile"), "utf8")).toContain(
+      'CMD ["npx", "tsx", "gjallar_deploy.mts"]',
+    );
+    expect(readFileSync(join(root, ".env.example"), "utf8")).toContain("gjallar_deploy.mts");
+    const warning = output()
+      .split("\n")
+      .find((line) => line.includes('declares no "type"'));
+    expect(warning).toContain(".mts");
+    expect(warning).not.toContain(".mjs");
+    // The operator's manifest is merged, not rewritten: it gains no main or
+    // start script, so nothing in it can name a file that was not written.
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as Record<string, unknown>;
+    expect(pkg["main"]).toBeUndefined();
+    expect(pkg["scripts"]).toBeUndefined();
   });
 
   it("prints the init → verify → publish next steps", async () => {

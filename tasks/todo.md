@@ -1,3 +1,99 @@
+# npm `gjallar init`: a CommonJS TypeScript project gets `.mts`
+
+Owner request 2026-09-29: the entry file `init` writes into a CommonJS
+TypeScript project (`"type": "commonjs"` or no `type`) is `gjallar_deploy.ts`,
+which fails `tsc` (TS1470 + TS1309) and `npx tsx` ("Top-level await is
+currently not supported with the "cjs" output format"). Write `.mts` there, as
+the JavaScript path writes `.mjs`. Git is NOT authorised.
+
+Reproduced before any change (scratch projects, tsc 5.9.3 and 7.0.2, tsx
+4.23.15): every CommonJS setup fails under tsx; tsc fails under `nodenext`
+(TS1470/TS1309) and `module: commonjs` (TS1343/TS1378). Renaming to `.mts`
+fixes tsx everywhere and tsc under `nodenext` / `bundler`; a tsconfig with
+`"module": "commonjs"` still rejects it (it ignores the extension).
+
+- [x] Tests first, each RED for the missing behaviour (7 RED on the first
+      run, every one for the missing behaviour):
+  - [x] `inspectProject`: type-less and `"commonjs"` TS projects → `.mts`;
+        the `.ts` pin moves to an ESM TS project (it pinned the bug)
+  - [x] `cmdInit` in a CommonJS TS project: writes `gjallar_deploy.mts`,
+        never `.ts`; banner, Dockerfile CMD and `.env.example` name it;
+        package.json gains no `main` / `start`
+  - [x] `mergePackageJson`: the CommonJS warnings name `.mts` / `.ts` for
+        TypeScript (they said `.mjs` / `.js` whatever the language)
+  - [x] `--out` on a fresh scaffold: package.json `main` / `start` name the
+        file written (pre-existing: they named `gjallar_deploy.js`)
+  - [x] a workspace child holding only `gjallar_deploy.mts` is an agent
+- [x] Implement: one `adapterExtension(lang, moduleKind)` rule used by the
+      detector, the fresh package.json and the warnings; mutation check: 8
+      realistic regressions, each turns the suite red
+- [x] npm README: the scaffold sentence names `.mjs` / `.mts`
+- [x] No DESIGN.md deviation: Python has no module system to choose for
+- [x] Gates: tsc clean, vitest 840/840, build, pytest 943 passed (1 known
+      warning), cross_check OK; the scratch matrix again (below); also green
+      on top of the uncommitted 0.31.0 worktree (889/889)
+- [ ] Version bump + versioned CHANGELOG heading: deferred to the 0.31.0
+      integrator (coordination note from that session); paragraph in report
+
+## Review — CommonJS TypeScript entry (2026-09-29)
+
+- End to end, 15 scratch projects (custom / anthropic / openai in five
+  setups), tsc 5.9.3 and 7.0.2, tsx 4.23.15. Before: 12 of 15 crashed under
+  tsx; tsc failed under `nodenext` (TS1470, TS1309) and `module: commonjs`
+  (TS1343, TS1378). After: all 15 start under tsx; CommonJS projects under
+  `nodenext` and `bundler` type-check clean; ESM projects still get `.ts`.
+- Not fixed, by design: a tsconfig with `"module": "commonjs"` still reports
+  TS1343 / TS1378 on the `.mts` entry, because that setting ignores the
+  extension. tsx runs the file either way.
+- Code review (code-reviewer subagent): approve, no findings.
+- Found on the way and filed as follow-ups, not changed here: the TS
+  `anthropic` template fails tsc strict in every project (TS2769, the
+  `x-api-key` header is `string | undefined`); `.env.example` suggests
+  `node --env-file` for a TypeScript entry; dead wrap-era helpers in
+  `commands/scaffold.ts`; DESIGN.md's "always sets `type: module`" and the
+  skill's "gjallar_deploy.ts / .js" line.
+- Left as is: `verify`'s troubleshooting hints say `node gjallar_deploy.js`
+  whatever the project — fixed text by design (pip transcript parity), and
+  `verify` only has a URL, not the project.
+
+## Handoff to the release integrator
+
+No version bump and no versioned CHANGELOG heading here, at the 0.31.0
+session's request (it bumps once for the sibling tasks). A message carrying
+this expired unapproved, so it is recorded here instead.
+
+- Fits on top of the uncommitted init-eval-llm worktree: `git diff --
+  typescript` passes `git apply --check` there (one 4-line offset in
+  scaffoldCommand.test.ts); that tree plus this patch: tsc clean, vitest
+  889/889.
+- `mergePackageJson(existing, lang)` gained a required parameter (internal;
+  only init.ts calls it). New `adapterExtension(lang, moduleKind)` in
+  project-detection.ts, not re-exported from index.ts.
+- The owner started four follow-up sessions from this task, none bumping a
+  version: the TS `anthropic` template failing tsc strict (TS2769) in
+  adapters.ts; the `.env.example` run hint (`envExample` in templates.ts and
+  its init.ts caller); the dead helpers in commands/scaffold.ts; and the docs —
+  typescript/DESIGN.md line 48 ("always sets `type: module`", stale since
+  0.22.0, next to init-eval-llm's line-49 edit) and both SKILL.md copies, which
+  the "init now writes eval_llm" skill session also edits.
+
+CHANGELOG paragraph for the release that carries this:
+
+**`gjallar init` (npm) writes `gjallar_deploy.mts` in a CommonJS TypeScript
+project.** A TypeScript project whose package.json declares no `type`, or
+`"type": "commonjs"`, got `gjallar_deploy.ts`. tsc and tsx read a `.ts` file
+there as CommonJS, where the entry's top-level `await` and `import.meta` are
+errors: `tsc` failed with TS1470 and TS1309, and the documented
+`npx tsx gjallar_deploy.ts` stopped at "Top-level await is currently not
+supported with the "cjs" output format". `.mts` is ESM whatever the package
+says, as `.mjs` already was for JavaScript, and the next-steps banner, the
+Dockerfile `CMD`, `.env.example` and the package.json warning all name it.
+One setup still objects: a tsconfig with `"module": "commonjs"` applies
+CommonJS rules whatever the extension, so its `tsc` reports the file (TS1343,
+TS1378). Exclude it there or give it a tsconfig of its own; tsx runs it either
+way. Also: `--out` on a fresh scaffold now reaches package.json's `main` and
+`start`, which named `gjallar_deploy.js` whatever was written. The Python
+package writes `.py` and is unchanged. Nothing on the wire changes.
 # Security — the Claude Agent SDK scaffold hands a customer's text to Claude Code as typed input
 
 Owner report 2026-09-29: unless verbatim prompts are on, Claude Code expands

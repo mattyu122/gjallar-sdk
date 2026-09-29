@@ -33,6 +33,7 @@
  */
 
 import { VERSION } from "./index.js";
+import { adapterExtension } from "./project-detection.js";
 import type { ProjectLang } from "./project-detection.js";
 
 // ---------------------------------------------------------------------------
@@ -124,8 +125,10 @@ export interface PackageJsonMerge {
  * Never rewrites a value the operator already chose: an explicit
  * `"type": "commonjs"` or an existing `gjallar-sdk` pin is reported as a
  * warning, not overwritten. Unparsable JSON is left completely alone.
+ * `lang` is the project's, so a warning names the extensions its entry
+ * file actually gets.
  */
-export function mergePackageJson(existing: string): PackageJsonMerge {
+export function mergePackageJson(existing: string, lang: ProjectLang): PackageJsonMerge {
   let parsed: unknown;
   try {
     parsed = JSON.parse(existing);
@@ -156,6 +159,10 @@ export function mergePackageJson(existing: string): PackageJsonMerge {
   const nextPkg: Record<string, unknown> = { ...pkg };
 
   const type = pkg["type"];
+  // The extension the entry gets in this CommonJS package, and the plain one
+  // it would get under "type": "module".
+  const written = adapterExtension(lang, "cjs");
+  const plain = adapterExtension(lang, "esm");
   if (type === undefined) {
     // Do NOT add "type": "module" to a manifest that omits it. Node treats a
     // missing `type` as CommonJS, so writing it would reinterpret every
@@ -163,20 +170,20 @@ export function mergePackageJson(existing: string): PackageJsonMerge {
     // calls. This merge path runs inside repositories full of someone
     // else's working code, not only fresh scaffolds.
     //
-    // Nothing is lost: the entry file is written as .mjs, which Node loads as
-    // ESM whatever the package type says. A fresh scaffold still gets
+    // Nothing is lost: the entry file is written as .mjs / .mts, which load
+    // as ESM whatever the package type says. A fresh scaffold still gets
     // "type": "module" from `packageJson()`, because there is no code to break.
     warnings.push(
       `package.json declares no "type" — Node reads that as CommonJS, so the ` +
-        `entry file is written as .mjs (loaded as ESM either way). Add ` +
-        `"type": "module" yourself if you want a .js entry.`,
+        `entry file is written as ${written} (loaded as ESM either way). Add ` +
+        `"type": "module" yourself if you want a ${plain} entry.`,
     );
   } else if (type !== "module") {
-    // The entry is still written — as `.mjs`, which Node loads as ESM under
+    // The entry is still written — as .mjs / .mts, which load as ESM under
     // any package `type` — so this is a heads-up, not a blocker.
     warnings.push(
       `package.json sets "type": ${JSON.stringify(type)} — ${SDK_PACKAGE_NAME} is ` +
-        `ESM-only, so the entry file is written as .mjs; set "type": "module" to use .js.`,
+        `ESM-only, so the entry file is written as ${written}; set "type": "module" to use ${plain}.`,
     );
   }
 

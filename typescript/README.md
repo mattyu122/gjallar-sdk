@@ -26,7 +26,8 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
 Two ways in. Scaffold, or write the file by hand.
 
 **Scaffold.** `init` writes the entry file `gjallar_deploy.js` (`.ts` in a
-TypeScript project), built on `defineAgent()`, and adds whichever of
+TypeScript project; `.mjs` / `.mts` in a CommonJS package, so it still loads
+as ESM), built on `defineAgent()`, and adds whichever of
 `package.json`, `Dockerfile`, `.env.example` and `.gitignore` you are missing —
 additive, never overwriting, so it is the same command for an empty directory
 and for an agent you already have. One menu, `--framework`: the

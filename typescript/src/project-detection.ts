@@ -393,6 +393,7 @@ const AGENT_PROJECT_MARKERS: readonly string[] = [
   "gjallar_deploy.js",
   "gjallar_deploy.mjs",
   "gjallar_deploy.ts",
+  "gjallar_deploy.mts",
 ];
 
 function looksLikeAgentProject(dir: string): boolean {
@@ -453,7 +454,21 @@ export function detectWorkspaceSubprojects(root: string): WorkspaceSubproject[] 
 export type ProjectLang = "js" | "ts";
 export type ModuleKind = "esm" | "cjs";
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
-export type AdapterExtension = ".js" | ".mjs" | ".ts";
+export type AdapterExtension = ".js" | ".mjs" | ".ts" | ".mts";
+
+/**
+ * The adapter's extension for a project's language and module system.
+ *
+ * The templates are ESM (that is what the SDK ships). Under `"type": "module"`
+ * the plain extension is ESM. In a CommonJS package it is not: Node, tsx, and
+ * tsc under `node16` / `nodenext` read a `.js` or `.ts` file there as
+ * CommonJS, where the template's `import`, top-level `await` and
+ * `import.meta` fail. `.mjs` / `.mts` are ESM whatever the package `type`.
+ */
+export function adapterExtension(lang: ProjectLang, moduleKind: ModuleKind): AdapterExtension {
+  if (moduleKind === "esm") return lang === "ts" ? ".ts" : ".js";
+  return lang === "ts" ? ".mts" : ".mjs";
+}
 
 export interface ProjectProfile {
   root: string;
@@ -461,11 +476,7 @@ export interface ProjectProfile {
   lang: ProjectLang;
   /** `"esm"` when package.json declares `"type": "module"`. */
   moduleKind: ModuleKind;
-  /**
-   * Extension for the emitted adapter. `.mjs` for CommonJS projects: the
-   * templates are ESM (that is what the SDK ships), and `.mjs` is the one
-   * extension Node always loads as ESM regardless of the package `type`.
-   */
+  /** Extension for the emitted adapter — see {@link adapterExtension}. */
   ext: AdapterExtension;
   packageManager: PackageManager;
   /** Package names declared by the ROOT manifest (deps + devDeps). */
@@ -527,13 +538,12 @@ export function inspectProject(root: string): ProjectProfile {
   const lang: ProjectLang =
     exists(join(root, "tsconfig.json")) || deps.has("typescript") ? "ts" : "js";
   const moduleKind: ModuleKind = manifest?.["type"] === "module" ? "esm" : "cjs";
-  const ext: AdapterExtension = lang === "ts" ? ".ts" : moduleKind === "esm" ? ".js" : ".mjs";
 
   return {
     root,
     lang,
     moduleKind,
-    ext,
+    ext: adapterExtension(lang, moduleKind),
     packageManager: detectPackageManager(root, manifest),
     deps,
     hasSdkDep: deps.has("gjallar-sdk"),

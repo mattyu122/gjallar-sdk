@@ -116,6 +116,18 @@ compares package names as pip does, so `claude_agent_sdk==0.2.160` no longer
 gets a second line appended. A `gjallar_deploy.py` generated earlier still
 has all of this: guide 07 says what to change.
 
+**npm `gjallar init` writes `.mts` into a CommonJS TypeScript project.** A
+TypeScript project with `"type": "commonjs"` or no `type` got
+`gjallar_deploy.ts`, which `tsc` rejects (TS1470, TS1309 — `import.meta` and
+top-level `await` in a CommonJS file) and `npx tsx` refuses ("Top-level await
+is currently not supported with the cjs output format"). It now gets
+`gjallar_deploy.mts`, as a CommonJS JavaScript project already got `.mjs`;
+the next steps, the Dockerfile's CMD and `.env.example` name it. (A tsconfig
+with `"module": "commonjs"` still rejects any ESM file; `nodenext` and
+`bundler` accept it.) The CommonJS warnings name `.mts` / `.ts` for
+TypeScript, and a fresh scaffold with `--out` records the file it actually
+wrote in package.json's `main` and `start`.
+
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword
 now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.

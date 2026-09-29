@@ -267,9 +267,18 @@ describe("package.json", () => {
     expect(pkg["description"]).toBeUndefined();
   });
 
+  it("names an --out entry in main and start", async () => {
+    const out = "deploy/agent.js";
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "b", out }))).toBe(0);
+    expect(existsSync(join(tmp, "b", out))).toBe(true);
+    const pkg = JSON.parse(read("b", "package.json")) as Record<string, unknown>;
+    expect(pkg["main"]).toBe(out);
+    expect((pkg["scripts"] as Record<string, string>)["start"]).toBe(`node ${out}`);
+  });
+
   it("folds into an existing package.json without clobbering it", () => {
     const existing = JSON.stringify({ name: "mine", version: "2.0.0", dependencies: { ky: "^1" } });
-    const merged = mergePackageJson(existing);
+    const merged = mergePackageJson(existing, "js");
     expect(merged.content).not.toBeNull();
     const pkg = JSON.parse(merged.content as string) as Record<string, unknown>;
     expect(pkg["name"]).toBe("mine");
@@ -289,9 +298,23 @@ describe("package.json", () => {
   });
 
   it("warns instead of flipping an explicit commonjs package", () => {
-    const merged = mergePackageJson(JSON.stringify({ type: "commonjs" }));
+    const merged = mergePackageJson(JSON.stringify({ type: "commonjs" }), "js");
     expect(JSON.parse(merged.content as string)["type"]).toBe("commonjs");
     expect(merged.warnings.join(" ")).toContain("ESM-only");
+  });
+
+  // The CommonJS warnings explain the extension the entry got, so they name
+  // the project's own pair — never the other language's.
+  it.each([
+    ["js", /\.mjs\b/, /\.js\b/, /\.m?ts\b/],
+    ["ts", /\.mts\b/, /\.ts\b/, /\.m?js\b/],
+  ] as const)("names the %s extensions when the package is CommonJS", (lang, written, plain, other) => {
+    for (const manifest of [{ name: "x" }, { name: "x", type: "commonjs" }]) {
+      const text = mergePackageJson(JSON.stringify(manifest), lang).warnings.join(" ");
+      expect(text).toMatch(written);
+      expect(text).toMatch(plain);
+      expect(text).not.toMatch(other);
+    }
   });
 
   it("writes an .mjs entry into a commonjs project", async () => {
@@ -302,16 +325,26 @@ describe("package.json", () => {
     expect(read("Dockerfile")).toContain('CMD ["node", "gjallar_deploy.mjs"]');
   });
 
+  it("writes an .mts entry into a commonjs TypeScript project", async () => {
+    writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "legacy", type: "commonjs" }));
+    writeFileSync(join(tmp, "tsconfig.json"), "{}");
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(existsSync(join(tmp, "gjallar_deploy.mts"))).toBe(true);
+    expect(existsSync(join(tmp, "gjallar_deploy.ts"))).toBe(false);
+    expect(read("Dockerfile")).toContain('CMD ["npx", "tsx", "gjallar_deploy.mts"]');
+  });
+
   it("keeps an existing gjallar-sdk pin and says so", () => {
     const merged = mergePackageJson(
       JSON.stringify({ type: "module", dependencies: { "gjallar-sdk": "0.1.0" } }),
+      "js",
     );
     expect(merged.content).toBeNull();
     expect(merged.warnings.join(" ")).toContain("already pins gjallar-sdk@0.1.0");
   });
 
   it("leaves unparsable package.json alone", () => {
-    const merged = mergePackageJson("{ not json");
+    const merged = mergePackageJson("{ not json", "js");
     expect(merged.content).toBeNull();
     expect(merged.warnings.join(" ")).toContain("not valid JSON");
   });
@@ -605,6 +638,7 @@ describe("templates", () => {
     expect(dockerfile("js", "gjallar_deploy.js")).toContain('CMD ["node", "gjallar_deploy.js"]');
     expect(dockerfile("js", "gjallar_deploy.mjs")).toContain('CMD ["node", "gjallar_deploy.mjs"]');
     expect(dockerfile("ts", "gjallar_deploy.ts")).toContain('CMD ["npx", "tsx", "gjallar_deploy.ts"]');
+    expect(dockerfile("ts", "gjallar_deploy.mts")).toContain('CMD ["npx", "tsx", "gjallar_deploy.mts"]');
   });
 
   it("list GJALLAR_PUBLIC_URL and only the chosen provider key in .env.example", () => {

@@ -55,7 +55,7 @@ import {
   slugify,
 } from "../templates.js";
 import { describeSkillWrite, installSkill } from "./skill.js";
-import { inspectProject } from "../project-detection.js";
+import { adapterExtension, inspectProject } from "../project-detection.js";
 import type { ProjectProfile } from "../project-detection.js";
 import { installCommand, resolveFramework } from "./scaffold.js";
 
@@ -347,19 +347,22 @@ function writeIfAbsent(path: string, content: string): WriteOutcome {
 /**
  * Create or fold into `package.json`; returns the outcome + any warnings.
  *
- * A fresh manifest declares `"type": "module"`, so the entry it names is
- * `.js` (`.ts` under a tsconfig) — the same answer `inspectProject()` gives
- * once the file exists.
+ * A fresh manifest declares `"type": "module"`, so the entry it names is the
+ * `--out` path or the ESM extension for the project's language — the same
+ * file `emitScaffold` writes once the manifest exists.
  */
 function emitPackageJson(
   target: string,
-  opts: { slug: string; description: string },
+  opts: { slug: string; description: string; out: string | null },
 ): { outcome: WriteOutcome; warnings: readonly string[] } {
   const path = join(target, "package.json");
+  const { lang } = inspectProject(target);
   if (!existsSync(path)) {
-    const { lang } = inspectProject(target);
-    const entryFile = `${ADAPTER_BASENAME}${lang === "ts" ? ".ts" : ".js"}`;
-    writeFileSync(path, packageJson({ ...opts, entryFile, lang }));
+    const entryFile = opts.out ?? `${ADAPTER_BASENAME}${adapterExtension(lang, "esm")}`;
+    writeFileSync(
+      path,
+      packageJson({ slug: opts.slug, description: opts.description, entryFile, lang }),
+    );
     return { outcome: "written", warnings: [] };
   }
   let existing: string;
@@ -369,7 +372,7 @@ function emitPackageJson(
     const msg = exc instanceof Error ? exc.message : String(exc);
     return { outcome: "skipped", warnings: [`could not read package.json (${msg})`] };
   }
-  const merged = mergePackageJson(existing);
+  const merged = mergePackageJson(existing, lang);
   if (merged.content !== null) {
     writeFileSync(path, merged.content);
     return { outcome: "updated", warnings: merged.warnings };
@@ -420,9 +423,9 @@ interface ScaffoldResult {
  * Write the scaffold into `target`.
  *
  * `package.json` goes first, deliberately: the entry file's extension follows
- * the manifest's `"type"` (`.js` under
- * `"module"`, `.mjs` otherwise), so a fresh scaffold must declare
- * `"type": "module"` before the project is inspected.
+ * the manifest's `"type"` (`.js` / `.ts` under `"module"`, `.mjs` / `.mts`
+ * otherwise), so a fresh scaffold must declare `"type": "module"` before the
+ * project is inspected.
  */
 function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   const skipped: string[] = [];
@@ -439,7 +442,7 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   };
   const { name, description, framework } = opts;
 
-  const pkg = emitPackageJson(target, { slug: opts.slug, description });
+  const pkg = emitPackageJson(target, { slug: opts.slug, description, out: opts.out });
   warnings.push(...pkg.warnings);
 
   const profile = inspectProject(target);
