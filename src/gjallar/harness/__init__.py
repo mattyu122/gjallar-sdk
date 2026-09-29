@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from gjallar import needs
+from gjallar.harness.task_health import TaskHealth
 
 _RATE_UNIT_SECONDS = {
     "sec": 1,
@@ -80,6 +81,9 @@ class HarnessConfig:
     # it changes what an existing agent's model sees; `gjallar init` turns it
     # on for new projects.
     auto_needs: bool = False
+    # Decline Gjallar's "can you do this?" while this agent's recent tasks keep
+    # failing (see gjallar.harness.task_health). None switches it off.
+    task_health: TaskHealth | None = field(default_factory=TaskHealth)
 
     def __post_init__(self) -> None:
         # Fail at construction, not first request: a typo'd rate spec would
@@ -99,6 +103,8 @@ class HarnessConfig:
                     "http(s) URL (e.g. 'https://your-agent.example.com') — the "
                     "signature agentDid binding derives from its hostname"
                 )
+        if self.task_health is not None and not isinstance(self.task_health, TaskHealth):
+            raise TypeError("invalid task_health: expected a TaskHealth or None")
 
 
 @dataclass
@@ -124,14 +130,16 @@ def routes_to_evaluator(agent, is_eval: bool) -> bool:
     return is_eval and agent._eval_handler is not None
 
 
-def compose(agent, cfg: HarnessConfig):
+def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = None):
     """Build the ordered guard pipeline bound to an agent + config.
 
     Returns an object exposing ``run(message, ctx, client_ip, gjallar_meta,
     request_id, is_eval) -> str`` that raises
     :class:`gjallar.harness.errors.HarnessReject` on a guard failure and applies
-    graceful fallback if the handler raises.
+    graceful fallback if the handler raises. ``clock`` replaces the monotonic
+    clock task health reads, for tests.
     """
+    from gjallar.harness.errors import HarnessReject
     from gjallar.harness.guards import (
         InputGuard,
         OutputGuard,
@@ -139,12 +147,16 @@ def compose(agent, cfg: HarnessConfig):
         SizeLimitGuard,
     )
     from gjallar.harness.signature import SignatureGate
+    from gjallar.harness.task_health import TaskHealthMonitor, answer_while_tripped
 
     size = SizeLimitGuard(cfg)
     rate = RateLimitGuard(cfg)
     sig = SignatureGate(cfg, agent)
     inp = InputGuard(cfg)
     out = OutputGuard(cfg)
+    health = (
+        TaskHealthMonitor(cfg.task_health, clock=clock) if cfg.task_health is not None else None
+    )
 
     class _Pipeline:
         def check_cheap(
@@ -205,6 +217,16 @@ def compose(agent, cfg: HarnessConfig):
                 size.check(guard_ctx)
                 rate.check(guard_ctx)
             sig.check(guard_ctx)
+            # Task health: while this agent's recent tasks keep failing, the
+            # question is answered here — the decline, or RecentTasksFailed for
+            # registration's probe — and reaches neither eval_llm nor the handler.
+            # It is answered before input validators run, on the text as it came
+            # off the wire: the answer uses none of the text but the probe word,
+            # and a validator that raised, hid the probe or rewrote a question
+            # into it would turn the decline into an error, which Gjallar reads
+            # as "yes".
+            if is_eval and health is not None and health.declining():
+                return answer_while_tripped(message)
             guard_ctx.message = inp.apply(guard_ctx)
             # Automatic cross-session memory (L3): when the network granted
             # recall (the customer consented), retrieve the relevant past memory
@@ -222,10 +244,35 @@ def compose(agent, cfg: HarnessConfig):
             text_protocol = cfg.auto_needs and not is_eval
             if text_protocol:
                 guard_ctx.message = needs.with_instruction(guard_ctx.message)
-            if routes_to_evaluator(agent, is_eval):
-                reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
-            else:
-                reply = agent.handle_invoke(guard_ctx.message, ctx)
+            if is_eval:
+                answer = (
+                    agent.handle_eval_invoke
+                    if routes_to_evaluator(agent, is_eval)
+                    else agent.handle_invoke
+                )
+                return self._finish(answer(guard_ctx.message, ctx), text_protocol)
+            return self._run_task(guard_ctx.message, ctx, text_protocol)
+
+        def _run_task(self, message, ctx, text_protocol):
+            """Run a task, telling task health how it went."""
+            if health is None:
+                return self._finish(agent.handle_invoke(message, ctx), text_protocol)
+            started_at = health.now()
+            try:
+                result = self._finish(agent.handle_invoke(message, ctx), text_protocol)
+            except HarnessReject:
+                raise
+            except Exception as exc:
+                health.failed(
+                    started_at=started_at,
+                    conversation=str(getattr(ctx, "context_id", "") or ""),
+                    error=type(exc).__name__,
+                )
+                raise
+            health.succeeded(started_at=started_at)
+            return result
+
+        def _finish(self, reply, text_protocol):
             # A need is not a reply to filter or cap — it was bounded when it
             # was built — and one recorded through the tool form outranks
             # whatever the model wrote after calling it.

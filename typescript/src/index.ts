@@ -115,6 +115,9 @@ export type {
   PipelineDeps,
   PipelineRunArgs,
 } from "./harness/pipeline.js";
+// When recent task failures make the agent decline Gjallar's question (0.31.0)
+export { RecentTasksFailed, TaskHealth } from "./harness/taskHealth.js";
+export type { TaskHealthInit } from "./harness/taskHealth.js";
 
 // Signing / invocation-proof verification
 export {

@@ -149,7 +149,9 @@ class GjallarAgent:
         # would take the question for a customer's request. ``None`` keeps
         # the 0.8.0a1 routing through the main handler, safe only for a
         # model-only handler. See simple.py:build_agent and
-        # gjallar.evaluation.eval_llm_from.
+        # gjallar.evaluation.eval_llm_from. (0.31.0) While the agent's recent
+        # tasks keep failing, harness task health answers the question itself
+        # and neither callable is called.
         self._eval_handler: Callable | None = None
 
         # Harness policy (size/rate/signature/guards). Set by ``build_agent``;

@@ -36,7 +36,8 @@ this document has a bug (fix it).
 | `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
 | `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (client-IP sliding window, LRU-bounded 10_000 keys), `InputGuard`, `OutputGuard` |
 | `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
-| `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort) |
+| `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort); task health: a tripped agent's question is answered after the signature gate and before input validators, recall and the handler, and every task's outcome is recorded |
+| `harness/taskHealth.ts` | `harness/task_health.py` | (0.31.0) `TaskHealth` (eager validation; the messages name Python's snake_case fields, byte for byte), the pure rules `statusAt` / `afterFailure` / `afterSuccess` over a frozen `HealthState`, `TaskHealthMonitor` (Python adds a lock: its handlers run on a thread pool), `answerWhileTripped`, `RecentTasksFailed`, `TRIPPED_VERDICT`. Pinned with Python by `../tests/vectors/task_health.json` |
 | `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
@@ -112,9 +113,12 @@ undefined/omitted) for absent industry/location/languages so JSON carries
 `maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
 signatureMode "auto", issuerDid "did:web:gjallarai.com", inputValidators [],
 outputFilters [], maxOutputBytes 65_536, nonceCacheTtlS 300, publicUrl null,
-autoRecall true`. Eager validation: rate units {sec, second, min, minute, hour,
+autoRecall true, taskHealth {tripAfter 3, minConversations 2, minSpanS 60,
+retryAfterS 120, maxRetryAfterS 1800}` (`taskHealth: null` switches it off).
+Eager validation: rate units {sec, second, min, minute, hour,
 day} → error naming grammar on anything else / non-positive / malformed count;
-publicUrl must be absolute http(s) with a hostname.
+publicUrl must be absolute http(s) with a hostname; each taskHealth field as
+`../tests/vectors/task_health.json` pins it.
 
 ### Signature verification (signing.py + harness/signature.py)
 - JCS canonical = JSON with lexicographically sorted keys, no whitespace,
@@ -311,6 +315,19 @@ These are intentional and do not affect conformant Gjallar traffic:
   `requirements.txt` line needs none. The cost: an npm operator who skips the
   printed command gets a file that fails to import.
 
+- **Task health counts every thrown value but `HarnessReject`.** Python also
+  leaves out a `BaseException` that is not an `Exception` —
+  `KeyboardInterrupt`, `SystemExit`, `asyncio.CancelledError` — which is how
+  Python cancels work from outside. The SDK never cancels a JavaScript
+  handler, so an `AbortError` a handler throws is its own abort, usually its
+  own timeout, and counts as a failure, as a vendor timeout does in Python.
+  `TaskHealth` takes an init object (`{ tripAfter }`) and refuses an unknown
+  key with a `TypeError`, where Python takes keyword arguments; `HarnessConfig`
+  refuses a `taskHealth` that is neither a `TaskHealth`, an init object nor
+  `null` with a `TypeError` naming `null` where Python's names `None`. A
+  JavaScript number cannot tell `3.0` from `3`, so Python accepts an integral
+  float for the integer fields too.
+
 ### Concurrency model (server.py port note)
 Python bounds a threadpool; Node is a single-threaded event loop, so the
 semaphore bounds **concurrent in-flight handler invocations** (async
@@ -404,4 +421,6 @@ Python (`stableAgentId("X")` === Python `_stable_agent_id("X")`).
   behavior the Python tests lock must be locked here too.
 - `tests/vectors.test.ts` MUST verify `../tests/vectors/invocation_proof.json`
   (same golden vector as Python) end-to-end.
+- `tests/taskHealth.test.ts` MUST replay `../tests/vectors/task_health.json`
+  (the same scenarios, validation messages and decline bytes as Python).
 - Cross-language checks live in `scripts/` (run against the Python side).

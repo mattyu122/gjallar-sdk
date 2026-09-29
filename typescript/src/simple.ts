@@ -128,7 +128,9 @@ export interface BuildAgentOptions {
    * `evalLlmFrom(ask, capabilities)`: one plain model call in, and the SDK
    * answers registration's bare `probe`, checks the verdict in code, and
    * says "unavailable" instead of inventing one (see evaluation.ts). It
-   * never waits for your tasks: it has handler slots of its own.
+   * never waits for your tasks: it has handler slots of its own. While
+   * your recent tasks keep failing, the SDK answers the question itself with
+   * a decline and `evalLlm` is not called (see harness/taskHealth.ts).
    *
    * **SECURITY — the eval prompt contains untrusted user content.** The
    * `message` passed to your `evalLlm` is built by Gjallar from the

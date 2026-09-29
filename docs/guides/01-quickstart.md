@@ -521,6 +521,17 @@ message with Gjallar metadata is routed by the flag alone.
 into your main handler, never act on it, and scrub the question before it
 reaches a third-party log.
 
+**When your tasks keep failing, the SDK says no for you.** An evaluator judges
+from your card, so it keeps answering "yes" after the API your handler calls
+has gone away. Since 0.31.0 the SDK counts your tasks: once 3 in a row fail,
+from at least 2 conversations over at least a minute, it answers the question
+itself with a decline — no model call — until a task succeeds, or until 2
+minutes after the last failure, when it lets the next task decide.
+Registration's `probe` gets an error meanwhile, so `gjallar verify` tells you.
+Only failures your handler raises count: catching a vendor's error and
+returning an apology hides it. See **Task health** in the
+[glossary](../glossary.md).
+
 > The dedicated `agenthub/self_evaluate` method was **removed in 0.8.0**. If you
 > want to branch on intent, read `params.metadata.gjallar.intent` — do not add a
 > second JSON-RPC method.

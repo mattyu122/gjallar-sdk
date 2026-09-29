@@ -7,6 +7,9 @@
  * changes the wire/card shape.
  */
 
+import { TaskHealth } from "./taskHealth.js";
+import type { TaskHealthInit } from "./taskHealth.js";
+
 const RATE_UNIT_SECONDS: Readonly<Record<string, number>> = Object.freeze({
   sec: 1,
   second: 1,
@@ -95,6 +98,28 @@ export interface HarnessConfigInit {
    * for new projects.
    */
   autoNeeds?: boolean;
+  /**
+   * Decline Gjallar's "can you do this?" while this agent's recent tasks keep
+   * failing (see taskHealth.ts). `null` switches it off.
+   */
+  taskHealth?: TaskHealthInit | null;
+}
+
+/**
+ * The policy a `taskHealth` option names: `null` switches task health off and
+ * `undefined` keeps the defaults. Anything but a `TaskHealth` or its init
+ * object is refused, as Python refuses anything but a `TaskHealth` or `None`:
+ * a `false` meant as "off" must not quietly leave it on.
+ */
+function taskHealthFrom(value: unknown): TaskHealth | null {
+  if (value === null) return null;
+  if (value === undefined) return new TaskHealth();
+  if (value instanceof TaskHealth) return value;
+  const prototype = typeof value === "object" ? Object.getPrototypeOf(value) : undefined;
+  if (prototype === Object.prototype || prototype === null) {
+    return new TaskHealth(value as TaskHealthInit);
+  }
+  throw new TypeError("invalid task_health: expected a TaskHealth or null");
 }
 
 /**
@@ -119,6 +144,7 @@ export class HarnessConfig {
   readonly rootPath: string | null;
   readonly autoRecall: boolean;
   readonly autoNeeds: boolean;
+  readonly taskHealth: TaskHealth | null;
 
   constructor(init: HarnessConfigInit = {}) {
     this.maxBodyBytes = init.maxBodyBytes !== undefined ? init.maxBodyBytes : 1_048_576;
@@ -134,6 +160,7 @@ export class HarnessConfig {
     this.rootPath = init.rootPath !== undefined ? init.rootPath : null;
     this.autoRecall = init.autoRecall ?? true;
     this.autoNeeds = init.autoNeeds ?? false;
+    this.taskHealth = taskHealthFrom(init.taskHealth);
 
     // Fail at construction, not first request: a typo'd rate spec would
     // otherwise surface as a per-request 500 that never mentions

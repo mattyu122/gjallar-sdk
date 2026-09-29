@@ -164,7 +164,9 @@ def build_agent(
       inventing one (see ``gjallar.evaluation``). It never waits for your
       tasks: it has handler slots of its own, and an async one runs on an
       event loop of its own — so it must not share an async client with
-      your handler.
+      your handler. While your recent tasks keep failing, the SDK answers
+      the question itself with a decline and ``eval_llm`` is not called
+      (``gjallar.harness.task_health``).
 
       **SECURITY — the eval prompt contains untrusted user content.**
       The ``message`` passed to your ``eval_llm`` is built by Gjallar

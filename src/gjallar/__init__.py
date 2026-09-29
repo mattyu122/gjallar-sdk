@@ -41,7 +41,8 @@ from gjallar.evaluation import (
     is_self_evaluation,
     verdict_from_reply,
 )
-from gjallar.harness import HarnessConfig
+from gjallar.harness import HarnessConfig, TaskHealth
+from gjallar.harness.task_health import RecentTasksFailed
 from gjallar.llm import claude, echo, openai
 from gjallar.models import (
     AgentContext,
@@ -87,6 +88,9 @@ __all__ = [
     "model",
     # Security/reliability harness (iteration 1) — secure defaults + escape hatches
     "HarnessConfig",
+    # When recent task failures make the agent decline Gjallar's question (0.31.0)
+    "TaskHealth",
+    "RecentTasksFailed",
     # Protocol models (used by class-based GjallarAgent agents)
     "InvokeRequest",
     "InvokeResponse",

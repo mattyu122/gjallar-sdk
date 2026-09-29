@@ -526,6 +526,11 @@ them.
   self-evaluation flag with the bare word `probe` as its text, so it goes to
   your `eval_llm` if you passed one — an evaluator that raises on it fails
   here. `eval_llm_from` declines it without calling your model.
+- `Internal handler error (RecentTasksFailed)` means the SDK answered the probe
+  itself: your agent's recent tasks failed (3 in a row, from at least 2
+  conversations), so it is declining Gjallar's question until one succeeds
+  (0.31.0). The agent's log names the error your handler raised. Fix that,
+  then restart the agent or send it a task that succeeds.
 - The response body includes `"jsonrpc": "2.0"` and a `"result"`. Registration
   does not check either, but `verify` does, and so does every real request that
   follows.

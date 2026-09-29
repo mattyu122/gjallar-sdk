@@ -32,6 +32,10 @@ round, so give it well under that. The evaluator then:
   (``EVALUATION_UNAVAILABLE``) instead of inventing one, so Gjallar records
   the truth — this agent did not answer.
 
+While this agent's recent tasks keep failing, the SDK answers the question
+itself with a decline and this evaluator is not called; see
+``gjallar.harness.task_health``.
+
 Writing an evaluator by hand instead: one that matches words in code should
 match them against ``evaluation_task(message)`` only — the question quotes the
 agent's own card after the task, and matching the whole message finds its own

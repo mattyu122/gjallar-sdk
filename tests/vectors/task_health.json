@@ -1,0 +1,107 @@
+{
+  "about": "Task health (0.31.0): the rules by which a run of failed tasks makes the SDK answer Gjallar's question with a decline. Replayed by tests/test_task_health.py and typescript/tests/taskHealth.test.ts. Times are seconds on a monotonic clock. A step's 'started' (when the task's call began) defaults to its 'at'. After every step the state must be 'expect'; a 'check' step changes nothing.",
+  "defaults": {"trip_after": 3, "min_conversations": 2, "min_span_s": 60, "retry_after_s": 120, "max_retry_after_s": 1800},
+  "tripped_verdict": "{\"confidence\": 0.0, \"can_handle\": false, \"reasoning\": \"This agent is not taking tasks right now: its recent tasks failed.\", \"capabilities_matched\": []}",
+  "probe_error_class": "RecentTasksFailed",
+  "invalid_policies": [
+    {"policy": {"trip_after": 0}, "error": "invalid task_health.trip_after: expected an integer >= 1"},
+    {"policy": {"trip_after": 2.5}, "error": "invalid task_health.trip_after: expected an integer >= 1"},
+    {"policy": {"trip_after": true}, "error": "invalid task_health.trip_after: expected an integer >= 1"},
+    {"policy": {"trip_after": "3"}, "error": "invalid task_health.trip_after: expected an integer >= 1"},
+    {"policy": {"min_conversations": 0}, "error": "invalid task_health.min_conversations: expected an integer from 1 to trip_after"},
+    {"policy": {"min_conversations": 4}, "error": "invalid task_health.min_conversations: expected an integer from 1 to trip_after"},
+    {"policy": {"min_span_s": -1}, "error": "invalid task_health.min_span_s: expected a finite number >= 0"},
+    {"policy": {"min_span_s": null}, "error": "invalid task_health.min_span_s: expected a finite number >= 0"},
+    {"policy": {"retry_after_s": 0}, "error": "invalid task_health.retry_after_s: expected a finite number > 0"},
+    {"policy": {"max_retry_after_s": 60}, "error": "invalid task_health.max_retry_after_s: expected a finite number >= retry_after_s"}
+  ],
+  "scenarios": [
+    {"name": "one conversation never trips it", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 61, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 120, "event": "fail", "conversation": "c1", "expect": "healthy"}]},
+    {"name": "three failures from two conversations over a minute trip it", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"}]},
+    {"name": "a burst shorter than the span trips it only once the span is reached", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 1, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 2, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 59, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"}]},
+    {"name": "a success clears the run", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 40, "event": "ok", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 90, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 100, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 121, "event": "fail", "conversation": "c2", "expect": "tripped"}]},
+    {"name": "while healthy even a success begun long ago clears the run", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 61, "event": "ok", "started": -100, "expect": "healthy"},
+      {"at": 62, "event": "fail", "conversation": "c1", "expect": "healthy"}]},
+    {"name": "the cooldown ends in a trial and a success heals", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 179, "event": "check", "expect": "tripped"},
+      {"at": 180, "event": "check", "expect": "trial"},
+      {"at": 200, "event": "ok", "started": 190, "expect": "healthy"}]},
+    {"name": "a failure in a trial trips it again and doubles the cooldown", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 200, "event": "fail", "conversation": "c3", "started": 190, "expect": "tripped"},
+      {"at": 439, "event": "check", "expect": "tripped"},
+      {"at": 440, "event": "check", "expect": "trial"},
+      {"at": 450, "event": "fail", "conversation": "c3", "started": 445, "expect": "tripped"},
+      {"at": 929, "event": "check", "expect": "tripped"},
+      {"at": 930, "event": "check", "expect": "trial"}]},
+    {"name": "the cooldown stops doubling at its cap", "policy": {"max_retry_after_s": 300}, "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 180, "event": "fail", "conversation": "c3", "expect": "tripped"},
+      {"at": 420, "event": "check", "expect": "trial"},
+      {"at": 420, "event": "fail", "conversation": "c3", "expect": "tripped"},
+      {"at": 719, "event": "check", "expect": "tripped"},
+      {"at": 720, "event": "check", "expect": "trial"}]},
+    {"name": "a failure while tripped moves the trial later without doubling", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 100, "event": "fail", "conversation": "c2", "started": 90, "expect": "tripped"},
+      {"at": 219, "event": "check", "expect": "tripped"},
+      {"at": 220, "event": "check", "expect": "trial"}]},
+    {"name": "a success from a call begun before the trip does not heal", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 70, "event": "ok", "started": 50, "expect": "tripped"},
+      {"at": 80, "event": "ok", "started": 60, "expect": "healthy"}]},
+    {"name": "a failure from a call begun before the trip does not move the trial", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 150, "event": "fail", "conversation": "c2", "started": 55, "expect": "tripped"},
+      {"at": 180, "event": "check", "expect": "trial"}]},
+    {"name": "a success after a doubled cooldown restores the first one", "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 30, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 60, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 180, "event": "fail", "conversation": "c3", "expect": "tripped"},
+      {"at": 420, "event": "check", "expect": "trial"},
+      {"at": 430, "event": "ok", "started": 425, "expect": "healthy"},
+      {"at": 500, "event": "fail", "conversation": "c1", "expect": "healthy"},
+      {"at": 530, "event": "fail", "conversation": "c2", "expect": "healthy"},
+      {"at": 560, "event": "fail", "conversation": "c1", "expect": "tripped"},
+      {"at": 679, "event": "check", "expect": "tripped"},
+      {"at": 680, "event": "check", "expect": "trial"}]},
+    {"name": "trip_after 1 with one conversation and no span trips it at once", "policy": {"trip_after": 1, "min_conversations": 1, "min_span_s": 0}, "steps": [
+      {"at": 0, "event": "fail", "conversation": "c1", "expect": "tripped"}]}
+  ]
+}

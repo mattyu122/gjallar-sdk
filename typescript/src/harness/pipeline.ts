@@ -7,6 +7,8 @@
 import type { GuardContext, HarnessConfig, AgentContextLike } from "./config.js";
 import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "./guards.js";
 import { SignatureGate } from "./signature.js";
+import { HarnessReject } from "./errors.js";
+import { TaskHealthMonitor, answerWhileTripped, errorName } from "./taskHealth.js";
 import { NeedInput, parseMarked, takeRecorded, withInstruction } from "../needs.js";
 import type { SignatureGateDeps } from "./signature.js";
 
@@ -72,9 +74,10 @@ export interface HarnessPipeline {
   run(args: PipelineRunArgs): Promise<string | NeedInput>;
 }
 
-/** Test seam forwarded to `SignatureGate` (mirrors the Python tests'
- * monkeypatch of `gjallar.signing.resolve_issuer_key`). */
-export type PipelineDeps = SignatureGateDeps;
+/** Test seams: `SignatureGate`'s (mirrors the Python tests' monkeypatch of
+ * `gjallar.signing.resolve_issuer_key`), plus the monotonic seconds task
+ * health reads (Python: `compose(..., clock=...)`). */
+export type PipelineDeps = SignatureGateDeps & { readonly clock?: () => number };
 
 /**
  * Build the ordered guard pipeline bound to an agent + config.
@@ -95,6 +98,43 @@ export function composePipeline(
   const sig = new SignatureGate(cfg, agent, deps);
   const inp = new InputGuard(cfg);
   const out = new OutputGuard(cfg);
+  const health =
+    cfg.taskHealth === null ? null : new TaskHealthMonitor(cfg.taskHealth, deps.clock);
+
+  // A need is not a reply to filter or cap — it was bounded when it was
+  // built — and one recorded through the tool form outranks whatever the
+  // model wrote after calling it.
+  const finish = (reply: string | NeedInput, textProtocol: boolean): string | NeedInput => {
+    const recorded = takeRecorded();
+    if (recorded !== null) return recorded;
+    if (reply instanceof NeedInput) return reply;
+    if (textProtocol) {
+      const marked = parseMarked(reply);
+      if (marked !== null) return marked;
+    }
+    return out.apply(reply);
+  };
+
+  /** Run a task, telling task health how it went. */
+  const runTask = async (
+    message: string,
+    args: PipelineRunArgs,
+    textProtocol: boolean,
+  ): Promise<string | NeedInput> => {
+    if (health === null) return finish(await agent.handleInvoke(message, args.ctx), textProtocol);
+    const startedAt = health.now();
+    let result: string | NeedInput;
+    try {
+      result = finish(await agent.handleInvoke(message, args.ctx), textProtocol);
+    } catch (e) {
+      if (!(e instanceof HarnessReject)) {
+        health.failed({ startedAt, conversation: args.ctx?.contextId ?? "", error: errorName(e) });
+      }
+      throw e;
+    }
+    health.succeeded({ startedAt });
+    return result;
+  };
 
   const makeCtx = (args: PipelineCallArgs): GuardContext => ({
     message: args.message,
@@ -123,6 +163,16 @@ export function composePipeline(
         rate.check(ctx);
       }
       await sig.check(ctx);
+      // Task health: while this agent's recent tasks keep failing, the
+      // question is answered here — the decline, or RecentTasksFailed for
+      // registration's probe — and reaches neither evalLlm nor the handler.
+      // It is answered before input validators run, on the text as it came off
+      // the wire: the answer uses none of the text but the probe word, and a
+      // validator that threw, hid the probe or rewrote a question into it would
+      // turn the decline into an error, which Gjallar reads as "yes".
+      if (args.isEval && health !== null && health.declining()) {
+        return answerWhileTripped(args.message);
+      }
       ctx.message = inp.apply(ctx);
       // Automatic cross-session memory (L3): when the network granted recall
       // (the customer consented), retrieve the relevant past memory and
@@ -144,20 +194,14 @@ export function composePipeline(
       // which is routing-only and must never ask for anything.
       const textProtocol = cfg.autoNeeds && !args.isEval;
       if (textProtocol) ctx.message = withInstruction(ctx.message);
-      const reply = routesToEvaluator(agent, args.isEval)
-        ? await agent.handleEvalInvoke(ctx.message, args.ctx)
-        : await agent.handleInvoke(ctx.message, args.ctx);
-      // A need is not a reply to filter or cap — it was bounded when it was
-      // built — and one recorded through the tool form outranks whatever the
-      // model wrote after calling it.
-      const recorded = takeRecorded();
-      if (recorded !== null) return recorded;
-      if (reply instanceof NeedInput) return reply;
-      if (textProtocol) {
-        const marked = parseMarked(reply);
-        if (marked !== null) return marked;
+      if (args.isEval) {
+        const reply =
+          routesToEvaluator(agent, args.isEval)
+            ? await agent.handleEvalInvoke(ctx.message, args.ctx)
+            : await agent.handleInvoke(ctx.message, args.ctx);
+        return finish(reply, textProtocol);
       }
-      return out.apply(reply);
+      return runTask(ctx.message, args, textProtocol);
     },
   };
 }

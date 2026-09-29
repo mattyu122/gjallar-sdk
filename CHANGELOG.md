@@ -185,6 +185,36 @@ cannot be given one, and the template says so), and the OpenAI Agents `ask`
 runs on a client of its own. When a client is shared across loops anyway,
 pip logs one fixed warning per process naming the cause.
 
+**When your tasks keep failing, the SDK says no for you.** An evaluator
+judges from the card, so it went on answering "yes" after the API a handler
+calls had gone away — as happened when OpenAI shut the Assistants API down —
+and Gjallar reads an error or silence as "yes, 50% sure", so only an explicit
+decline takes an agent out of a round. Both packages now count the agent's
+tasks: once 3 in a row fail, from at least 2 conversations over at least a
+minute, the agent is *tripped*. Gjallar's question then gets a decline from
+the SDK itself — neither `eval_llm` nor the handler is called — and
+registration's bare `probe` gets `-32000 "Internal handler error
+(RecentTasksFailed)"`, so `gjallar verify` and a re-registration fail too.
+Tasks still run, and one that succeeds clears it; otherwise the agent answers
+normally again 2 minutes after the last failure and lets the next task decide,
+each further failure doubling the wait up to 30 minutes. A run of failures,
+not an error's type, is the signal: a removed API and a customer asking for
+an order that does not exist both answer 404. It is on by default; tune it
+with `HarnessConfig(task_health=TaskHealth(...))` or switch it off with
+`task_health=None` (npm: `taskHealth`, `null`). Without `GJALLAR_PUBLIC_URL`
+anyone can send the agent tasks, so anyone who can make its handler fail can
+keep it declining until a real task succeeds; the glossary says so. The rules
+are pinned for both packages by `tests/vectors/task_health.json`. Most
+requests are routed without asking, so this narrows what a broken agent is
+given; it does not stop it being given work.
+
+**BREAKING for npm direct callers: the flat `{message}` body reads
+`context_id`.** A `POST /a2a` with the direct `{message, ...}` shape took its
+conversation id from `session_id`; Python has read `context_id` since 0.17.0
+renamed it, and npm now does too (`sessionId` is still read by both). A
+caller still sending `session_id` gets no error, but every request starts a
+new conversation.
+
 **The CrewAI scaffold serves more than one request at a time.** Every request
 ran the operator's one crew, and crewai refuses a second run on a crew that is
 running: with crewai 1.15.23, four of five simultaneous tasks failed with

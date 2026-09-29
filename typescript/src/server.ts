@@ -10,6 +10,7 @@ import { A2A_VERSION, A2A_VERSION_HEADER, TASK_STATE_COMPLETED, describeParts, p
 import { isSelfEvaluation } from "./evaluation.js";
 import { HarnessReject } from "./harness/errors.js";
 import { routesToEvaluator } from "./harness/pipeline.js";
+import { RecentTasksFailed } from "./harness/taskHealth.js";
 import { Callback, runWithCallback } from "./history.js";
 import { parseAnswers, runWithNeedRecording } from "./needs.js";
 import type { NeedInput } from "./needs.js";
@@ -476,7 +477,8 @@ async function handleDirectMessage(
   const rawMessage = body["message"];
   const message = rawMessage ? String(rawMessage) : "";
   const ctx: AgentContext = {
-    contextId: String(body["session_id"] || body["sessionId"] || randomUUID()),
+    // `context_id`, as Python has read it since 0.17.0 renamed `session_id`.
+    contextId: String(body["context_id"] || body["sessionId"] || randomUUID()),
     taskId: String(body["task_id"] || body["taskId"] || randomUUID()),
   };
   const requestId = randomUUID();
@@ -695,11 +697,18 @@ function sendMessageSendError(
     });
     return;
   }
-  logger.exception(
-    `Agent ${ctx.handlerLabel} failed (message/send, intent=${ctx.intentLabel}) ` +
-      `req=${ctx.requestId}`,
-    e,
-  );
+  if (e instanceof RecentTasksFailed) {
+    // Registration's probe, answered on purpose while this agent's recent
+    // tasks keep failing; the task-health log already said why, so one line
+    // rather than a stack trace.
+    logger.warning(`answered registration's probe with RecentTasksFailed | req=${ctx.requestId}`);
+  } else {
+    logger.exception(
+      `Agent ${ctx.handlerLabel} failed (message/send, intent=${ctx.intentLabel}) ` +
+        `req=${ctx.requestId}`,
+      e,
+    );
+  }
   sendJson(res, 200, {
     jsonrpc: "2.0",
     id: rpcId,

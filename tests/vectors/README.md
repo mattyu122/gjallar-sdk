@@ -24,3 +24,14 @@ coordinated Seam-B event (see `gjallar-api/COORDINATION.md`).
 
 The `created` timestamp is not part of the signed `claims`, so it does not affect
 verification.
+
+## `task_health.json`
+
+The rules of task health (0.31.0): when a run of failed tasks makes the SDK
+answer Gjallar's "can you do this?" with a decline, when it offers the agent
+again, and what heals it — as timed event sequences with the state after each
+step, plus the policy validation messages and the exact decline bytes. Both
+`tests/test_task_health.py` and `typescript/tests/taskHealth.test.ts` replay
+it, so the two SDKs cannot drift on any of them. Written by hand from the
+spec (`docs/superpowers/specs/2026-09-29-task-health-decline-design.md`), not
+produced by either implementation.

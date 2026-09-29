@@ -20,6 +20,7 @@ from gjallar import a2a_wire
 from gjallar.evaluation import is_self_evaluation
 from gjallar.harness import routes_to_evaluator
 from gjallar.harness.errors import HarnessReject as _HarnessReject
+from gjallar.harness.task_health import RecentTasksFailed
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
 from gjallar.needs import NeedInput, _close_recording, _open_recording, parse_answers
@@ -586,14 +587,22 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 status_code=hr.http_status,
             )
         except Exception as e:
-            # See note above: full traceback to logs, exception class only
-            # on the wire so we don't leak handler-side detail.
-            logger.exception(
-                "Agent %s failed (message/send, intent=%s) req=%s",
-                "eval handler" if routes_to_evaluator(agent, is_eval) else "invoke handler",
-                "self_evaluate" if is_eval else "task",
-                request_id,
-            )
+            if isinstance(e, RecentTasksFailed):
+                # Registration's probe, answered on purpose while this agent's
+                # recent tasks keep failing; the task-health log already said
+                # why, so one line rather than a traceback.
+                logger.warning(
+                    "answered registration's probe with RecentTasksFailed | req=%s", request_id
+                )
+            else:
+                # See note above: full traceback to logs, exception class only
+                # on the wire so we don't leak handler-side detail.
+                logger.exception(
+                    "Agent %s failed (message/send, intent=%s) req=%s",
+                    "eval handler" if routes_to_evaluator(agent, is_eval) else "invoke handler",
+                    "self_evaluate" if is_eval else "task",
+                    request_id,
+                )
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",

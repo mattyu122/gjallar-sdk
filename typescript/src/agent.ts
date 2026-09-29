@@ -169,7 +169,9 @@ export class GjallarAgent {
    * Required whenever the main handler runs tools, calls paid APIs or is not
    * a model: it would take the question for a customer's request. `null`
    * keeps the routing through the main handler, safe only for a model-only
-   * handler. See `buildAgent` in simple.ts and `evalLlmFrom`.
+   * handler. See `buildAgent` in simple.ts and `evalLlmFrom`. (0.31.0) While
+   * the agent's recent tasks keep failing, harness task health answers the
+   * question itself and neither handler is called.
    */
   evalHandler: InvokeHandler | null = null;
 
