@@ -1116,6 +1116,45 @@ def test_cmd_init_force_overwrites(tmp_path, monkeypatch):
     assert "from gjallar import Action, define_agent" in target.read_text()
 
 
+def test_cmd_init_force_reports_wrote_then_replaced(tmp_path, monkeypatch, capsys):
+    """``wrote`` for a new entry file, ``replaced`` for one --force overwrote:
+    the operator can tell whether a file of theirs went. npm prints the same
+    two words (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    assert cli.cmd_init(_init_args(force=True)) == 0
+    first = capsys.readouterr().out
+    assert "wrote  gjallar_deploy.py" in first
+    assert "replaced gjallar_deploy.py" not in first
+    assert cli.cmd_init(_init_args(force=True)) == 0
+    second = capsys.readouterr().out
+    assert "replaced gjallar_deploy.py" in second
+    assert "wrote  gjallar_deploy.py" not in second
+
+
+def test_cmd_init_force_keeps_old_entry_when_write_dies(tmp_path, monkeypatch, capsys):
+    """test_atomic_write_no_partial_file_on_interrupt proves the helper never
+    half-writes its target; this proves init writes the entry file through it.
+    Only the rename onto the entry file fails, so an earlier write failing
+    cannot make this pass. npm locks the same (typescript/tests/init.test.ts)."""
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "gjallar_deploy.py"
+    entry.write_text("# mine\n")
+    real_replace = os.replace
+
+    def die_on_the_entry_file(src, dst):
+        if os.path.basename(dst) == "gjallar_deploy.py":
+            raise InterruptedError("simulated kill")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("os.replace", die_on_the_entry_file)
+    with pytest.raises(InterruptedError):
+        cli.cmd_init(_init_args(force=True))
+    assert entry.read_text() == "# mine\n"
+    assert "replaced gjallar_deploy.py" not in capsys.readouterr().out
+
+
 def test_cmd_init_respects_custom_out_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert cli.cmd_init(_init_args(out="foo.py")) == 0

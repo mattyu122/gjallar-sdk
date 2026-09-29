@@ -29,6 +29,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -345,6 +346,19 @@ function writeIfAbsent(path: string, content: string): WriteOutcome {
 }
 
 /**
+ * Write `content` to `path` through a sibling `.tmp` and a rename, as pip's
+ * `_atomic_write` does. The rename swaps the whole file in one step, so a kill
+ * or a full disk mid-write leaves what was there before — the operator's entry
+ * file, or none, which the next run writes — never a truncated one. A failed
+ * write leaves the `.tmp` behind, as pip's does.
+ */
+function atomicWrite(path: string, content: string): void {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, path);
+}
+
+/**
  * Create or fold into `package.json`; returns the outcome + any warnings.
  *
  * A fresh manifest declares `"type": "module"`, so the entry it names is the
@@ -461,15 +475,13 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   // to exist on both paths, not just the --force one.
   const entryPath = join(target, entryFile);
   mkdirSync(dirname(entryPath), { recursive: true });
-  if (opts.force) {
-    writeFileSync(entryPath, rendered);
-    print(`  wrote  ${entryFile}`);
+  const existed = existsSync(entryPath);
+  if (existed && !opts.force) {
+    note(entryFile, "skipped");
+    print("         pass --force to overwrite it, or --out to write elsewhere.");
   } else {
-    const outcome = writeIfAbsent(entryPath, rendered);
-    note(entryFile, outcome);
-    if (outcome === "skipped") {
-      print("         pass --force to overwrite it, or --out to write elsewhere.");
-    }
+    atomicWrite(entryPath, rendered);
+    print(`  ${existed ? "replaced" : "wrote "} ${entryFile}`);
   }
 
   emitGitignore(join(target, ".gitignore"));

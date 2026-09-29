@@ -16,7 +16,15 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -32,6 +40,14 @@ import {
   packageJson,
   slugify,
 } from "../src/templates.js";
+
+// `renameSync` is the real one for every test. The --force block makes it fail
+// for the entry file alone, the way pip's
+// test_atomic_write_no_partial_file_on_interrupt makes `os.replace` fail.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 
 // --- fixtures ----------------------------------------------------------------
 
@@ -464,6 +480,42 @@ describe("target directory rules", () => {
     expect(await run()).toBe(0);
     expect(files.map((f) => read(f))).toEqual(before);
     expect(stdout()).toContain("kept existing");
+  });
+});
+
+// --- --force -----------------------------------------------------------------
+
+describe("--force", () => {
+  it("reports a new entry file as wrote and an overwritten one as replaced", async () => {
+    // pip's two words: they tell the operator whether --force took a file of
+    // theirs.
+    const run = (): Promise<number> =>
+      cmdInit(args({ name: "X", framework: "custom", force: true }));
+    expect(await run()).toBe(0);
+    expect(stdout()).toContain(`wrote  ${ENTRY}`);
+    expect(stdout()).not.toContain(`replaced ${ENTRY}`);
+    stdoutLines = [];
+    expect(await run()).toBe(0);
+    expect(stdout()).toContain(`replaced ${ENTRY}`);
+    expect(stdout()).not.toContain(`wrote  ${ENTRY}`);
+  });
+
+  it("leaves the old entry file whole when the overwrite dies mid-write", async () => {
+    // Killed, or out of disk, before the new file lands: the operator must
+    // still have the agent they had. Only the rename onto the entry file
+    // fails, so an earlier write failing cannot make this pass.
+    const entry = join(tmp, ENTRY);
+    writeFileSync(entry, "// mine\n");
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      if (to === entry) throw new Error("simulated kill");
+      actual.renameSync(from, to);
+    });
+    await expect(cmdInit(args({ name: "X", framework: "custom", force: true }))).rejects.toThrow(
+      "simulated kill",
+    );
+    expect(read(ENTRY)).toBe("// mine\n");
+    expect(stdout()).not.toContain(`replaced ${ENTRY}`);
   });
 });
 

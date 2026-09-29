@@ -138,6 +138,15 @@ disagree again; JavaScript projects keep `node`. tsx hands the flag to the
 Node it starts, so `.env` loads as before (Node >= 20.6). pip's `.env.example`
 names no command and is unchanged.
 
+**npm `gjallar init` writes the entry file the crash-safe way pip does.** It
+wrote `gjallar_deploy.*` in place, so a killed process or a full disk during
+`--force` could leave the operator's working agent file truncated. It now
+writes a sibling `.tmp` and renames it over the file, as pip always has, and
+prints `replaced` rather than `wrote` when `--force` overwrote something. New
+tests in both packages drive `init` itself and fail only the entry file's
+rename; pip's old test covered the helper alone and stayed green with `init`
+writing in place.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the
