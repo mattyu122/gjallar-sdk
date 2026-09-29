@@ -360,10 +360,27 @@ from crewai import LLM
 
 {agent_import_block}
 
+# Idle copies of your crew. A crew runs one request at a time (crewai raises
+# "Executor is already running" on a second), so each request takes an idle
+# copy, or makes one when all are busy. Your crew itself never runs: a copy of
+# a crew that has run would answer that run's message again.
+_idle_crews: list = []
+
 
 async def handler(message: str) -> str:
-    """Kick off the crew with the user's message; return the final output."""
-    result = await my_agent.kickoff_async(inputs={{"user_message": message}})
+    """Kick off a copy of your crew with the user's message; return the final output."""
+    try:
+        crew = _idle_crews.pop()
+    except IndexError:
+        crew = my_agent.copy()
+    try:
+        result = await crew.kickoff_async(inputs={{"user_message": message}})
+    except asyncio.CancelledError:
+        raise  # crewai's thread runs this kickoff on: the copy is still busy
+    except Exception:
+        _idle_crews.append(crew)  # it failed, but its run has ended
+        raise
+    _idle_crews.append(crew)
     # CrewOutput has .raw for the final synthesized text.
     return getattr(result, "raw", None) or str(result)
 

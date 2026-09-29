@@ -152,6 +152,19 @@ cannot be given one, and the template says so), and the OpenAI Agents `ask`
 runs on a client of its own. When a client is shared across loops anyway,
 pip logs one fixed warning per process naming the cause.
 
+**The CrewAI scaffold serves more than one request at a time.** Every request
+ran the operator's one crew, and crewai refuses a second run on a crew that is
+running: with crewai 1.15.23, four of five simultaneous tasks failed with
+`Internal handler error (RuntimeError)`. The handler now runs a copy of the
+crew, reusing an idle copy before making another, so there are never more
+copies than requests at once (`GJALLAR_HANDLER_CONCURRENCY`, 64 by default).
+The operator's crew itself never runs, because a copy of a crew that has run
+repeats that run's message to the next customer. A copy whose run failed goes
+back for reuse; one whose request was cancelled does not, since crewai's
+thread is still running it. Twenty simultaneous tasks against real crewai: no
+failures, no reply sent to the wrong customer. A file generated earlier keeps
+the old handler; regenerate it with `--out` and move the handler across.
+
 **`define_agent` names `eval_llm`.** It reached `build_agent` only through
 `**kwargs`, where a misspelling got as far as start-up; it is a named keyword
 now, as `auto_needs` is. npm's `defineAgent` already listed `evalLlm`.
