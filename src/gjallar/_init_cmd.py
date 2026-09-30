@@ -16,7 +16,8 @@ Around the entry file ``init`` adds whichever of Dockerfile /
 requirements.txt / .env.example / .gitignore are missing. It is additive and
 idempotent: it never overwrites a file that exists (without ``--force``), so
 running it in a directory that already has code is safe and re-running it is
-a no-op.
+a no-op. The one existing file it edits is requirements.txt, which gains any
+dependency it lacks; its line then says ``updated``.
 
 The module imports ``cli``'s prompt / detection / write helpers at
 function-call time to avoid a circular import (cli imports ``cmd_init``
@@ -48,6 +49,7 @@ from gjallar._init_templates import (
 )
 from gjallar._skill_cmd import SKILL_DIRS, SKILL_NAME, describe, install_skill
 from gjallar._term import _warn
+from gjallar._write_failure import WriteFailed, report_write_failure, writing
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     CHOOSE_ONLY_FRAMEWORKS,
@@ -197,7 +199,8 @@ def _write_if_absent(path: Path, content: str) -> bool:
     if path.exists():
         print(f"  kept   {path}  (already present, left untouched)")
         return False
-    _atomic_write(path, content, encoding="utf-8")
+    with writing(path):
+        _atomic_write(path, content, encoding="utf-8")
     print(f"  wrote  {path}")
     return True
 
@@ -241,11 +244,50 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
         print(f"  kept   {entry_path}  (already present, left untouched)")
         print("         pass --force to overwrite it, or --out to write elsewhere.")
         return
-    # Honour a nested --out (e.g. --out deploy/gjallar_deploy.py).
-    entry_path.parent.mkdir(parents=True, exist_ok=True)
     existed = entry_path.exists()
-    _atomic_write(entry_path, rendered, encoding="utf-8")
+    with writing(entry_path):
+        # Honour a nested --out (e.g. --out deploy/gjallar_deploy.py).
+        entry_path.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(entry_path, rendered, encoding="utf-8")
     print(f"  {'wrote ' if not existed else 'replaced'} {entry_path}")
+
+
+def _write_requirements(target: Path, extra_deps: list[str]) -> None:
+    """requirements.txt, the one project file edited rather than kept when
+    present: ``gjallar`` and the framework's extra deps are appended if
+    absent. Its line says ``updated`` when that changed the operator's file,
+    as npm's does for the package.json and .gitignore it adds to. One that is
+    not UTF-8 is left as it is, and the operator is told what to add.
+    """
+    from gjallar.cli import _ensure_requirement
+
+    requirements = target / "requirements.txt"
+    existed = requirements.exists()
+    packages = ["gjallar", *extra_deps]
+    changed = False
+    not_utf8 = False
+    with writing(requirements):
+        if not existed:
+            _atomic_write(requirements, f"gjallar>={__version__}\n", encoding="utf-8")
+        try:
+            for dep in packages:
+                changed = _ensure_requirement(dep, root=target) or changed
+        except UnicodeDecodeError:
+            # Raised by the first read, before anything was written.
+            not_utf8 = True
+    if not existed:
+        print(f"  wrote  {requirements}")
+    elif changed:
+        print(f"  updated {requirements}")
+    else:
+        print(f"  kept   {requirements}  (already present, left untouched)")
+    if not_utf8:
+        print(
+            _warn(
+                f"{requirements} is not UTF-8, so init left it as it is. "
+                f"Add any of these it lacks: {', '.join(packages)}"
+            )
+        )
 
 
 def _write_project_files(
@@ -255,36 +297,17 @@ def _write_project_files(
     entry_file: str,
     extra_deps: list[str],
 ) -> None:
-    """Add the files around the entry file, each only if missing.
-
-    requirements.txt is the one file that is edited rather than skipped
-    when present: ``gjallar`` and the framework's extra deps are appended
-    if absent. One that is not UTF-8 is left as it is, and the operator is
-    told what to add. The Dockerfile names ``entry_file`` — the name comes from
-    the adapter registry, never a literal — so it always runs the file
-    that was actually written.
+    """Add the files around the entry file, each only if missing — except
+    requirements.txt, which ``_write_requirements`` adds to. The Dockerfile
+    names ``entry_file`` — the name comes from the adapter registry, never a
+    literal — so it always runs the file that was actually written.
 
     No README is written. What one would have said (what the file is, how
     to run it, which key to export) is already in the entry file's own
     header and in ``next:`` below, and a generated README in someone's
     repository is one more thing to notice and delete.
     """
-    from gjallar.cli import _ensure_requirement
-
-    requirements = target / "requirements.txt"
-    _write_if_absent(requirements, f"gjallar>={__version__}\n")
-    packages = ["gjallar", *extra_deps]
-    try:
-        for pkg in packages:
-            _ensure_requirement(pkg, root=target)
-    except UnicodeDecodeError:
-        # Raised by the first read, before anything was written.
-        print(
-            _warn(
-                f"{requirements} is not UTF-8, so init left it as it is. "
-                f"Add any of these it lacks: {', '.join(packages)}"
-            )
-        )
+    _write_requirements(target, extra_deps)
 
     # Ship a Dockerfile (universal HTTPS-host artifact — works on Render,
     # Railway, Fly, Cloud Run, App Runner, Heroku, k8s, your own VPS).
@@ -302,10 +325,10 @@ def _write_skill(target: Path) -> None:
     "publish this on Gjallar" is enough from then on. The one file here that
     is refreshed rather than kept — it is the SDK's own text, versioned with
     it — and only when the file on disk is ours; anything else at that path
-    is left alone.
+    is left alone. Each line prints as its file lands, so a failed second
+    write does not hide a first that succeeded.
     """
-    for write in install_skill(target):
-        print(describe(write, target))
+    install_skill(target, on_write=lambda write: print(describe(write, target)))
 
 
 def _print_next_steps(target: Path, framework: str, entry_file: str) -> None:
@@ -362,7 +385,17 @@ def cmd_init(args: argparse.Namespace) -> int:
     No login. Scaffolding is local, makes no request, and produces a file
     full of TODOs the operator (or their own coding agent) fills in.
     ``verify`` and ``publish`` are where an account is required.
+
+    A file that cannot be written is named under the lines of the files
+    already written, and the exit code is 1 (see ``_write_failure``).
     """
+    try:
+        return _init(args)
+    except WriteFailed as failure:
+        return report_write_failure(failure)
+
+
+def _init(args: argparse.Namespace) -> int:
     # Lazy imports break the circular dependency with cli.py — cli imports
     # cmd_init at module load, this function uses cli's helpers at call
     # time when both modules are fully initialized.
@@ -377,11 +410,12 @@ def cmd_init(args: argparse.Namespace) -> int:
     name = args.name or _prompt("Name", "My Agent")
 
     target = _resolve_target(args, name)
-    target.mkdir(parents=True, exist_ok=True)
+    with writing(target):
+        target.mkdir(parents=True, exist_ok=True)
     existing = _detect_existing_project(target)
     if existing:
         print(f"  existing Python project detected: {existing} — adding the")
-        print("  Gjallar files next to it; nothing that is already there is changed.")
+        print("  Gjallar files next to it. Each line below says what happened to one file.")
 
     framework = explicit if explicit is not None else _resolve_init_framework(args, target)
     if isinstance(framework, int):

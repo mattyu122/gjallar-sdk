@@ -30,7 +30,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -47,13 +47,29 @@ import {
   slugify,
 } from "../src/templates.js";
 
-// `renameSync` is the real one unless a test makes it fail for one file, the
-// way pip's test_atomic_write_no_partial_file_on_interrupt makes `os.replace`
-// fail (see `failRenameOnto`).
+// `renameSync` and `writeFileSync` are the real ones unless a test makes one
+// fail for one file: `failRenameOnto` stops a rename the way pip's
+// test_atomic_write_no_partial_file_on_interrupt makes `os.replace` fail,
+// and the --force and failed-write blocks throw a system error, as pip's
+// patched `Path.write_text` does, which init reports and exits 1 on.
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+  return {
+    ...actual,
+    renameSync: vi.fn(actual.renameSync),
+    writeFileSync: vi.fn(actual.writeFileSync),
+  };
 });
+
+/** An error shaped as Node's fs throws one: code, errno, syscall, and
+ * libuv's words in the message. A write that fails after the open carries no
+ * `path`. */
+const systemError = (code: string, words: string, syscall: string): NodeJS.ErrnoException =>
+  Object.assign(new Error(`${code}: ${words}, ${syscall}`), {
+    code,
+    errno: -(osConstants.errno as Record<string, number>)[code]!,
+    syscall,
+  });
 
 // --- fixtures ----------------------------------------------------------------
 
@@ -430,6 +446,88 @@ describe(".gitignore", () => {
     expect(gitignore).toContain("secrets/");
     expect(gitignore).toContain("node_modules/");
   });
+
+  it("warns when an existing .gitignore cannot be read, since .env is then not added", async () => {
+    // Reading a directory fails (EISDIR) wherever the tests run, root or not.
+    // pip never reads a .gitignore, so it has nothing to warn about
+    // (DESIGN.md, Accepted deviations).
+    mkdirSync(join(tmp, ".gitignore"));
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("  warning: could not read .gitignore (EISDIR");
+    expect(stdout()).toContain("add node_modules/ and .env to it by hand, so .env stays out of git.");
+  });
+});
+
+// --- what each file's line says ----------------------------------------------
+
+describe("reporting", () => {
+  it("names the package.json and .gitignore it wrote", async () => {
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("  wrote  package.json\n");
+    expect(stdout()).toContain("  wrote  .gitignore\n");
+  });
+
+  it("reports a package.json it merged into as updated", async () => {
+    // pip says `updated` for the requirements.txt it adds to
+    // (tests/test_cli.py).
+    writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "keepme" }));
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("  updated package.json\n");
+    expect(stdout()).not.toContain("kept   package.json");
+  });
+
+  it("reports a .gitignore it appended to as updated", async () => {
+    writeFileSync(join(tmp, ".gitignore"), "secrets/\n");
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("  updated .gitignore\n");
+  });
+
+  it("keeps a package.json and .gitignore that already have everything", async () => {
+    const run = (): Promise<number> => cmdInit(args({ name: "X", framework: "custom" }));
+    expect(await run()).toBe(0);
+    stdoutLines = [];
+    expect(await run()).toBe(0);
+    expect(stdout()).toContain("  kept   package.json  (already present, left untouched)\n");
+    expect(stdout()).toContain("  kept   .gitignore  (already present, left untouched)\n");
+    expect(stdout()).not.toContain("updated");
+  });
+
+  it("does not promise an existing project is unchanged", async () => {
+    // The package.json that marks the project is the one init merges into.
+    writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "keepme" }));
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdout()).toContain("detected existing Node project");
+    expect(stdout()).not.toContain("Existing files are kept.");
+    expect(stdout()).toContain(
+      "  Gjallar files next to it. Each line below says what happened to one file.\n",
+    );
+  });
+});
+
+// --- a write that fails ------------------------------------------------------
+
+describe("a failed write", () => {
+  it("is named, with the files above it in place, and exits 1", async () => {
+    // A full disk fails the write itself, and that error names no file. The
+    // prefix matches `Dockerfile.tmp` too, so a write that goes through a
+    // sibling `.tmp` fails the same way. pip prints the same lines
+    // (tests/test_cli.py).
+    const dockerfile = join(tmp, "Dockerfile");
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (String(file).startsWith(dockerfile)) {
+        throw systemError("ENOSPC", "no space left on device", "write");
+      }
+      actual.writeFileSync(file, data, options);
+    });
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(1);
+    expect(stdout()).toContain(`  wrote  ${ENTRY}\n`);
+    expect(stdout()).toContain("  error: could not write Dockerfile: No space left on device\n");
+    expect(stdout()).toContain(
+      "  every file listed above is in place; running the same command again writes the rest.\n",
+    );
+    expect(stdout()).not.toContain("next:");
+  });
 });
 
 // --- target-directory rules --------------------------------------------------
@@ -523,13 +621,17 @@ describe("--force", () => {
     // Killed, or out of disk, before the new file lands: the operator must
     // still have the agent they had. Only the rename onto the entry file
     // fails, so an earlier write failing cannot make this pass.
-    writeFileSync(join(tmp, ENTRY), "// mine\n");
-    await failRenameOnto(ENTRY);
-    await expect(cmdInit(args({ name: "X", framework: "custom", force: true }))).rejects.toThrow(
-      "simulated kill",
-    );
+    const entry = join(tmp, ENTRY);
+    writeFileSync(entry, "// mine\n");
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      if (to === entry) throw systemError("EINTR", "interrupted system call", "rename");
+      actual.renameSync(from, to);
+    });
+    expect(await cmdInit(args({ name: "X", framework: "custom", force: true }))).toBe(1);
     expect(read(ENTRY)).toBe("// mine\n");
     expect(stdout()).not.toContain(`replaced ${ENTRY}`);
+    expect(stdout()).toContain(`  error: could not write ${ENTRY}: Interrupted system call\n`);
   });
 });
 
@@ -634,7 +736,8 @@ describe("rewriting a file the operator has", () => {
     // (tests/test_cli.py).
     symlinkSync("loop", join(tmp, ENTRY));
     symlinkSync(ENTRY, join(tmp, "loop"));
-    await expect(run()).rejects.toThrow("ELOOP");
+    expect(await run()).toBe(1);
+    expect(stdout()).toContain("Too many symbolic links encountered");
     expect(lstatSync(join(tmp, ENTRY)).isSymbolicLink()).toBe(true);
   });
 
@@ -673,7 +776,9 @@ describe("rewriting a file the operator has", () => {
       writeFileSync(path, original);
       chmodSync(path, 0o444);
       // The error a plain write gets: the file is opened for writing first.
-      await expect(run()).rejects.toThrow("EACCES: permission denied, open");
+      // Reported under the file's own name, not the .tmp beside it.
+      expect(await run()).toBe(1);
+      expect(stdout()).toContain("could not write package.json: Permission denied");
       expect(read("package.json")).toBe(original);
     },
   );
@@ -688,7 +793,8 @@ describe("rewriting a file the operator has", () => {
       writeFileSync(path, original);
       execFileSync("chflags", ["uchg", path]);
       try {
-        await expect(run()).rejects.toThrow("EPERM: operation not permitted, open");
+        expect(await run()).toBe(1);
+        expect(stdout()).toContain("could not write package.json: Operation not permitted");
         expect(read("package.json")).toBe(original);
       } finally {
         execFileSync("chflags", ["nouchg", path]);
@@ -761,7 +867,7 @@ describe("detectExistingProject", () => {
     writeFileSync(join(tmp, "index.js"), "console.log(1);\n");
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
     expect(stdout()).toContain("detected existing Node project (JavaScript source (index.js))");
-    expect(stdout()).toContain("Existing files are kept");
+    expect(stdout()).toContain("Each line below says what happened to one file.");
     expect(existsSync(join(tmp, "x"))).toBe(false);
     expect(read("index.js")).toBe("console.log(1);\n");
     // The manifest is created first (declaring ESM), so the entry is `.js`.

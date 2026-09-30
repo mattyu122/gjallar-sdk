@@ -43,6 +43,7 @@ import {
 } from "../adapters.js";
 import type { FrameworkId } from "../adapters.js";
 import {
+  GITIGNORE_ENTRIES,
   TODO_DESCRIPTION,
   TODO_INDUSTRY,
   dockerfile,
@@ -53,10 +54,11 @@ import {
   packageJson,
   slugify,
 } from "../templates.js";
-import { describeSkillWrite, installSkill } from "./skill.js";
+import { SKILL_TARGETS, describeSkillWrite, installSkill } from "./skill.js";
 import { adapterExtension, inspectProject } from "../project-detection.js";
 import type { ProjectProfile } from "../project-detection.js";
 import { installCommand, resolveFramework, validateFrameworkKey } from "./scaffold.js";
+import { WriteFailed, reportWriteFailure, writing } from "../write-failure.js";
 
 const print = (line = ""): void => {
   process.stdout.write(`${line}\n`);
@@ -384,23 +386,33 @@ function emitPackageJson(
 }
 
 /**
- * Create `.gitignore`, or append only the entries it is missing — with one
- * rename (`atomicWrite`), so a kill or a full disk mid-append cannot cut off
- * the operator's own entries (their `.env` line among them).
+ * Create `.gitignore`, or append only the entries it is missing, with one
+ * rename (`atomicWrite`) so a kill or a full disk mid-append cannot cut off
+ * the operator's own entries; returns the outcome + any warnings. One that
+ * cannot be read gets none of them — `.env` among them — so that is a
+ * warning, as an unreadable `package.json` is. pip never reads a
+ * `.gitignore` (DESIGN.md, Accepted deviations).
  */
-function emitGitignore(path: string): WriteOutcome {
+function emitGitignore(path: string): { outcome: WriteOutcome; warnings: readonly string[] } {
   let existing: string | null = null;
   if (existsSync(path)) {
     try {
       existing = readFileSync(path, "utf8");
-    } catch {
-      return "skipped";
+    } catch (exc) {
+      const msg = exc instanceof Error ? exc.message : String(exc);
+      const entries = GITIGNORE_ENTRIES.join(" and ");
+      return {
+        outcome: "skipped",
+        warnings: [
+          `could not read .gitignore (${msg}) — add ${entries} to it by hand, so .env stays out of git.`,
+        ],
+      };
     }
   }
   const next = mergeGitignore(existing);
-  if (next === null) return "skipped";
+  if (next === null) return { outcome: "skipped", warnings: [] };
   atomicWrite(path, next);
-  return existing === null ? "written" : "updated";
+  return { outcome: existing === null ? "written" : "updated", warnings: [] };
 }
 
 interface ScaffoldOptions {
@@ -433,6 +445,10 @@ interface ScaffoldResult {
  * the manifest's `"type"` (`.js` / `.ts` under `"module"`, `.mjs` / `.mts`
  * otherwise), so a fresh scaffold must declare `"type": "module"` before the
  * project is inspected.
+ *
+ * Each file's line prints as soon as it is written, and a file that cannot
+ * be written throws `WriteFailed` naming it — so the lines above the failure
+ * are exactly the files in place.
  */
 function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   const skipped: string[] = [];
@@ -443,13 +459,20 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
     if (outcome === "skipped") {
       skipped.push(file);
       print(`  kept   ${file}  (already present, left untouched)`);
+    } else if (outcome === "updated") {
+      print(`  updated ${file}`);
     } else {
       print(`  wrote  ${file}`);
     }
   };
+  const emit = (file: string, content: string): void =>
+    note(file, writing(file, () => writeIfAbsent(join(target, file), content)));
   const { name, description, framework } = opts;
 
-  const pkg = emitPackageJson(target, { slug: opts.slug, description, out: opts.out });
+  const pkg = writing("package.json", () =>
+    emitPackageJson(target, { slug: opts.slug, description, out: opts.out }),
+  );
+  note("package.json", pkg.outcome);
   warnings.push(...pkg.warnings);
 
   const profile = inspectProject(target);
@@ -467,34 +490,33 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   // A nested --out (e.g. --out deploy/gjallar_deploy.js) needs its directory
   // to exist on both paths, not just the --force one.
   const entryPath = join(target, entryFile);
-  mkdirSync(dirname(entryPath), { recursive: true });
+  writing(entryFile, () => mkdirSync(dirname(entryPath), { recursive: true }));
   const existed = existsSync(entryPath);
   if (existed && !opts.force) {
     note(entryFile, "skipped");
     print("         pass --force to overwrite it, or --out to write elsewhere.");
   } else {
-    atomicWrite(entryPath, rendered);
+    writing(entryFile, () => atomicWrite(entryPath, rendered));
     print(`  ${existed ? "replaced" : "wrote "} ${entryFile}`);
   }
 
-  emitGitignore(join(target, ".gitignore"));
+  const gitignore = writing(".gitignore", () => emitGitignore(join(target, ".gitignore")));
+  note(".gitignore", gitignore.outcome);
+  warnings.push(...gitignore.warnings);
 
   // Ship a Dockerfile (universal HTTPS-host artifact — Render, Railway, Fly,
   // Cloud Run, App Runner, Heroku, k8s, a VPS). No provider-specific configs:
   // they bias the operator into one host and clutter the tree for everyone
   // else.
   const envKey = ADAPTER_TEMPLATES[framework].envKey;
-  note("Dockerfile", writeIfAbsent(join(target, "Dockerfile"), dockerfile(profile.lang, entryFile)));
-  note(
-    ".env.example",
-    writeIfAbsent(join(target, ".env.example"), envExample(profile.lang, envKey, entryFile)),
-  );
+  emit("Dockerfile", dockerfile(profile.lang, entryFile));
+  emit(".env.example", envExample(profile.lang, envKey, entryFile));
   // The gjallar-agent skill for Claude Code (.claude/skills) and Codex
   // (.agents/skills): the prompt the docs hand a coding agent, so "publish
   // this on Gjallar" is enough from then on. The one file here refreshed
   // rather than kept — the SDK's own text, versioned with it — and only when
   // the file on disk is ours; anything else at that path is left alone.
-  for (const write of installSkill(target)) print(describeSkillWrite(write, target));
+  installSkill(target, SKILL_TARGETS, (write) => print(describeSkillWrite(write, target)));
   // No README. What one would say (what the file is, how to run it, which
   // key to export) is already in the entry file's header and in the next-steps
   // below, and a generated README in someone's repository is one more thing to
@@ -574,9 +596,22 @@ function resolveMetadata(args: InitArgs): {
 
 /**
  * Scaffold an agent project: the `gjallar_deploy` entry file plus the
- * project files that are not there yet. Never overwrites anything.
+ * project files that are not there yet. Never overwrites anything; a
+ * `package.json` or `.gitignore` it adds to is reported as `updated`.
+ *
+ * A file that cannot be written is named under the lines of the files
+ * already written, and the exit code is 1 (see `write-failure.ts`).
  */
 export async function cmdInit(args: InitArgs): Promise<number> {
+  try {
+    return await init(args);
+  } catch (exc) {
+    if (exc instanceof WriteFailed) return reportWriteFailure(exc);
+    throw exc;
+  }
+}
+
+async function init(args: InitArgs): Promise<number> {
   const baseDir = resolve(args.cwd ?? process.cwd());
   const prompt = args.prompt ?? readlinePrompt;
 
@@ -600,7 +635,7 @@ export async function cmdInit(args: InitArgs): Promise<number> {
   const target = resolveTarget(args, baseDir, slug);
   if (target.detected !== null) {
     print(`  detected existing Node project (${target.detected}) — adding the`);
-    print("  Gjallar files here. Existing files are kept.");
+    print("  Gjallar files next to it. Each line below says what happened to one file.");
   }
 
   // Explicit flag, else detection in the target directory, else ask —
@@ -633,7 +668,7 @@ export async function cmdInit(args: InitArgs): Promise<number> {
     return 0;
   }
 
-  mkdirSync(target.path, { recursive: true });
+  writing(target.display, () => mkdirSync(target.path, { recursive: true }));
   const result = emitScaffold(target.path, {
     name,
     slug,

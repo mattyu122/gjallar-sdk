@@ -120,6 +120,27 @@ describe("gjallar init", () => {
     expect(out.join("")).toContain(`wrote     ${join(".claude", "skills", SKILL_NAME, "SKILL.md")}`);
   });
 
+  it("reports the skill write that landed before one failed", async () => {
+    writeFileSync(join(tmp, ".agents"), "not a directory\n");
+    const rc = await cmdInit({
+      name: "Skill Agent",
+      description: "d",
+      capabilities: "a",
+      industry: "i",
+      framework: "custom",
+      cwd: tmp,
+      prompt: noPrompt,
+    });
+    expect(rc).toBe(1);
+    const text = out.join("");
+    const wrote = text.indexOf(`  wrote     ${join(".claude", "skills", SKILL_NAME, "SKILL.md")}\n`);
+    const failed = text.indexOf(
+      `  error: could not write ${join(".agents", "skills", SKILL_NAME, "SKILL.md")}: Not a directory\n`,
+    );
+    expect(wrote).toBeGreaterThanOrEqual(0);
+    expect(failed).toBeGreaterThan(wrote);
+  });
+
   it("--dry-run names the skill and writes nothing", async () => {
     const rc = await cmdInit({
       name: "x",
@@ -155,6 +176,20 @@ describe("gjallar skill", () => {
     expect(await main(["skill", "install", "--dir", tmp, "--only", "codex"])).toBe(0);
     expect(existsSync(join(tmp, ".agents", "skills", SKILL_NAME, "SKILL.md"))).toBe(true);
     expect(existsSync(join(tmp, ".claude"))).toBe(false);
+  });
+
+  it("install reports the write that landed before one failed", async () => {
+    // A file sits where Codex's directory goes, so the second write fails.
+    // pip prints the same (tests/test_skill.py).
+    writeFileSync(join(tmp, ".agents"), "not a directory\n");
+    expect(await cmdSkill({ action: "install", dir: tmp })).toBe(1);
+    const text = out.join("");
+    const wrote = text.indexOf(`  wrote     ${join(".claude", "skills", SKILL_NAME, "SKILL.md")}\n`);
+    const failed = text.indexOf(
+      `  error: could not write ${join(".agents", "skills", SKILL_NAME, "SKILL.md")}: Not a directory\n`,
+    );
+    expect(wrote).toBeGreaterThanOrEqual(0);
+    expect(failed).toBeGreaterThan(wrote);
   });
 
   it("show prints the skill", async () => {

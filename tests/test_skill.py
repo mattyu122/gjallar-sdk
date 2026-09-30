@@ -150,6 +150,32 @@ def test_cli_skill_install_only_one_target(tmp_path):
     assert not (tmp_path / ".claude").exists()
 
 
+def test_cli_skill_install_reports_the_write_that_landed_before_one_failed(tmp_path, capsys):
+    """A file sits where Codex's directory goes, so the second write fails.
+    The first landed and is reported before the failure, which names its file.
+    npm prints the same (typescript/tests/skill.test.ts)."""
+    (tmp_path / ".agents").write_text("not a directory\n")
+    assert cli.main(["skill", "install", "--dir", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    wrote = out.index("  wrote     .claude/skills/gjallar-agent/SKILL.md\n")
+    failed = out.index(
+        "  error: could not write .agents/skills/gjallar-agent/SKILL.md: Not a directory\n"
+    )
+    assert wrote < failed
+
+
+def test_init_reports_the_skill_write_that_landed_before_one_failed(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".agents").write_text("not a directory\n")
+    assert _init(tmp_path) == 1
+    out = capsys.readouterr().out
+    wrote = out.index("  wrote     .claude/skills/gjallar-agent/SKILL.md\n")
+    failed = out.index(
+        "  error: could not write .agents/skills/gjallar-agent/SKILL.md: Not a directory\n"
+    )
+    assert wrote < failed
+
+
 def test_cli_skill_show_prints_the_skill(capsys):
     assert cmd_skill(argparse.Namespace(skill_cmd="show")) == 0
     assert capsys.readouterr().out.strip() == skill_text().strip()

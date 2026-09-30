@@ -22,12 +22,14 @@ prompt instead.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Literal
 
 from gjallar._atomic_write import _atomic_write
+from gjallar._write_failure import WriteFailed, report_write_failure, writing
 
 SKILL_NAME = "gjallar-agent"
 SKILL_FILENAME = "SKILL.md"
@@ -85,11 +87,25 @@ def skill_path(root: Path, target: str) -> Path:
 def install_skill(
     root: Path,
     targets: tuple[str, ...] = SKILL_TARGETS,
+    on_write: Callable[[SkillWrite], None] = lambda _write: None,
 ) -> tuple[SkillWrite, ...]:
     """Write the skill under ``root`` for each target, saying what happened
-    to each file."""
+    to each file.
+
+    ``on_write`` hears about each file as soon as it is written, so a caller
+    that prints from it has reported every write that landed before one
+    fails. A failure raises ``WriteFailed`` naming the file as ``describe``
+    would.
+    """
     text = skill_text()
-    return tuple(_write_one(skill_path(root, target), text) for target in targets)
+    writes: list[SkillWrite] = []
+    for target in targets:
+        path = skill_path(root, target)
+        with writing(_shown(path, root)):
+            write = _write_one(path, text)
+        on_write(write)
+        writes.append(write)
+    return tuple(writes)
 
 
 def _write_one(path: Path, text: str) -> SkillWrite:
@@ -108,9 +124,13 @@ def _write_one(path: Path, text: str) -> SkillWrite:
     return SkillWrite(path, "wrote")
 
 
+def _shown(path: Path, root: Path) -> Path:
+    return path.relative_to(root) if path.is_relative_to(root) else path
+
+
 def describe(write: SkillWrite, root: Path) -> str:
     """One line per file, in the voice of ``gjallar init``."""
-    shown = write.path.relative_to(root) if write.path.is_relative_to(root) else write.path
+    shown = _shown(write.path, root)
     if write.outcome == "kept":
         return f"  kept      {shown}  (not this skill — left untouched)"
     return f"  {write.outcome:<9} {shown}"
@@ -125,16 +145,16 @@ def cmd_skill(args: argparse.Namespace) -> int:
     except SkillNotBundled as exc:
         print(f"  error: {exc}")
         return 1
+    except WriteFailed as failure:
+        return report_write_failure(failure)
 
 
 def _cmd_install(args: argparse.Namespace) -> int:
     root = Path.home() if args.global_ else Path(args.dir or ".")
     targets: tuple[str, ...] = (args.only,) if args.only else SKILL_TARGETS
-    writes = install_skill(root, targets)
     where = "your home directory" if args.global_ else str(root)
     print(f"\n  gjallar skill — {SKILL_NAME} for Claude Code and Codex, in {where}\n")
-    for write in writes:
-        print(describe(write, root))
+    install_skill(root, targets, on_write=lambda write: print(describe(write, root)))
     print(
         "\n  From now on, asking Claude Code or Codex to put an agent on Gjallar "
         "loads it. `gjallar skill show` prints it for any other tool.\n"

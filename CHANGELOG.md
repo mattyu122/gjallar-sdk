@@ -209,6 +209,21 @@ executable bit it used to drop and refuses a read-only file, as npm always
 did. What a rename cannot keep: other hard links to the file keep the old
 text, and a file owned by someone else becomes owned by whoever ran `init`.
 
+**`gjallar init` says what it did to every file, and which one failed.** It
+reported files it had edited as "already present, left untouched": pip's
+`requirements.txt` after appending to it, npm's `package.json` and `.gitignore`
+after merging into them. Each now says `updated`. A write that failed stopped
+pip with a traceback and npm with an error naming no file, though a full disk
+(`ENOSPC`) fails after the file is opened and names nothing; both now print
+`error: could not write <file>: <reason>`, under the file's own name rather
+than the `.tmp` beside it, add that every file listed above is in place and
+that re-running writes the rest, and exit 1 as before. Each file's line prints
+as it lands, so the list is right when a later write fails. npm's `init`
+skipped a `.gitignore` it could not read without a word, leaving `.env`, which
+holds the API key, unignored; that is now a warning. `gjallar skill install`
+reports the same way. pip stops on a `requirements.txt` it cannot read where
+npm warns and goes on for `package.json`; `typescript/DESIGN.md` records it.
+
 **pip's `gjallar init` reads and writes UTF-8, as npm's always did.** It used
 the machine's default encoding for every file. On a Western Windows code page
 the em dash every generated entry file contains became a byte Python refuses

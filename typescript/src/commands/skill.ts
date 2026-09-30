@@ -29,6 +29,7 @@ import { fileURLToPath } from "node:url";
 
 import { atomicWrite } from "../atomic-write.js";
 import { print } from "../cli-shared.js";
+import { WriteFailed, reportWriteFailure, writing } from "../write-failure.js";
 
 export const SKILL_NAME = "gjallar-agent";
 export const SKILL_FILENAME = "SKILL.md";
@@ -95,19 +96,34 @@ function writeOne(path: string, text: string): SkillWrite {
   return { path, outcome: "wrote" };
 }
 
-/** Write the skill under `root` for each target, saying what happened to
- * each file. */
+/** A skill file as its line names it: relative to `root` when inside it. */
+const shownPath = (path: string, root: string): string => relative(root, path) || path;
+
+/**
+ * Write the skill under `root` for each target, saying what happened to each
+ * file.
+ *
+ * `onWrite` hears about each file as soon as it is written, so a caller that
+ * prints from it has reported every write that landed before one fails. A
+ * failure throws `WriteFailed` naming the file as `describeSkillWrite` would.
+ */
 export function installSkill(
   root: string,
   targets: readonly SkillTarget[] = SKILL_TARGETS,
+  onWrite: (write: SkillWrite) => void = () => {},
 ): SkillWrite[] {
   const text = skillText();
-  return targets.map((target) => writeOne(skillPath(root, target), text));
+  return targets.map((target) => {
+    const path = skillPath(root, target);
+    const write = writing(shownPath(path, root), () => writeOne(path, text));
+    onWrite(write);
+    return write;
+  });
 }
 
 /** One line per file, in the voice of `gjallar init`. */
 export function describeSkillWrite(write: SkillWrite, root: string): string {
-  const shown = relative(root, write.path) || write.path;
+  const shown = shownPath(write.path, root);
   if (write.outcome === "kept") return `  kept      ${shown}  (not this skill — left untouched)`;
   return `  ${write.outcome.padEnd(9)} ${shown}`;
 }
@@ -135,6 +151,7 @@ export async function cmdSkill(args: SkillArgs): Promise<number> {
       print(`  error: ${exc.message}`);
       return 1;
     }
+    if (exc instanceof WriteFailed) return reportWriteFailure(exc);
     throw exc;
   }
 }
@@ -144,10 +161,9 @@ function cmdInstall(args: SkillArgs): number {
     ? (args.home ?? homedir())
     : resolve(args.cwd ?? process.cwd(), args.dir ?? ".");
   const targets: readonly SkillTarget[] = args.only ? [args.only] : SKILL_TARGETS;
-  const writes = installSkill(root, targets);
   const where = args.global === true ? "your home directory" : root;
   print(`\n  gjallar skill — ${SKILL_NAME} for Claude Code and Codex, in ${where}\n`);
-  for (const write of writes) print(describeSkillWrite(write, root));
+  installSkill(root, targets, (write) => print(describeSkillWrite(write, root)));
   print(
     "\n  From now on, asking Claude Code or Codex to put an agent on Gjallar " +
       "loads it. `gjallar skill show` prints it for any other tool.\n",

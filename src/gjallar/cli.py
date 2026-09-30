@@ -498,13 +498,14 @@ def _requirement_name(line: str) -> str | None:
     return re.sub(r"[-_.]+", "-", match.group()).lower() if match else None
 
 
-def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
+def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> bool:
     """Append ``pkg`` to ``root/requirements.txt`` if one exists and the pkg is missing.
 
     No-op if requirements.txt does not exist, because a project without one
     typically uses Poetry, pipenv, uv, or pyproject.toml and we should not
     guess which. (``init`` creates the file first and then calls this, so the
-    append logic lives in one place.)
+    append logic lives in one place.) True if it appended, so ``init`` can say
+    the file was updated.
 
     The file is the operator's and this runs without ``--force``, so the new
     text goes in with one swap: a kill or a full disk leaves what they had.
@@ -515,14 +516,15 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     """
     req = root / "requirements.txt"
     if not req.exists():
-        return
+        return False
     existing = req.read_text(encoding="utf-8")
     # Match by project name, whatever the pin or spelling: pip reads
     # "claude_agent_sdk==0.2.160" and "claude-agent-sdk>=0.2.158" as one package.
     if _requirement_name(pkg) in {_requirement_name(line) for line in existing.splitlines()}:
-        return
+        return False
     trailing_nl = "" if existing.endswith("\n") else "\n"
     _atomic_write(req, existing + trailing_nl + f"{pkg}\n", encoding="utf-8")
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:

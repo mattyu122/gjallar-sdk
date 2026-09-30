@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import codecs
+import errno
 import json
 import os
 import sys
@@ -457,6 +458,46 @@ def test_cmd_init_appends_gjallar_to_an_existing_requirements(tmp_path, monkeypa
     reqs = (tmp_path / "requirements.txt").read_text()
     assert reqs.startswith("httpx>=0.27\n")
     assert "gjallar" in reqs.splitlines()
+
+
+def test_cmd_init_reports_a_requirements_txt_it_added_to_as_updated(tmp_path, monkeypatch, capsys):
+    """The operator's requirements.txt gains a line, so its line says
+    ``updated`` — not "kept ... left untouched", which it said while the file
+    was being edited. npm says ``updated`` for the package.json and .gitignore
+    it adds to (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("httpx>=0.27\n")
+    args = _args(name="X", description="Y", capabilities="", framework="custom", dir=None)
+    assert cli.cmd_init(args) == 0
+    out = capsys.readouterr().out
+    assert "  updated requirements.txt\n" in out
+    assert "kept   requirements.txt" not in out
+
+
+def test_cmd_init_keeps_a_requirements_txt_that_already_lists_gjallar(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("gjallar>=0.1\n")
+    args = _args(name="X", description="Y", capabilities="", framework="custom", dir=None)
+    assert cli.cmd_init(args) == 0
+    out = capsys.readouterr().out
+    assert "  kept   requirements.txt  (already present, left untouched)\n" in out
+    assert "updated requirements.txt" not in out
+
+
+def test_cmd_init_does_not_promise_an_existing_project_is_unchanged(tmp_path, monkeypatch, capsys):
+    """A non-empty requirements.txt marks an existing project, and init then
+    adds gjallar to that very file: the header must not say nothing already
+    there is changed. npm prints the same second line."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("httpx>=0.27\n")
+    args = _args(name="X", description="Y", capabilities="", framework="custom", dir=None)
+    assert cli.cmd_init(args) == 0
+    out = capsys.readouterr().out
+    assert "existing Python project detected" in out
+    assert "nothing that is already there is changed" not in out
+    assert "  Gjallar files next to it. Each line below says what happened to one file.\n" in out
 
 
 def test_cmd_init_creates_requirements_with_the_extra_deps_of_the_framework(tmp_path, monkeypatch):
@@ -1142,6 +1183,7 @@ def test_cmd_init_force_keeps_old_entry_when_write_dies(tmp_path, monkeypatch, c
     half-writes its target; this proves init writes the entry file through it.
     Only the rename onto the entry file fails, so an earlier write failing
     cannot make this pass. npm locks the same (typescript/tests/init.test.ts)."""
+    import errno
     import os
 
     monkeypatch.chdir(tmp_path)
@@ -1151,14 +1193,44 @@ def test_cmd_init_force_keeps_old_entry_when_write_dies(tmp_path, monkeypatch, c
 
     def die_on_the_entry_file(src, dst):
         if os.path.basename(dst) == "gjallar_deploy.py":
-            raise InterruptedError("simulated kill")
+            raise InterruptedError(errno.EINTR, os.strerror(errno.EINTR))
         real_replace(src, dst)
 
     monkeypatch.setattr("os.replace", die_on_the_entry_file)
-    with pytest.raises(InterruptedError):
-        cli.cmd_init(_init_args(force=True))
+    assert cli.cmd_init(_init_args(force=True)) == 1
     assert entry.read_text() == "# mine\n"
-    assert "replaced gjallar_deploy.py" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "replaced gjallar_deploy.py" not in out
+    assert "  error: could not write gjallar_deploy.py: Interrupted system call\n" in out
+
+
+def test_cmd_init_names_the_file_a_failed_write_was_for(tmp_path, monkeypatch, capsys):
+    """A full disk fails the write itself, and that error names no file. init
+    names it, says the files listed above it are in place, exits 1 and prints
+    no next steps. npm prints the same lines (typescript/tests/init.test.ts).
+    Matches ``Dockerfile.tmp`` too, so a write that goes through a sibling
+    ``.tmp`` fails the same way."""
+    import errno
+    import os
+    import pathlib
+
+    monkeypatch.chdir(tmp_path)
+    real_write_text = pathlib.Path.write_text
+
+    def full_disk_at_the_dockerfile(self, *args, **kwargs):
+        if self.name.startswith("Dockerfile"):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", full_disk_at_the_dockerfile)
+    assert cli.cmd_init(_init_args()) == 1
+    out = capsys.readouterr().out
+    assert "  wrote  gjallar_deploy.py\n" in out
+    assert "  error: could not write Dockerfile: No space left on device\n" in out
+    assert (
+        "  every file listed above is in place; running the same command again writes the rest.\n"
+    ) in out
+    assert "next:" not in out
 
 
 def _run_in_legacy_locale(cwd, *argv: str):
@@ -1368,7 +1440,7 @@ def _fail_replace_onto(monkeypatch, name: str) -> None:
     monkeypatch.setattr("os.replace", replace)
 
 
-def test_cmd_init_keeps_requirements_whole_when_the_rewrite_dies(tmp_path, monkeypatch):
+def test_cmd_init_keeps_requirements_whole_when_the_rewrite_dies(tmp_path, monkeypatch, capsys):
     """Adding gjallar to an existing requirements.txt rewrites the operator's
     file without --force, so the new text goes in with one swap: stopped
     before it, the file is exactly what they had, never a truncated copy. npm
@@ -1377,32 +1449,32 @@ def test_cmd_init_keeps_requirements_whole_when_the_rewrite_dies(tmp_path, monke
     req = tmp_path / "requirements.txt"
     req.write_text("httpx>=0.27\n")
     _fail_replace_onto(monkeypatch, "requirements.txt")
-    with pytest.raises(InterruptedError):
-        cli.cmd_init(_init_args())
+    assert cli.cmd_init(_init_args()) == 1
+    assert "could not write" in capsys.readouterr().out
     assert req.read_text() == "httpx>=0.27\n"
 
 
-def test_cmd_init_leaves_no_tmp_file_when_a_rewrite_dies(tmp_path, monkeypatch):
+def test_cmd_init_leaves_no_tmp_file_when_a_rewrite_dies(tmp_path, monkeypatch, capsys):
     """A rewrite stopped before its swap takes its ``.tmp`` with it: nothing
     of ours is left in the operator's project to find, delete, or commit by
     mistake. (A kill can still leave one; the next rewrite replaces it.)"""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "requirements.txt").write_text("httpx>=0.27\n")
     _fail_replace_onto(monkeypatch, "requirements.txt")
-    with pytest.raises(InterruptedError):
-        cli.cmd_init(_init_args())
+    assert cli.cmd_init(_init_args()) == 1
+    assert "could not write" in capsys.readouterr().out
     assert list(tmp_path.rglob("*.tmp")) == []
 
 
-def test_cmd_init_writes_a_new_dockerfile_whole_or_not_at_all(tmp_path, monkeypatch):
+def test_cmd_init_writes_a_new_dockerfile_whole_or_not_at_all(tmp_path, monkeypatch, capsys):
     """A Dockerfile cut short would be kept by every later run ("already
     present, left untouched"), so re-running would never repair it. Stopped
     before its swap, there is no Dockerfile, and the next run writes one.
     npm locks the same (typescript/tests/init.test.ts)."""
     monkeypatch.chdir(tmp_path)
     _fail_replace_onto(monkeypatch, "Dockerfile")
-    with pytest.raises(InterruptedError):
-        cli.cmd_init(_init_args())
+    assert cli.cmd_init(_init_args()) == 1
+    assert "could not write" in capsys.readouterr().out
     assert not (tmp_path / "Dockerfile").exists()
 
 
@@ -1437,7 +1509,7 @@ def test_cmd_init_writes_through_a_link_to_an_entry_file_not_there_yet(tmp_path,
     assert "define_agent" in (tmp_path / "agent" / "deploy.py").read_text()
 
 
-def test_cmd_init_fails_on_a_link_loop_as_a_plain_write_does(tmp_path, monkeypatch):
+def test_cmd_init_fails_on_a_link_loop_as_a_plain_write_does(tmp_path, monkeypatch, capsys):
     """``gjallar_deploy.py -> loop -> gjallar_deploy.py``: a plain write fails
     with ELOOP and leaves both links alone, so the swap must too — as an
     OSError, not the RuntimeError ``Path.resolve()`` raises on 3.11/3.12 (and
@@ -1449,9 +1521,8 @@ def test_cmd_init_fails_on_a_link_loop_as_a_plain_write_does(tmp_path, monkeypat
     entry = tmp_path / "gjallar_deploy.py"
     entry.symlink_to("loop")
     (tmp_path / "loop").symlink_to("gjallar_deploy.py")
-    with pytest.raises(OSError) as failed:
-        cli.cmd_init(_init_args())
-    assert failed.value.errno == errno.ELOOP
+    assert cli.cmd_init(_init_args()) == 1
+    assert os.strerror(errno.ELOOP) in capsys.readouterr().out
     assert entry.is_symlink()
 
 
@@ -1484,7 +1555,7 @@ def test_cmd_init_force_keeps_the_permission_bits_of_the_entry_file(tmp_path, mo
 @pytest.mark.skipif(
     getattr(os, "geteuid", lambda: -1)() == 0, reason="root writes read-only files anyway"
 )
-def test_cmd_init_refuses_a_read_only_requirements(tmp_path, monkeypatch):
+def test_cmd_init_refuses_a_read_only_requirements(tmp_path, monkeypatch, capsys):
     """A plain write refuses a file the operator made read-only, and the swap
     must not route around that: renaming over a file needs only the
     directory's permission, not the file's. So the file stays exactly as it
@@ -1493,14 +1564,16 @@ def test_cmd_init_refuses_a_read_only_requirements(tmp_path, monkeypatch):
     req = tmp_path / "requirements.txt"
     req.write_text("httpx>=0.27\n")
     req.chmod(0o444)
-    with pytest.raises(PermissionError):
-        cli.cmd_init(_init_args())
+    assert cli.cmd_init(_init_args()) == 1
+    out = capsys.readouterr().out
+    assert f"could not write requirements.txt: {os.strerror(errno.EACCES)}" in out
+    assert ".tmp" not in out  # reported under its own name, not the swap file's
     assert req.read_text() == "httpx>=0.27\n"
 
 
 @pytest.mark.skipif(not hasattr(os, "chflags"), reason="needs BSD file flags (macOS)")
 def test_cmd_init_refuses_an_immutable_requirements_with_a_plain_writes_error(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     """An immutable file (``chflags uchg``) keeps writable mode bits, yet a
     plain write to it fails with EPERM, not EACCES. The refusal is the one a
@@ -1514,9 +1587,10 @@ def test_cmd_init_refuses_an_immutable_requirements_with_a_plain_writes_error(
     req.write_text("httpx>=0.27\n")
     os.chflags(req, stat.UF_IMMUTABLE)
     try:
-        with pytest.raises(PermissionError) as refused:
-            cli.cmd_init(_init_args())
-        assert refused.value.errno == errno.EPERM
+        assert cli.cmd_init(_init_args()) == 1
+        out = capsys.readouterr().out
+        assert f"could not write requirements.txt: {os.strerror(errno.EPERM)}" in out
+        assert ".tmp" not in out
         assert req.read_text() == "httpx>=0.27\n"
     finally:
         os.chflags(req, 0)
@@ -1527,7 +1601,9 @@ def test_cmd_init_refuses_an_immutable_requirements_with_a_plain_writes_error(
     ["---\nname: gjallar-agent\ndescription: an older copy\n---\n", None],
     ids=["refreshing-an-older-copy", "writing-the-first-copy"],
 )
-def test_cmd_init_leaves_the_skill_as_it_was_when_its_write_dies(tmp_path, monkeypatch, before):
+def test_cmd_init_leaves_the_skill_as_it_was_when_its_write_dies(
+    tmp_path, monkeypatch, before, capsys
+):
     """The skill is instructions a coding agent follows, and a copy cut short
     inside its first line no longer reads as ours, so no later run would
     refresh it. Stopped before the swap, what was there (an older copy, or
@@ -1540,8 +1616,8 @@ def test_cmd_init_leaves_the_skill_as_it_was_when_its_write_dies(tmp_path, monke
         skill.parent.mkdir(parents=True)
         skill.write_text(before, encoding="utf-8")
     _fail_replace_onto(monkeypatch, "SKILL.md")
-    with pytest.raises(InterruptedError):
-        cli.cmd_init(_init_args())
+    assert cli.cmd_init(_init_args()) == 1
+    assert "could not write" in capsys.readouterr().out
     assert (skill.read_text(encoding="utf-8") if skill.exists() else None) == before
 
 
