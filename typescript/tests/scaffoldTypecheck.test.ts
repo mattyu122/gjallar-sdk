@@ -13,10 +13,11 @@
  * So this runs this package's own `tsc` over every template whose file needs
  * nothing but the SDK, in one throwaway project set up the way a strict Node
  * project is. The other templates import their framework and the operator's
- * own module, and neither exists here, except for the Claude Agent SDK one,
- * compiled against a stand-in (`CLAUDE_AGENT_SDK_TYPES`). One project, because
- * the SDK source and the libraries are most of the work: the templates pay for
- * them once, and tsc names the file of every error it prints.
+ * own module, and neither exists here. The two LangChain ones and the Claude
+ * Agent SDK one compile against stand-ins for both: `LANGCHAIN_TYPES` and
+ * `RUNNABLE`, `CLAUDE_AGENT_SDK_TYPES` and `CLAUDE_OPTION_FORMS`. One project,
+ * because the SDK source and the libraries are most of the work: the templates
+ * pay for them once, and tsc names the file of every error it prints.
  */
 
 import { spawnSync } from "node:child_process";
@@ -34,6 +35,41 @@ const TSC = createRequire(import.meta.url).resolve("typescript/bin/tsc");
 
 /** Every template whose entry file imports nothing but the SDK. */
 const SELF_CONTAINED = ["anthropic", "openai", "custom"] as const;
+
+/** The templates that import `langchain` and the operator's Runnable or graph. */
+const LANGCHAIN_TEMPLATES = ["langchain", "langgraph"] as const;
+
+/**
+ * The part of langchain's types (1.5.14, on @langchain/core 1.2) the LangChain
+ * entry files use: `initChatModel` and the one call they make on the model it
+ * resolves to, whose answer is an `AIMessageChunk` with a string `text` getter.
+ * The real `fields` is `Partial<Record<string, any>>`. The real `invoke` takes
+ * role/text pairs among much else, so a template that passes it anything else
+ * has to be checked against the real types before this can say so.
+ *
+ * Written as a `.ts` file, not a `.d.ts`: `skipLibCheck` skips declaration
+ * files, where a misspelt type name is `any` and lets every call through.
+ */
+const LANGCHAIN_TYPES = `
+export declare function initChatModel(
+  model: string,
+  fields?: Record<string, unknown>,
+): Promise<{
+  invoke(input: [string, string][], options?: { timeout?: number }): Promise<{ text: string }>;
+}>;
+`;
+
+/**
+ * The operator's module, as the LangChain entry files import it: an export with
+ * `invoke`, as a Runnable and a compiled graph both have. Of its options, the
+ * files set only `configurable`. What it takes and what it answers are the
+ * operator's own, so both are `unknown`: the file assumes a shape only where it
+ * casts the answer, and everything after the cast is checked.
+ */
+const RUNNABLE = (name: string) => `export declare const ${name}: {
+  invoke(input: unknown, options?: { configurable?: Record<string, unknown> }): Promise<unknown>;
+};
+`;
 
 /**
  * The part of @anthropic-ai/claude-agent-sdk's types (0.3.285) the Claude
@@ -85,7 +121,9 @@ const CLAUDE_OPTION_FORMS = {
 
 const CLAUDE_DIRS = Object.keys(CLAUDE_OPTION_FORMS).map((form) => `claude-agent-sdk-${form}`);
 
-const ENTRY_FILES = [...SELF_CONTAINED, ...CLAUDE_DIRS].map((dir) => `${dir}/${ADAPTER_BASENAME}.ts`);
+const ENTRY_FILES = [...SELF_CONTAINED, ...LANGCHAIN_TEMPLATES, ...CLAUDE_DIRS].map(
+  (dir) => `${dir}/${ADAPTER_BASENAME}.ts`,
+);
 
 /**
  * The bug report's settings, plus `noUncheckedIndexedAccess`, which both
@@ -104,6 +142,7 @@ const TSCONFIG = {
     paths: {
       "gjallar-sdk": [join(PACKAGE_ROOT, "src", "index.ts")],
       "@anthropic-ai/claude-agent-sdk": ["./claude-agent-sdk.d.ts"],
+      langchain: ["./langchain.ts"],
     },
   },
   files: ENTRY_FILES,
@@ -118,6 +157,16 @@ const RENDER = {
   lang: "ts",
 } as const;
 
+/**
+ * The export the operator's TODO (1 of 2) imports, which their module has to
+ * provide: their agent, or for Claude their options.
+ */
+function operatorExport(framework: string, entry: string): string {
+  const name = /^import \{ (\w+) as myAgent \} from "\.\/YOUR_MODULE\.js";$/m.exec(entry)?.[1];
+  if (name === undefined) throw new Error(`the ${framework} scaffold lost its import anchor`);
+  return name;
+}
+
 let project: string | undefined;
 
 afterEach(() => {
@@ -127,7 +176,7 @@ afterEach(() => {
 
 describe("the TypeScript entry file gjallar init writes", () => {
   it(
-    "compiles under strict for every template that needs only the SDK, and the Claude one",
+    "compiles under strict for every template that needs only the SDK, the LangChain ones and the Claude one",
     () => {
       project = mkdtempSync(join(tmpdir(), "gjallar-tsc-"));
       // What init writes: it makes a `.ts` file ESM, where the entry's
@@ -140,11 +189,16 @@ describe("the TypeScript entry file gjallar init writes", () => {
         mkdirSync(join(project, framework));
         writeFileSync(join(project, framework, `${ADAPTER_BASENAME}.ts`), renderAdapter(framework, RENDER));
       }
+      writeFileSync(join(project, "langchain.ts"), LANGCHAIN_TYPES);
+      for (const framework of LANGCHAIN_TEMPLATES) {
+        const entry = renderAdapter(framework, RENDER);
+        mkdirSync(join(project, framework));
+        writeFileSync(join(project, framework, `${ADAPTER_BASENAME}.ts`), entry);
+        writeFileSync(join(project, framework, "YOUR_MODULE.ts"), RUNNABLE(operatorExport(framework, entry)));
+      }
       writeFileSync(join(project, "claude-agent-sdk.d.ts"), CLAUDE_AGENT_SDK_TYPES);
       const claude = renderAdapter("claude-agent-sdk", RENDER);
-      // The operator's TODO (1 of 2): the import names their options.
-      const exported = /^import \{ (\w+) as myAgent \} from "\.\/YOUR_MODULE\.js";$/m.exec(claude)?.[1];
-      if (exported === undefined) throw new Error("the Claude scaffold lost its import anchor");
+      const exported = operatorExport("Claude", claude);
       for (const [form, operatorOptions] of Object.entries(CLAUDE_OPTION_FORMS)) {
         const dir = join(project, `claude-agent-sdk-${form}`);
         mkdirSync(dir);
