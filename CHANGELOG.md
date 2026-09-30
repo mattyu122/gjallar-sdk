@@ -247,6 +247,32 @@ a fresh Python whose default encoding really is ASCII: patching
 `locale.getencoding` does not change what `open()` uses, so a test built that
 way passed against the broken code.
 
+**`gjallar init` and `gjallar skill install` no longer crash on a skill file
+that is not UTF-8.** When another file sat at
+`.claude/skills/gjallar-agent/SKILL.md` or `.agents/skills/gjallar-agent/SKILL.md`
+in a legacy encoding such as Latin-1, pip stopped with a `UnicodeDecodeError`
+traceback and exit 1, after `init` had already written the project files. pip
+now reads that file the way npm always has: bytes that are not UTF-8 read as
+U+FFFD instead of raising. Someone else's file is reported `kept … (not this
+skill — left untouched)` and left byte for byte, and a copy of this skill that
+still opens with its frontmatter but holds a stray bad byte is refreshed. npm
+is unchanged; its tests now pin the same cases.
+
+**`gjallar init` and `gjallar skill install` write the same bytes on Windows
+as everywhere else, and npm no longer disowns a copy of its skill that git
+checked out with CRLF.** pip wrote with the platform's line endings, so on
+Windows the entry file, `requirements.txt`, Dockerfile, `.env.example`,
+`.gitignore` and both copies of the skill landed with CRLF where npm writes LF.
+npm compared the skill it found byte for byte, so a CRLF copy — pip's on
+Windows, or any copy after a `git clone` with `core.autocrlf` on, Git for
+Windows' default — was reported `kept (not this skill — left untouched)` and
+never refreshed. Both SDKs now write the text as given, and both treat a copy
+that differs only in line endings as their own and unchanged; an older copy is
+refreshed in LF. The lines `init` adds to an existing `requirements.txt` (pip)
+or `.gitignore` (npm) now end as that file's own lines do: pip used to change
+the line endings of every line in it, to CRLF on Windows and to LF elsewhere.
+Nothing on the wire changes.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the

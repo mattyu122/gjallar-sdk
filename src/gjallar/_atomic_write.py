@@ -34,6 +34,9 @@ def _atomic_write(path: Path, content: str, *, encoding: str | None = None) -> N
     directory's permission, so an existing file is first opened for writing
     (not truncated) and closed — EACCES for a read-only file, EPERM for an
     immutable one, as the OS says.
+
+    The text lands as given, as npm's does: ``newline="\\n"`` stops text mode
+    writing each ``\\n`` as ``\\r\\n`` on Windows.
     """
     target = _real_path(path)
     existed = target.exists()
@@ -41,7 +44,7 @@ def _atomic_write(path: Path, content: str, *, encoding: str | None = None) -> N
         os.close(os.open(path, os.O_WRONLY))
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
-        tmp.write_text(content, encoding=encoding)
+        tmp.write_text(content, encoding=encoding, newline="\n")
         if existed:
             shutil.copymode(target, tmp)
         os.replace(tmp, target)

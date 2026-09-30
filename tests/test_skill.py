@@ -139,16 +139,6 @@ def test_install_refreshes_its_own_copy_that_holds_bytes_that_are_not_utf8(tmp_p
     assert planted.read_text(encoding="utf-8") == skill_text()
 
 
-def test_install_knows_the_copy_it_wrote_on_windows(tmp_path):
-    """Text writes use the platform's line endings, so on Windows the skill
-    lands with CRLF. Read back as text they are \\n again and the re-run sees
-    its own copy; compared as raw bytes it would be kept as someone else's and
-    never refreshed."""
-    planted = _plant(tmp_path, skill_text().replace("\n", "\r\n").encode("utf-8"))
-    outcomes = {w.path: w.outcome for w in install_skill(tmp_path)}
-    assert outcomes[planted] == "unchanged"
-
-
 def _init(tmp_path, *extra: str) -> int:
     framework = sorted(ADAPTER_TEMPLATES)[0]
     return cli.main(

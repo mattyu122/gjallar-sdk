@@ -517,13 +517,18 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> bool:
     req = root / "requirements.txt"
     if not req.exists():
         return False
-    existing = req.read_text(encoding="utf-8")
+    # newline="": the operator's line endings as they are. The added line
+    # ends as theirs do, so it is the only one the rewrite changes.
+    # (Path.read_text takes no newline= before Python 3.13.)
+    with req.open(encoding="utf-8", newline="") as f:
+        existing = f.read()
     # Match by project name, whatever the pin or spelling: pip reads
     # "claude_agent_sdk==0.2.160" and "claude-agent-sdk>=0.2.158" as one package.
     if _requirement_name(pkg) in {_requirement_name(line) for line in existing.splitlines()}:
         return False
-    trailing_nl = "" if existing.endswith("\n") else "\n"
-    _atomic_write(req, existing + trailing_nl + f"{pkg}\n", encoding="utf-8")
+    eol = "\r\n" if "\r\n" in existing else "\n"
+    trailing_nl = "" if existing.endswith("\n") else eol
+    _atomic_write(req, existing + trailing_nl + f"{pkg}{eol}", encoding="utf-8")
     return True
 
 

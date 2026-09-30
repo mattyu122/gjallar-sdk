@@ -236,6 +236,9 @@ export const GITIGNORE_ENTRIES: readonly string[] = ["node_modules/", ".env"];
  * Append the missing entries to an existing `.gitignore` (or compose a fresh
  * one when `existing` is null). Returns `null` when there is nothing to add,
  * so `init` can skip the write entirely.
+ *
+ * The added lines end as the operator's do, so they are the only lines the
+ * rewrite changes — as pip adds to a `requirements.txt`.
  */
 export function mergeGitignore(existing: string | null): string | null {
   if (existing === null) {
@@ -250,8 +253,9 @@ export function mergeGitignore(existing: string | null): string | null {
   );
   const missing = GITIGNORE_ENTRIES.filter((e) => !present.has(e.replace(/\/+$/, "")));
   if (missing.length === 0) return null;
-  const prefix = existing.endsWith("\n") || existing === "" ? existing : `${existing}\n`;
-  return `${prefix}${missing.join("\n")}\n`;
+  const eol = existing.includes("\r\n") ? "\r\n" : "\n";
+  const prefix = existing.endsWith("\n") || existing === "" ? existing : `${existing}${eol}`;
+  return `${prefix}${missing.join(eol)}${eol}`;
 }
 
 // ---------------------------------------------------------------------------

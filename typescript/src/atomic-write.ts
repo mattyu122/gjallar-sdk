@@ -41,6 +41,9 @@ import { dirname, resolve } from "node:path";
  * same error: the rename needs only the directory's permission, so an existing
  * file is first opened for writing (not truncated) and closed — `EACCES` for a
  * read-only file, `EPERM` for an immutable one, as the OS says.
+ *
+ * The text lands as given: Node never turns `\n` into `\r\n`, and pip passes
+ * `newline="\n"` so that Python's text mode does not either on Windows.
  */
 export function atomicWrite(path: string, content: string): void {
   const target = realPath(path);

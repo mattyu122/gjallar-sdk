@@ -82,10 +82,15 @@ export function skillPath(root: string, target: SkillTarget): string {
 }
 
 /** Both writes go in with one rename: a copy cut short inside its first line
- * would no longer start with `OURS`, so no later run would refresh it. */
+ * would no longer start with `OURS`, so no later run would refresh it.
+ *
+ * Read as Python reads text, `\r\n` and a lone `\r` as `\n`, so line endings
+ * are not compared: git checks the skill out with CRLF on Windows
+ * (`core.autocrlf`, Git for Windows' default), whichever SDK wrote it, and
+ * that copy is ours and unchanged. */
 function writeOne(path: string, text: string): SkillWrite {
   if (existsSync(path)) {
-    const existing = readFileSync(path, "utf8");
+    const existing = readFileSync(path, "utf8").replace(/\r\n?/g, "\n");
     if (!existing.startsWith(OURS)) return { path, outcome: "kept" };
     if (existing === text) return { path, outcome: "unchanged" };
     atomicWrite(path, text);

@@ -114,9 +114,10 @@ def _write_one(path: Path, text: str) -> SkillWrite:
 
     The file is read the way npm reads it: bytes that are not UTF-8 become
     U+FFFD instead of an error, so someone else's Latin-1 file is kept and a
-    damaged copy of ours is refreshed. It stays a text read, not a byte
-    comparison: on Windows the skill was written with CRLF, and only a text
-    read turns that back into the ``\\n`` of ``text``."""
+    damaged copy of ours is refreshed. And as text, so line endings are not
+    compared: git checks the skill out with CRLF on Windows
+    (``core.autocrlf``, Git for Windows' default), whichever SDK wrote it,
+    and that copy is ours and unchanged."""
     if path.exists():
         existing = path.read_text(encoding="utf-8", errors="replace")
         if not existing.startswith(_OURS):
