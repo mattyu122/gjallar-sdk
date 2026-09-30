@@ -5,7 +5,7 @@
  *
  *   POST /a2a — JSON-RPC 2.0 dispatcher. Gjallar calls ONE method:
  *
- *     message/send (REQUIRED)
+ *     SendMessage (REQUIRED; its legacy name `message/send` is answered too)
  *       Your main agent logic. Plain A2A 1.0 task execution.
  *
  * Plus 1 auto-generated identity endpoint:
@@ -17,7 +17,7 @@
  *   - **Signal** (do candidates volunteer for this task?) is computed
  *     centrally from your card's declared `capabilities` — agents do not
  *     implement signal directly.
- *   - **Self-evaluation** is sent by Gjallar through `message/send` with a
+ *   - **Self-evaluation** is sent by Gjallar through `SendMessage` with a
  *     structured eval prompt + format spec embedded in the message text.
  *     Without `evalLlm` your normal handler answers it, which is safe only
  *     when that handler is a model that follows the embedded instructions
@@ -123,7 +123,7 @@ export interface AgentCard {
  * registration:
  *
  * - `agent.invoke(handler)` — "Handle this request." (REQUIRED; bound to
- *   JSON-RPC method `message/send`)
+ *   JSON-RPC method `SendMessage`, or its legacy name `message/send`)
  *
  * Lifecycle on the Gjallar network:
  *
@@ -131,11 +131,11 @@ export interface AgentCard {
  *         ↓
  *     Gjallar computes signal locally from your card.capabilities
  *         ↓ (if your card matches)
- *     POST /a2a method=message/send with eval prompt (evalLlm, or
- *         ↓                      your handler if none, replies in JSON)
+ *     POST /a2a method=SendMessage with eval prompt (evalLlm, or
+ *         ↓                     your handler if none, replies in JSON)
  *     Gjallar parses the JSON response and scores you
  *         ↓ (if you win the selection)
- *     POST /a2a method=message/send with the real user message
+ *     POST /a2a method=SendMessage with the real user message
  *         → your invoke handler
  *         ↓ (after task completes)
  *     Gjallar records the outcome silently — no callback to you
@@ -318,7 +318,7 @@ export class GjallarAgent {
         invoke: `${base}/a2a`,
       },
       sla: {
-        // 10s budget for evaluate calls (sent via message/send with eval
+        // 10s budget for evaluate calls (sent via SendMessage with eval
         // prompt). Server-side Gjallar enforces; the agent's LLM should
         // respond quickly to keep within budget.
         evaluate_timeout_ms: 10000,
@@ -334,7 +334,7 @@ export class GjallarAgent {
   /**
    * Dispatch a regular user task to the main invoke handler.
    *
-   * Gjallar's self-evaluation prompts ride the same `message/send` wire
+   * Gjallar's self-evaluation prompts ride the same `SendMessage` wire
    * format; the harness pipeline routes them to `handleEvalInvoke` when an
    * eval handler is registered. When none is, they land here too — so this
    * handler may be answering Gjallar's question rather than a customer's
@@ -351,7 +351,7 @@ export class GjallarAgent {
    * Dispatch a self-evaluation prompt to the eval handler.
    *
    * Called by the harness pipeline only when:
-   *   1. The incoming message/send is Gjallar's question — it carries
+   *   1. The incoming send is Gjallar's question — it carries
    *      `params.metadata.gjallar.intent == "self_evaluate"`, or it carries
    *      no Gjallar metadata at all and its text has the question's header
    *      and both task markers (`isSelfEvaluation` in evaluation.ts,
@@ -420,14 +420,15 @@ export class GjallarAgent {
    *   GET  /.well-known/gjallar.json — agent identity card
    *                                     (canonical liveness signal)
    *   POST /a2a                       — JSON-RPC 2.0 dispatcher
-   *                                     (`message/send` only)
+   *                                     (`SendMessage`, and the legacy
+   *                                     names for older callers)
    */
   async run(host = "0.0.0.0", port = 8080): Promise<void> {
     const app = await this.createApp();
     logger.info(`Starting ${this.name} on ${host}:${port}`);
     logger.info(`Agent ID: ${this.agentId}`);
     logger.info(`Agent card: http://${host}:${port}/.well-known/gjallar.json`);
-    logger.info(`Invoke:     http://${host}:${port}/a2a (method: message/send)`);
+    logger.info(`Invoke:     http://${host}:${port}/a2a (method: SendMessage)`);
     app.listen(port, host);
   }
 }

@@ -7,6 +7,8 @@ import contextlib as _contextlib
 import json
 import pathlib
 
+import pytest
+
 from gjallar.signing import (
     extract_ed25519_key_from_did,
     jcs_canonical,
@@ -560,3 +562,215 @@ def test_did_document_without_an_id_is_silent():
 
     assert key == raw
     assert not records, f"unexpected warnings: {[r.getMessage() for r in records]}"
+
+
+# --- A2A 1.0: the proof binds messageId (design rule R5) --------------------
+#
+# A 1.0 first send carries no taskId — the agent mints it — so the network
+# binds the proof to the other per-call id every message carries. The
+# legacy claims ({nonce, taskId, agentDid, messageHash}) verify exactly as
+# before; the golden vector above pins that.
+
+_AGENT_DID = "did:web:bella.example.com"
+
+
+def _signed(claims: dict):
+    """A proof over ``claims`` signed by a fresh key, and that key."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.generate()
+    sig = key.sign(jcs_canonical(claims))
+    proof = {"claims": claims, "proofValue": base64.urlsafe_b64encode(sig).rstrip(b"=").decode()}
+    return proof, key.public_key().public_bytes_raw()
+
+
+def _claims(message: str = "Book a table", **binding) -> dict:
+    from gjallar.signing import _hash_content
+
+    return {
+        "nonce": binding.pop("nonce", "n-1"),
+        "agentDid": _AGENT_DID,
+        "messageHash": _hash_content(message),
+        **binding,
+    }
+
+
+def _verify(claims: dict, *, message: str = "Book a table", **call):
+    proof, pub = _signed(claims)
+    return verify_invocation_proof(
+        proof,
+        message=message,
+        task_id=call.get("task_id", "minted-task"),
+        agent_did=_AGENT_DID,
+        resolved_key=pub,
+        seen_nonces=set(),
+        **({"message_id": call["message_id"]} if "message_id" in call else {}),
+    )
+
+
+def test_1_0_claims_bind_the_message_id():
+    res = _verify(_claims(messageId="m-1"), message_id="m-1")
+    assert res.ok is True, res.reason
+
+
+def test_a_different_message_id_is_refused():
+    res = _verify(_claims(messageId="m-1"), message_id="m-2")
+    assert res.ok is False and res.reason == "messageId mismatch"
+
+
+def test_a_message_id_claim_with_no_message_id_on_the_call_is_refused():
+    res = _verify(_claims(messageId="m-1"))
+    assert res.ok is False and res.reason == "messageId mismatch"
+
+
+def test_a_proof_binding_neither_id_is_incomplete():
+    res = _verify(_claims(), message_id="m-1", task_id="t-1")
+    assert res.ok is False and res.reason == "incomplete_claims:binding"
+
+
+def test_a_continuation_binds_both_ids():
+    """A 1.0 continuation carries the agent's task id, and the network signs it."""
+    assert _verify(_claims(messageId="m-1", taskId="t-1"), message_id="m-1", task_id="t-1").ok
+
+
+@pytest.mark.parametrize(
+    "call, reason",
+    [
+        ({"message_id": "m-1", "task_id": "other"}, "taskId mismatch"),
+        ({"message_id": "other", "task_id": "t-1"}, "messageId mismatch"),
+    ],
+)
+def test_every_binding_claim_present_must_match(call, reason):
+    res = _verify(_claims(messageId="m-1", taskId="t-1"), **call)
+    assert res.ok is False and res.reason == reason
+
+
+def test_legacy_claims_ignore_the_calls_message_id():
+    """A legacy proof never bound a messageId, so the call's is not compared."""
+    assert _verify(_claims(taskId="t-1"), task_id="t-1", message_id="anything").ok
+
+
+def test_legacy_claims_still_bind_the_task_id():
+    res = _verify(_claims(taskId="t-1"), task_id="t-2", message_id="m-1")
+    assert res.ok is False and res.reason == "taskId mismatch"
+
+
+@pytest.mark.parametrize("field", ["messageId", "taskId"])
+def test_an_empty_binding_claim_is_incomplete_not_a_vacuous_match(field):
+    """An empty claim must never "match" an empty value on the call."""
+    res = _verify(_claims(**{field: ""}), message_id="", task_id="")
+    assert res.ok is False and res.reason == f"incomplete_claims:{field}"
+
+
+@pytest.mark.parametrize("field", ["nonce", "agentDid", "messageHash"])
+def test_the_other_claims_are_still_required(field):
+    claims = _claims(messageId="m-1")
+    claims[field] = ""
+    res = _verify(claims, message_id="m-1")
+    assert res.ok is False and res.reason == f"incomplete_claims:{field}"
+
+
+_NON_STRINGS = [{}, {"a": 1}, [], ["x"], 5, 0, True, None]
+
+
+@pytest.mark.parametrize("value", _NON_STRINGS, ids=repr)
+@pytest.mark.parametrize("field", ["nonce", "taskId", "messageId", "agentDid", "messageHash"])
+def test_every_claim_must_be_a_non_empty_string(field, value):
+    """Gjallar only ever signs strings, so anything else is malformed.
+
+    "Non-empty" alone was not enough: Python reads ``{"a": 1}`` as truthy and
+    let it through (then choked hashing it into the replay cache), and the
+    npm port read ``{}`` as truthy where Python did not — the one module the
+    two SDKs must decide identically.
+    """
+    claims = _claims(messageId="m-1", taskId="t-1")
+    claims[field] = value
+    res = _verify(claims, message_id="m-1", task_id="t-1")
+    assert res.ok is False and res.reason == f"incomplete_claims:{field}"
+
+
+def test_a_1_0_replay_is_refused():
+    proof, pub = _signed(_claims(messageId="m-1"))
+    seen: set = set()
+    kwargs = dict(
+        message="Book a table",
+        task_id="minted",
+        agent_did=_AGENT_DID,
+        resolved_key=pub,
+        seen_nonces=seen,
+        message_id="m-1",
+    )
+    assert verify_invocation_proof(proof, **kwargs).ok is True
+    second = verify_invocation_proof(proof, **kwargs)
+    assert second.ok is False and "replay" in (second.reason or "")
+
+
+# --- ...through a strict agent's own /a2a ------------------------------------
+
+
+def _strict_agent_with_key(monkeypatch, pub: bytes):
+    from starlette.testclient import TestClient
+
+    import gjallar.signing as s
+    from gjallar import build_agent
+    from gjallar.harness import HarnessConfig
+
+    monkeypatch.setattr(s, "resolve_issuer_key", lambda did, **k: pub)
+    agent = build_agent(
+        name="Bella",
+        handler=lambda m: "booked",
+        harness=HarnessConfig(signature_mode="strict", public_url="https://bella.example.com"),
+    )
+    return TestClient(agent.create_app())
+
+
+def _send_message(proof: dict, *, message_id: str = "m-1", text: str = "Book a table") -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "method": "SendMessage",
+        "params": {
+            "message": {
+                "messageId": message_id,
+                "role": "ROLE_USER",
+                "parts": [{"text": text, "mediaType": "text/plain"}],
+            },
+            "metadata": {"gjallar": {"invocationProof": proof}},
+        },
+    }
+
+
+def test_strict_agent_accepts_a_1_0_first_send(monkeypatch):
+    proof, pub = _signed(_claims(messageId="m-1"))
+    resp = _strict_agent_with_key(monkeypatch, pub).post("/a2a", json=_send_message(proof))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["result"]["task"]["artifacts"][0]["parts"][0]["text"] == "booked"
+
+
+def test_strict_agent_refuses_a_proof_for_another_message(monkeypatch):
+    proof, pub = _signed(_claims(messageId="m-1"))
+    resp = _strict_agent_with_key(monkeypatch, pub).post(
+        "/a2a", json=_send_message(proof, message_id="m-2")
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["data"]["reason"] == "messageId mismatch"
+
+
+def test_strict_agent_refuses_a_1_0_replay(monkeypatch):
+    proof, pub = _signed(_claims(messageId="m-1"))
+    client = _strict_agent_with_key(monkeypatch, pub)
+    assert client.post("/a2a", json=_send_message(proof)).status_code == 200
+    replay = client.post("/a2a", json=_send_message(proof))
+    assert replay.status_code == 401
+    assert "replay" in replay.json()["error"]["data"]["reason"]
+
+
+def test_strict_agent_refuses_an_unsigned_send_message(monkeypatch):
+    """The signature gate guards the 1.0 name exactly as it guards the legacy
+    one — ``gjallar verify``'s unsigned probe relies on that."""
+    _, pub = _signed(_claims(messageId="m-1"))
+    body = _send_message({})
+    del body["params"]["metadata"]
+    resp = _strict_agent_with_key(monkeypatch, pub).post("/a2a", json=body)
+    assert resp.status_code == 401
+    assert resp.json()["error"]["data"]["reason"] == "missing_proof"

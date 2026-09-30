@@ -183,7 +183,10 @@ class SignatureGate:
                 ctx,
             )
 
-        task_id = ctx.agent_context.task_id if ctx.agent_context is not None else ""
+        # The call's ids, which the proof's binding claims must equal: taskId
+        # (legacy proofs, and 1.0 continuations) and messageId (1.0 proofs).
+        task_id = getattr(ctx.agent_context, "task_id", "") or ""
+        message_id = getattr(ctx.agent_context, "message_id", "") or ""
         res = verify_invocation_proof(
             proof,
             message=ctx.message,
@@ -191,6 +194,7 @@ class SignatureGate:
             agent_did=self._agent_did(),
             resolved_key=key,
             seen_nonces=self._nonces,
+            message_id=message_id,
         )
         if not res.ok:
             return self._fail_or_warn(

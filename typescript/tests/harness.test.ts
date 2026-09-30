@@ -7,6 +7,7 @@
  * HTTP server (owned by another module).
  */
 
+import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +17,7 @@ import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "../src/
 import { NonceCache, SignatureGate } from "../src/harness/signature.js";
 import { composePipeline } from "../src/harness/pipeline.js";
 import type { PipelineAgent } from "../src/harness/pipeline.js";
-import { extractEd25519KeyFromDid } from "../src/signing.js";
+import { extractEd25519KeyFromDid, hashContent, jcsCanonical } from "../src/signing.js";
 
 const VEC = JSON.parse(
   readFileSync(new URL("../../tests/vectors/invocation_proof.json", import.meta.url), "utf-8"),
@@ -420,6 +421,66 @@ describe("SignatureGate", () => {
     expect(
       warn.mock.calls.some((c) => String(c[0]).includes("signature missing_proof (allowed in warn mode)")),
     ).toBe(true);
+  });
+});
+
+/**
+ * A 1.0 first send carries no taskId, so the network's proof binds the message's
+ * messageId instead (design R5). The gate has to be handed the call's messageId
+ * for that binding to be checkable at all.
+ */
+describe("SignatureGate — a 1.0 proof bound by messageId", () => {
+  const PUBLIC_URL = "https://bella.example.com";
+  const AGENT_DID = "did:web:bella.example.com";
+
+  function signed1_0(message: string, messageId: string) {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const der = publicKey.export({ format: "der", type: "spki" });
+    const rawPub = Buffer.from(der.subarray(der.length - 32));
+    const claims = { nonce: randomUUID(), messageId, agentDid: AGENT_DID, messageHash: hashContent(message) };
+    const proofValue = Buffer.from(cryptoSign(null, jcsCanonical(claims), privateKey)).toString("base64url");
+    return { proof: { claims, proofValue }, resolver: async () => rawPub };
+  }
+
+  const strictGate = (resolver: () => Promise<Buffer>) =>
+    new SignatureGate(new HarnessConfig({ signatureMode: "strict", publicUrl: PUBLIC_URL }), null, {
+      resolveIssuerKey: resolver,
+    });
+
+  /** The call's messageId rides on its context, as Python's `ctx.message_id`. */
+  const callCtx = (proof: unknown, messageId?: string): GuardContext =>
+    ctx("hi", {
+      meta: { invocationProof: proof },
+      ctx: { contextId: "ctx-1", taskId: randomUUID(), ...(messageId !== undefined ? { messageId } : {}) },
+    });
+
+  it("accepts it when the messageId is this call's", async () => {
+    const { proof, resolver } = signed1_0("hi", "m-1");
+    await strictGate(resolver).check(callCtx(proof, "m-1")); // no throw
+  });
+
+  it("rejects it when the messageId is another call's", async () => {
+    const { proof, resolver } = signed1_0("hi", "m-1");
+    const e = await expectReject(strictGate(resolver).check(callCtx(proof, "m-2")));
+    expect(e.httpStatus).toBe(401);
+    expect(e.reason).toBe("messageId mismatch");
+  });
+
+  it("rejects it when the call carries no messageId at all", async () => {
+    const { proof, resolver } = signed1_0("hi", "m-1");
+    const e = await expectReject(strictGate(resolver).check(callCtx(proof)));
+    expect(e.reason).toBe("messageId mismatch");
+  });
+
+  it("verifies it through the composed pipeline", async () => {
+    const { proof, resolver } = signed1_0("hi", "m-1");
+    const cfg = new HarnessConfig({ signatureMode: "strict", publicUrl: PUBLIC_URL, autoRecall: false });
+    const pipeline = composePipeline(echoAgent(), cfg, { resolveIssuerKey: resolver });
+    const args = runArgs("hi", {
+      gjallarMeta: { invocationProof: proof },
+      ctx: { contextId: "ctx-1", taskId: randomUUID(), messageId: "m-1" },
+    });
+    expect(await pipeline.run(args)).toBe("invoke:hi");
   });
 });
 

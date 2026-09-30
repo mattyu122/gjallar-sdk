@@ -958,6 +958,210 @@ class TestTheReplyIsA2A1_0:
         assert r.json()["result"]["status"] == {"state": "TASK_STATE_COMPLETED"}
 
 
+# =============================================================================
+# Two dialects, chosen by the method name the caller used
+# =============================================================================
+
+_PROTO_TASK_MEMBERS = {"id", "contextId", "status", "artifacts", "history", "metadata"}
+
+
+def _rpc(client: TestClient, method: str, params, rpc_id="t1"):
+    return client.post(
+        "/a2a", json={"jsonrpc": "2.0", "id": rpc_id, "method": method, "params": params}
+    )
+
+
+def _send_params(text: str = "hello", **message) -> dict:
+    return {
+        "message": {
+            "messageId": "m1",
+            "role": "ROLE_USER",
+            "parts": [{"text": text, "mediaType": "text/plain"}],
+            **message,
+        }
+    }
+
+
+def _is_uuid(value) -> bool:
+    import uuid
+
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+class TestSendMessageAnswersInTheA2A1_0Dialect:
+    """``SendMessage`` is the 1.0 name, so its answer is spec-clean: the
+    official client parses it strictly and loses the reply over one stray
+    member."""
+
+    def test_the_result_is_a_wrapped_task(self) -> None:
+        r = _rpc(_client(_build_test_agent()), "SendMessage", _send_params())
+        assert r.status_code == 200
+        body = r.json()
+        assert body["jsonrpc"] == "2.0" and body["id"] == "t1"
+        assert set(body["result"]) == {"task"}
+        task = body["result"]["task"]
+        assert task["artifacts"][0]["parts"] == [{"text": "echo: hello", "mediaType": "text/plain"}]
+        assert task["status"] == {"state": "TASK_STATE_COMPLETED"}
+
+    def test_the_task_carries_only_proto_members(self) -> None:
+        task = _rpc(_client(_build_test_agent()), "SendMessage", _send_params()).json()["result"][
+            "task"
+        ]
+        assert set(task) <= _PROTO_TASK_MEMBERS, set(task) - _PROTO_TASK_MEMBERS
+        assert "taskId" not in task, "the legacy echo is a ParseError to a 1.0 client"
+        assert _is_uuid(task["artifacts"][0]["artifactId"])
+
+    def test_the_server_mints_the_task_id_on_a_first_send(self) -> None:
+        task = _rpc(_client(_build_test_agent()), "SendMessage", _send_params()).json()["result"][
+            "task"
+        ]
+        assert _is_uuid(task["id"])
+
+    def test_a_continuation_keeps_the_task_id_it_names(self) -> None:
+        task = _rpc(
+            _client(_build_test_agent()), "SendMessage", _send_params(taskId="task-7")
+        ).json()["result"]["task"]
+        assert task["id"] == "task-7"
+
+    def test_the_callers_context_id_is_echoed(self) -> None:
+        task = _rpc(
+            _client(_build_test_agent()), "SendMessage", _send_params(contextId="conv-1")
+        ).json()["result"]["task"]
+        assert task["contextId"] == "conv-1"
+
+    def test_a_minted_context_id_is_returned(self) -> None:
+        """A server that mints a contextId MUST return it (spec)."""
+        task = _rpc(_client(_build_test_agent()), "SendMessage", _send_params()).json()["result"][
+            "task"
+        ]
+        assert _is_uuid(task["contextId"])
+
+    def test_the_handler_sees_the_same_ids_the_reply_carries(self) -> None:
+        seen = {}
+        agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+
+        @agent.invoke
+        def _invoke(message: str, ctx) -> str:
+            seen.update(task=ctx.task_id, context=ctx.context_id, message=ctx.message_id)
+            return "ok"
+
+        task = _rpc(_client(agent), "SendMessage", _send_params()).json()["result"]["task"]
+        assert seen == {"task": task["id"], "context": task["contextId"], "message": "m1"}
+
+    def test_the_reply_declares_its_a2a_version(self) -> None:
+        r = _rpc(_client(_build_test_agent()), "SendMessage", _send_params())
+        assert r.headers["A2A-Version"] == "1.0"
+
+    def test_no_0_3_spelling_survives_anywhere_in_the_reply(self) -> None:
+        import json
+
+        blob = json.dumps(_rpc(_client(_build_test_agent()), "SendMessage", _send_params()).json())
+        for legacy in ('"kind"', '"mimeType"', '"completed"', '"taskId"'):
+            assert legacy not in blob, f"{legacy} is on the 1.0 wire"
+
+    def test_a_textless_send_is_invalid_params_in_this_dialect_too(self) -> None:
+        body = _rpc(
+            _client(_build_test_agent()),
+            "SendMessage",
+            {"message": {"messageId": "m", "parts": [{"url": "s3://x"}]}},
+        ).json()
+        assert body["error"]["code"] == -32602
+
+    def test_input_required_is_wrapped_too(self) -> None:
+        from gjallar import need_input
+
+        agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+        agent.invoke(lambda message, ctx: need_input("city", "Which city?"))
+
+        task = _rpc(_client(agent), "SendMessage", _send_params(contextId="c-1")).json()["result"][
+            "task"
+        ]
+        assert set(task) <= _PROTO_TASK_MEMBERS
+        assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
+        assert task["status"]["message"]["role"] == "ROLE_AGENT"
+        assert _is_uuid(task["status"]["message"]["messageId"])
+        assert task["metadata"]["gjallar"]["needs"][0]["field"] == "city"
+        assert task["contextId"] == "c-1"
+
+
+class TestTaskQueriesInTheA2A1_0Dialect:
+    """This SDK stores no tasks, so the honest 1.0 answer is "not found".
+
+    The legacy dialect's fabricated COMPLETED Task is exactly the kind of
+    false answer a 1.0 client cannot detect.
+    """
+
+    @pytest.mark.parametrize("method", ["GetTask", "CancelTask"])
+    def test_any_task_is_not_found(self, method: str) -> None:
+        body = _rpc(_client(_build_test_agent()), method, {"id": "t-1"}).json()
+        assert "result" not in body
+        assert body["error"] == {"code": -32001, "message": "Task not found: t-1"}
+        assert body["id"] == "t1"
+
+    @pytest.mark.parametrize("method", ["GetTask", "CancelTask"])
+    @pytest.mark.parametrize("params", [{}, {"id": 7}, {"id": None}, {"id": ["t"]}, None, "t-1"])
+    def test_a_missing_or_non_string_id_is_invalid_params(self, method: str, params) -> None:
+        r = _rpc(_client(_build_test_agent()), method, params)
+        assert r.status_code == 200
+        assert r.json()["error"]["code"] == -32602
+
+    def test_the_answer_declares_its_a2a_version(self) -> None:
+        r = _rpc(_client(_build_test_agent()), "GetTask", {"id": "t-1"})
+        assert r.headers["A2A-Version"] == "1.0"
+
+
+class TestTheLegacyDialectIsFrozen:
+    """A caller that used a legacy name gets exactly what it got before 1.0
+    names existed, plus ``artifactId`` / ``messageId``, which every legacy
+    reader ignores."""
+
+    def test_message_send_answers_a_bare_task_with_the_task_id_echo(self) -> None:
+        result = _rpc(
+            _client(_build_test_agent()), "message/send", _send_params(taskId="task-1")
+        ).json()["result"]
+        assert list(result) == ["id", "taskId", "status", "artifacts"]
+        assert result["id"] == result["taskId"] == "task-1"
+        assert "contextId" not in result
+        assert list(result["artifacts"][0]) == ["artifactId", "parts"]
+        assert _is_uuid(result["artifacts"][0]["artifactId"])
+
+    def test_the_legacy_input_required_task_gains_only_the_message_id(self) -> None:
+        from gjallar import need_input
+
+        agent = GjallarAgent(name="Test", capabilities=[{"id": "x", "name": "X"}])
+        agent.invoke(lambda message, ctx: need_input("city", "Which city?"))
+
+        result = _rpc(_client(agent), "message/send", _send_params(taskId="task-1")).json()[
+            "result"
+        ]
+        assert list(result) == ["id", "taskId", "status", "artifacts", "metadata"]
+        assert result["taskId"] == "task-1"
+        assert _is_uuid(result["status"]["message"]["messageId"])
+
+    def test_tasks_cancel_answers_as_it_did(self) -> None:
+        body = _rpc(_client(_build_test_agent()), "tasks/cancel", {"id": "t-1"}).json()
+        assert body["result"] == {"cancelled": True}
+
+    @pytest.mark.parametrize("method", ["tasks/get", "tasks/cancel"])
+    def test_the_legacy_task_queries_never_ask_for_an_id(self, method: str) -> None:
+        body = _rpc(_client(_build_test_agent()), method, {}).json()
+        assert "result" in body
+
+
+class TestOnlyTheSixNamesAreMethods:
+    @pytest.mark.parametrize(
+        "method", ["sendMessage", "message/stream", "SendStreamingMessage", ["SendMessage"], 7]
+    )
+    def test_anything_else_is_method_not_found(self, method) -> None:
+        r = _rpc(_client(_build_test_agent()), method, _send_params())
+        assert r.status_code == 200
+        assert r.json()["error"]["code"] == -32601
+
+
 class TestInboundToleranceIsDeliberate:
     """We stopped EMITTING 0.3; we did not stop reading it.
 

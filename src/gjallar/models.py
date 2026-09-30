@@ -28,7 +28,8 @@ from pydantic import BaseModel, Field
 class AgentContext:
     """Invocation context passed to the @agent.invoke handler.
 
-    Only ``context_id`` and ``task_id`` are populated by the SDK dispatcher.
+    The SDK dispatcher populates ``context_id``, ``task_id``, ``message_id``
+    and, on a continuation, ``answers``.
     Conversation history is bundled INTO the message text by Gjallar
     (see the ``[CONVERSATION HISTORY]`` block injected in
     ``gjallar-api/app/services/pipeline/orchestrator_direct.py``), so
@@ -39,8 +40,14 @@ class AgentContext:
     caching you do inside your handler. (There is no ``.id`` attribute;
     this docstring named one until 0.23.0.)
 
-    ``task_id`` is the A2A ``taskId`` — unique to a single invocation, so
-    it identifies one turn rather than the conversation it belongs to.
+    ``task_id`` is the A2A task id — unique to a single invocation, so
+    it identifies one turn rather than the conversation it belongs to. On an
+    A2A 1.0 first send the caller names none and the SDK mints it; a
+    continuation carries the one this agent returned.
+
+    ``message_id`` is the caller's ``messageId`` for this message, "" when it
+    sent none. A 1.0 invocation proof binds it (a first send has no task id
+    to bind).
     """
 
     context_id: str = ""
@@ -50,6 +57,7 @@ class AgentContext:
     # send. Also rendered into the message text as an ``[ANSWERS …]`` block,
     # which is the copy the invocation proof signs.
     answers: dict[str, Answer] = field(default_factory=dict)
+    message_id: str = ""
 
     def answer(self, field_name: str) -> str | None:
         """The value Gjallar sent for ``field_name``, or None."""

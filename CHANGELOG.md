@@ -377,7 +377,75 @@ it finds. To add the evaluator to yours, write a fresh copy beside it with
 `gjallar init --framework <yours> --out gjallar_deploy.new.py` and move `ask`
 and the `eval_llm` line across. The Google ADK guide shows the ADK version.
 
-Nothing on the wire changes.
+The templates change nothing on the wire. The three blocks below do.
+
+**Both SDKs speak A2A 1.0's method names, and an official A2A client can
+now read an SDK agent.** A2A 1.0 renamed the JSON-RPC methods to
+`SendMessage`, `GetTask` and `CancelTask`, and `SendMessage` answers with
+`{"task": Task}` or `{"message": Message}`, never a bare Task. The SDKs'
+docstrings and the spec said the names "survived" 1.0, which came from a
+stale 0.3 example left in the A2A spec (§9.3); the §5.3 table and the proto
+are what count. Run against the official `a2a-sdk` 1.2.0, the result was four
+walls in a row: its server answered `message/send` with `-32601`; a
+client-chosen task id on a first send got `-32001`, since 1.0 servers mint
+task ids; a wrapped answer read as empty; and its client refused the SDK's
+own reply with a ParseError, over the bare Task and the `taskId` echo beside
+`id`. Both SDK servers now answer both names, and **the name the caller used
+decides the dialect**. `SendMessage` gets `{"task": ...}` holding only proto
+members — `id`, `contextId` (the caller's, or the one the agent minted),
+`status`, `artifacts`, `metadata` — and `GetTask` / `CancelTask` get `-32001`
+"Task not found: <id>" (`-32602` with no string `id`), because the SDKs keep
+no tasks and an invented COMPLETED is a false answer a 1.0 client cannot
+catch. `message/send`, `tasks/get` and `tasks/cancel` answer exactly as
+before, so Gjallar and every caller written against them see no change. The
+`A2A-Version` header could not choose the dialect: every Gjallar build since
+the 1.0 migration already sends `1.0` beside the legacy name. Every Artifact
+now carries an `artifactId` and every `status.message` a `messageId`, in both
+dialects; a legacy reader ignores them. Checked against the official SDK: its
+client sent `SendMessage` to a pip agent, parsed the reply strictly and read
+the text, and its `GetTask` / `CancelTask` follow-ups came back as its typed
+`TaskNotFoundError`.
+
+**The invocation proof can bind `messageId`.** A 1.0 first send carries no
+task id, so the network signs the message's `messageId` instead (both ids on
+a continuation). A strict agent now needs `nonce`, `agentDid`, `messageHash`
+and at least one of `taskId` / `messageId` (reason
+`incomplete_claims:binding` otherwise), and checks every id the proof carries
+against the call (`taskId mismatch` / `messageId mismatch`). A proof with the
+old claims verifies exactly as before. `AgentContext` gains `message_id`
+(npm: `messageId`), the caller's `messageId`, so the signature gate can see
+it.
+
+**`gjallar verify` and pip's `check_agent` call an agent the way Gjallar
+will.** Every send goes out as `SendMessage` first, with no task id and no
+`blocking` (that is 0.3; 1.0's `returnImmediately` defaults to the blocking
+call). The legacy `message/send` body goes out once more only when the agent
+answered `-32601` — a method that was never dispatched cannot have run the
+work — and nothing else triggers it; one helper holds that rule in each
+package (`a2a_wire.post_send_message` in pip). Replies are unwrapped before
+they are read, and verify's reader now also reads a Message reply's own
+`parts`. The unsigned signature-gate probe still finds an armed gate on
+either kind of agent: a strict new agent refuses `SendMessage` itself, and
+an agent built before this release answers it `-32601`, so the legacy retry
+is what reaches its gate. Against the official server, every verify rung and
+`check_agent` were answered through `SendMessage`, with no retry. pip's
+`build_message_send_body` is now `build_legacy_message_send_body` (same
+output); `build_send_message_body` builds the 1.0 body. The builders for a
+Task return the 1.0 Task, and `send_message_result(task, legacy=...)` renders
+it for the caller.
+
+GJALLAR-spec.md (all three copies), `a2a-protocol.md`, guide 05 and this
+README now describe `SendMessage` as the method, the wrapped result, the
+server-minted task id and the legacy retry. The Go and Node reference servers
+answer `SendMessage` with a wrapped, spec-clean Task; the Node one was run
+against the official client, and the Go one has not been compiled.
+
+Nothing here has to wait for the network, and the network does not have to
+wait for this. Gjallar starts sending `SendMessage` with the gjallar-api
+release that carries the same change (feat-034); until then it sends
+`message/send`, which both SDKs keep answering exactly as before, and after
+it an agent still on 0.30 answers `SendMessage` with `-32601` and gets the
+legacy retry.
 
 ## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
 

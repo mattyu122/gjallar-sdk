@@ -6,13 +6,16 @@ Proves, against REAL counterparties (no mocks of the other side):
                        Python `gjallar` wheel builds for the same agent config
                        (including uuid5 agent_id parity), and the gjallar-api
                        server models ingest it.
-  2. Strict gate     — an envelope built by the api's own
-                       build_a2a_message_send_body and signed by the api's own
-                       CredentialService is ACCEPTED by a strict-mode node
-                       agent (200 + parsed identity echo), while UNSIGNED and
-                       REPLAYED envelopes are rejected with 401.
-  3. Eval routing    — metadata.gjallar.intent="self_evaluate" reaches the
-                       node agent's eval handler.
+  2. Strict gate     — envelopes built by the api's own
+                       a2a_outbound.build_attempt and signed by the api's own
+                       CredentialService are ACCEPTED by a strict-mode node
+                       agent in BOTH dialects: SendMessage (A2A 1.0, wrapped
+                       result, proof bound to messageId) and the legacy
+                       message/send (bare result, proof bound to taskId).
+                       UNSIGNED, REPLAYED and messageId-LIFTED envelopes are
+                       rejected with 401.
+  3. Eval routing    — metadata.gjallar.intent="self_evaluate" on a
+                       SendMessage reaches the node agent's eval handler.
   4. Direct shape    — the flat {message} form is guarded identically.
 
 Run with the gjallar-api venv (needs its models + signer + the pinned
@@ -52,11 +55,34 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def main() -> int:
+    import copy
+
     from app.models.gjallar import GjallarCapability, GjallarCard
-    from app.services.agents.invoker import build_a2a_message_send_body
+    from app.services.agents import a2a_outbound, a2a_wire
     from app.services.network.credential_service import CredentialService
 
     svc = CredentialService()  # ephemeral key, this check only
+
+    def attempt(dialect: str, message: str, *, signed: bool = True,
+                meta: dict | None = None) -> a2a_outbound.Attempt:
+        """One send, built and signed exactly as gjallar-api builds it."""
+        def sign(task_id: str | None, message_id: str | None) -> dict | None:
+            if not signed:
+                return None
+            return svc.sign_invocation_for_message(
+                endpoint_url=PUBLIC_URL, message=message,
+                task_id=task_id, message_id=message_id,
+            )
+        return a2a_outbound.build_attempt(
+            dialect,
+            message=message,
+            message_id=str(uuid.uuid4()),
+            context_id="ctx-cross",
+            continuation_task_id=None,
+            legacy_task_id=str(uuid.uuid4()),
+            gjallar_meta=meta or {},
+            sign=sign,
+        )
 
     # ── spawn the strict node agent with the pinned issuer key ────────────
     proc = subprocess.Popen(
@@ -117,51 +143,43 @@ def main() -> int:
             check("node card deep-equals published-Python card", False, repr(diffs)[:400])
 
         # ── 2. strict signature gate ──────────────────────────────────────
-        print("strict signature gate (api signer → node agent)")
-        task_id = str(uuid.uuid4())
-        proof = svc.sign_invocation_for_message(
-            endpoint_url=PUBLIC_URL,
-            message=TEXT,
-            task_id=task_id,
-        )
-        signed = build_a2a_message_send_body(
-            message=TEXT,
-            task_id=task_id,
-            message_id=str(uuid.uuid4()),
-            context_id="ctx-cross",
-            gjallar_meta={"invocationProof": proof},
-        )
-        r = httpx.post(f"{base}/a2a", json=signed, timeout=10)
+        print("strict signature gate, SendMessage (api signer → node agent)")
+        sent = attempt(a2a_outbound.DIALECT_1_0, TEXT)
+        r = httpx.post(f"{base}/a2a", json=sent.body, timeout=10)
         check(
-            "signed envelope accepted (200)",
+            "signed SendMessage accepted (200)",
             r.status_code == 200,
             f"HTTP {r.status_code}: {r.text[:200]}",
         )
         if r.status_code == 200:
-            rpc = r.json()
-            text = "".join(
-                p.get("text", "")
-                for a in rpc.get("result", {}).get("artifacts", [])
-                for p in a.get("parts", [])
+            result = r.json().get("result", {})
+            check("result is the 1.0 oneof {task}", set(result) == {"task"}, repr(sorted(result)))
+            task = a2a_wire.unwrap_send_result(result)
+            check(
+                "Task carries no legacy taskId member",
+                "taskId" not in task, repr(sorted(task))[:200],
             )
+            text = a2a_wire.result_text(result) or ""
             check("contextId parsed", "ctx=ctx-cross" in text, text[:200])
-            check("taskId parsed", f"task={task_id}" in text, text[:200])
+            check("task id is the agent's own", f"task={task.get('id')}" in text, text[:200])
             check("message text parsed", f"msg={TEXT}" in text, text[:200])
-            check("result.taskId echoed", rpc["result"].get("taskId") == task_id)
 
-        replay = httpx.post(f"{base}/a2a", json=signed, timeout=10)
+        replay = httpx.post(f"{base}/a2a", json=sent.body, timeout=10)
         check(
             "replayed proof rejected (401)", replay.status_code == 401, f"HTTP {replay.status_code}"
         )
 
-        unsigned = build_a2a_message_send_body(
-            message=TEXT,
-            task_id=str(uuid.uuid4()),
-            message_id=str(uuid.uuid4()),
-            context_id="ctx-cross",
-            gjallar_meta={},
+        lifted = copy.deepcopy(attempt(a2a_outbound.DIALECT_1_0, TEXT).body)
+        lifted["params"]["message"]["messageId"] = str(uuid.uuid4())
+        rl = httpx.post(f"{base}/a2a", json=lifted, timeout=10)
+        check(
+            "proof lifted onto another messageId rejected (401)",
+            rl.status_code == 401,
+            f"HTTP {rl.status_code}",
         )
-        ru = httpx.post(f"{base}/a2a", json=unsigned, timeout=10)
+
+        unsigned = attempt(a2a_outbound.DIALECT_1_0, TEXT, signed=False)
+        ru = httpx.post(f"{base}/a2a", json=unsigned.body, timeout=10)
         reason = (
             (ru.json().get("error", {}).get("data", {}) or {}).get("reason")
             if ru.headers.get("content-type", "").startswith("application/json")
@@ -173,28 +191,29 @@ def main() -> int:
             f"HTTP {ru.status_code}, reason={reason!r}",
         )
 
+        print("strict signature gate, legacy message/send (every pre-1.0-fix Gjallar)")
+        legacy = attempt(a2a_outbound.DIALECT_LEGACY, TEXT)
+        rlg = httpx.post(f"{base}/a2a", json=legacy.body, timeout=10)
+        check(
+            "signed legacy message/send accepted (200)",
+            rlg.status_code == 200,
+            f"HTTP {rlg.status_code}: {rlg.text[:200]}",
+        )
+        if rlg.status_code == 200:
+            bare = rlg.json().get("result", {})
+            check("legacy result is a bare Task", "task" not in bare, repr(sorted(bare)))
+            check("result.taskId echoed", bare.get("taskId") == legacy.task_id)
+            text = a2a_wire.result_text(bare) or ""
+            check("legacy taskId parsed", f"task={legacy.task_id}" in text, text[:200])
+
         # ── 3. self-eval routing ──────────────────────────────────────────
         print("self-eval routing")
-        eval_task = str(uuid.uuid4())
-        eval_proof = svc.sign_invocation_for_message(
-            endpoint_url=PUBLIC_URL,
-            message="<<<eval prompt>>>",
-            task_id=eval_task,
+        eval_attempt = attempt(
+            a2a_outbound.DIALECT_1_0, "<<<eval prompt>>>", meta={"intent": "self_evaluate"},
         )
-        eval_body = build_a2a_message_send_body(
-            message="<<<eval prompt>>>",
-            task_id=eval_task,
-            message_id=str(uuid.uuid4()),
-            context_id="ctx-cross",
-            gjallar_meta={"intent": "self_evaluate", "invocationProof": eval_proof},
-        )
-        re_ = httpx.post(f"{base}/a2a", json=eval_body, timeout=10)
+        re_ = httpx.post(f"{base}/a2a", json=eval_attempt.body, timeout=10)
         eval_text = (
-            "".join(
-                p.get("text", "")
-                for a in re_.json().get("result", {}).get("artifacts", [])
-                for p in a.get("parts", [])
-            )
+            a2a_wire.result_text(re_.json().get("result", {})) or ""
             if re_.status_code == 200
             else ""
         )

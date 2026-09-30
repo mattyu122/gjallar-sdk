@@ -21,9 +21,15 @@ lock the second path, because it is the one that reaches real operators.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+import pytest
 
 import gjallar
 from gjallar import test_client
@@ -107,3 +113,120 @@ def test_opt_out_is_set_on_the_function_not_the_module():
         "module-level __test__ does not survive `from gjallar import test_agent`; "
         "keep the opt-out on the function"
     )
+
+
+# --- the invoke phase speaks A2A 1.0 first (design rules R2 and R6) ----------
+
+_BASE = "http://localhost:8080"
+_CARD = {
+    "gjallar": "1.0",
+    "name": "Bella",
+    "capabilities": [{"id": "x"}],
+    "endpoints": {"invoke": f"{_BASE}/a2a"},
+}
+
+
+def _run(handler) -> dict:
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    def _get(url, **kw):
+        kw.pop("timeout", None)
+        return client.get(url, **kw)
+
+    def _post(url, **kw):
+        kw.pop("timeout", None)
+        return client.post(url, **kw)
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(httpx, "get", _get))
+        stack.enter_context(patch.object(httpx, "post", _post))
+        return test_client.check_agent(_BASE, "hello", verbose=False)
+
+
+def _agent(sent: list, answer):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/gjallar.json":
+            return httpx.Response(200, json=_CARD)
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(200, json=answer(body))
+
+    return handler
+
+
+def _method_not_found(body: dict) -> dict:
+    return {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32601, "message": "nope"}}
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"task": {"id": "t", "artifacts": [{"artifactId": "a", "parts": [{"text": "hi"}]}]}},
+        {"message": {"messageId": "m", "role": "ROLE_AGENT", "parts": [{"text": "hi"}]}},
+    ],
+)
+def test_a_1_0_agent_is_invoked_with_send_message_and_its_answer_unwrapped(result):
+    sent: list = []
+    results = _run(
+        _agent(sent, lambda body: {"jsonrpc": "2.0", "id": body["id"], "result": result})
+    )
+    assert results["passed"] is True, results
+    assert results["phases"]["Invoke"]["detail"] == "Response: hi"
+    assert [b["method"] for b in sent] == ["SendMessage"]
+    assert "taskId" not in sent[0]["params"]["message"]
+
+
+def test_an_old_agent_is_reached_through_one_legacy_retry_with_fresh_ids():
+    sent: list = []
+
+    def answer(body: dict) -> dict:
+        if body["method"] != "message/send":
+            return _method_not_found(body)
+        return {
+            "jsonrpc": "2.0",
+            "id": body["id"],
+            "result": {"id": "t", "taskId": "t", "artifacts": [{"parts": [{"text": "hi"}]}]},
+        }
+
+    results = _run(_agent(sent, answer))
+    assert results["passed"] is True, results
+    assert [b["method"] for b in sent] == ["SendMessage", "message/send"]
+    first, retry = (b["params"]["message"] for b in sent)
+    assert retry["taskId"], "the legacy body carries the client-chosen task id"
+    assert retry["messageId"] != first["messageId"]
+    assert retry["parts"] == first["parts"]
+
+
+def test_any_other_error_is_reported_without_a_retry():
+    sent: list = []
+    results = _run(
+        _agent(sent, lambda body: {"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32600}})
+    )
+    assert results["passed"] is False
+    assert [b["method"] for b in sent] == ["SendMessage"]
+
+
+def test_a_real_sdk_agent_answers_in_the_1_0_dialect():
+    from starlette.testclient import TestClient
+
+    agent = gjallar.build_agent(name="Bella", handler=lambda m: f"echo: {m}")
+    client = TestClient(agent.create_app())
+    methods: list = []
+    real_post = client.post
+
+    def _post(url, **kw):
+        kw.pop("timeout", None)
+        methods.append(kw["json"]["method"])
+        return real_post(url, **kw)
+
+    def _get(url, **kw):
+        kw.pop("timeout", None)
+        return client.get(url, **kw)
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(httpx, "get", _get))
+        stack.enter_context(patch.object(httpx, "post", _post))
+        results = test_client.check_agent("http://testserver", "hello", verbose=False)
+    assert results["passed"] is True, results
+    assert results["phases"]["Invoke"]["detail"] == "Response: echo: hello"
+    assert methods == ["SendMessage"]

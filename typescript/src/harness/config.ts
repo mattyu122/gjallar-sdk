@@ -198,6 +198,8 @@ export class HarnessConfig {
 export interface AgentContextLike {
   readonly contextId: string;
   readonly taskId: string;
+  /** The call's `message.messageId`, which a 1.0 invocation proof binds. */
+  readonly messageId?: string;
 }
 
 /**

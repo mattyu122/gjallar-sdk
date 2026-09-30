@@ -8,7 +8,7 @@
 
 // Threshold table:
 //   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
-//   message/send:   no time threshold (variable by handler), only shape FAIL
+//   send:           no time threshold (variable by handler), only shape FAIL
 //   unknown method: must return JSON-RPC error -32601
 export const CARD_OK_S = 1.0;
 export const CARD_WARN_S = 3.0;

@@ -202,10 +202,24 @@ def test_no_response_after_a_fetched_card_is_a_timeout_warn():
 
 def test_probe_carries_no_invocation_proof():
     payload = unsigned_send_payload()
-    assert payload["method"] == "message/send"
+    assert payload["method"] == "SendMessage"
+    assert "taskId" not in payload["params"]["message"], "a 1.0 first send names no task"
     assert "metadata" not in payload["params"]["message"]
     assert "metadata" not in payload["params"]
     assert payload["id"] == "verify-unsigned", "distinct id lets a transcript tell the probes apart"
+
+
+def test_the_legacy_probe_is_the_one_verify_always_sent():
+    """Sent only after an agent answered ``SendMessage`` with -32601."""
+    payload = _verify_cmd.legacy_unsigned_send_payload()
+    assert payload == a2a_wire.build_legacy_message_send_body(
+        message="verify signature gate probe",
+        task_id="verify-unsigned-task",
+        message_id="verify-unsigned-1",
+        context_id=None,
+        rpc_id="verify-unsigned",
+    )
+    assert "invocationProof" not in json.dumps(payload)
 
 
 def test_probe_returns_the_status_and_none_on_transport_error():
@@ -328,9 +342,23 @@ def _gate_refusal(status: int) -> httpx.Response:
 
 def test_self_evaluation_probe_is_registrations_body_without_the_proof():
     payload = _verify_cmd.self_evaluation_payload()
+    # Registration's 1.0 attempt, minus the signature: no task id on a first send.
+    assert payload == a2a_wire.build_send_message_body(
+        message="probe",
+        message_id="probe",
+        context_id=None,
+        gjallar_meta={"intent": "self_evaluate"},
+        rpc_id="probe",
+    )
+    assert "invocationProof" not in json.dumps(payload)
+
+
+def test_the_legacy_self_evaluation_probe_is_registrations_legacy_body():
+    payload = _verify_cmd.legacy_self_evaluation_payload()
     task_id = payload["params"]["message"]["taskId"]
-    # What registration's _build_signed_invoke_probe sends, minus the signature.
-    assert payload == a2a_wire.build_message_send_body(
+    # What registration's _build_signed_invoke_probe sent before 1.0 names,
+    # minus the signature — and still sends after a -32601.
+    assert payload == a2a_wire.build_legacy_message_send_body(
         message="probe",
         task_id=task_id,
         message_id="probe",
@@ -342,8 +370,8 @@ def test_self_evaluation_probe_is_registrations_body_without_the_proof():
 
 
 def test_self_evaluation_probe_mints_a_fresh_task_id_like_registration():
-    first = _verify_cmd.self_evaluation_payload()["params"]["message"]["taskId"]
-    second = _verify_cmd.self_evaluation_payload()["params"]["message"]["taskId"]
+    first = _verify_cmd.legacy_self_evaluation_payload()["params"]["message"]["taskId"]
+    second = _verify_cmd.legacy_self_evaluation_payload()["params"]["message"]["taskId"]
     assert uuid.UUID(first) and uuid.UUID(second)
     assert first != second
 
@@ -503,3 +531,165 @@ def test_a_signed_only_agent_leaves_the_check_untested(capsys):
     assert evaluated == [], "the gate turned the unsigned probe away before eval_llm"
     assert "2 not tested" in out
     assert rc == 0
+
+
+# --- A2A 1.0 names first, the legacy name only after -32601 (R2) -------------
+#
+# The mock ``_agent`` above answers only ``message/send``, as every SDK agent
+# before this change does: ``SendMessage`` gets -32601 and verify retries
+# with the legacy body, so the tests above now also cover the retry. The mock
+# below is the other population: an agent that speaks only the 1.0 names (a
+# new SDK agent, or one built on the official a2a-sdk), which answers
+# ``message/send`` with -32601 the way a default official server does.
+
+
+def _task_reply(rpc_id, text: str = "OK") -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": rpc_id,
+        "result": {
+            "task": {
+                "id": "t-1",
+                "contextId": "c-1",
+                "status": {"state": "TASK_STATE_COMPLETED"},
+                "artifacts": [{"artifactId": "a-1", "parts": [{"text": text}]}],
+            }
+        },
+    }
+
+
+def _new_agent(base: str, methods: list, *, unsigned_status: int = 401):
+    """An agent that answers only 1.0 method names; records each method."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/gjallar.json":
+            return httpx.Response(200, json=_card(base))
+        body = json.loads(request.content)
+        methods.append((body.get("id"), body.get("method")))
+        if body.get("method") != "SendMessage":
+            return httpx.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601}},
+            )
+        if body.get("id") == "verify-unsigned" and unsigned_status != 200:
+            return _gate_refusal(unsigned_status)
+        return httpx.Response(200, json=_task_reply(body.get("id")))
+
+    return handler
+
+
+def _old_agent(inner, methods: list):
+    """An agent built before 1.0 names, exactly: it answers -32601 to any other
+    method BEFORE a guard runs, then behaves as ``inner``. Records methods."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/a2a":
+            body = json.loads(request.content)
+            methods.append((body.get("id"), body.get("method")))
+            if body.get("method") != "message/send":
+                return httpx.Response(
+                    200,
+                    json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601}},
+                )
+        return inner(request)
+
+    return handler
+
+
+def test_a_1_0_only_agent_passes_every_rung_without_the_legacy_name(capsys):
+    base = "https://verify.example.com"
+    methods: list = []
+    rc, out = _run_verify(base, _new_agent(base, methods), capsys)
+    assert "[PASS] replies to a real message" in out
+    assert f"[PASS] {EVAL_NAME}" in out
+    assert "[PASS] speaks the Gjallar protocol" in out
+    assert "[PASS] who can call your agent" in out
+    assert rc == 0
+    assert ("verify-msg", "SendMessage") in methods
+    assert ("probe", "SendMessage") in methods
+    assert ("verify-unsigned", "SendMessage") in methods
+    assert not any(m == "message/send" for _, m in methods), "nothing answered -32601 but rung 4"
+
+
+def test_an_old_agent_is_reached_through_the_legacy_retry(capsys):
+    base = "https://verify.example.com"
+    methods: list = []
+    rc, out = _run_verify(base, _old_agent(_agent(base, unsigned_status=401), methods), capsys)
+    assert "[PASS] replies to a real message" in out
+    assert f"[PASS] {EVAL_NAME}" in out
+    assert "[PASS] who can call your agent" in out
+    assert rc == 0
+    for rpc_id in ("verify-msg", "probe", "verify-unsigned"):
+        sent = [m for i, m in methods if i == rpc_id]
+        assert sent == ["SendMessage", "message/send"], (rpc_id, sent)
+
+
+def test_the_gate_probe_reads_a_strict_new_agents_own_refusal():
+    """A strict new agent 401s ``SendMessage`` itself: one call, no retry."""
+    sent: list = []
+
+    def _post(url, json, timeout, headers=None):
+        sent.append(json["method"])
+        return _gate_refusal(401)
+
+    assert _verify_cmd.probe_gate("https://a.example.com", http_post=_post) == GateProbe(
+        401, "missing_proof"
+    )
+    assert sent == ["SendMessage"]
+
+
+def test_the_gate_probe_reaches_an_old_agents_gate_through_the_retry():
+    """An old agent answers ``SendMessage`` -32601 before any guard runs, so the
+    armed gate is only visible to the legacy retry."""
+    sent: list = []
+
+    def _post(url, json, timeout, headers=None):
+        sent.append((json["method"], headers))
+        if json["method"] == "SendMessage":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "error": {"code": -32601}})
+        return _gate_refusal(401)
+
+    assert _verify_cmd.probe_gate("https://a.example.com", http_post=_post) == GateProbe(
+        401, "missing_proof"
+    )
+    assert [m for m, _ in sent] == ["SendMessage", "message/send"]
+    assert all(h == {"A2A-Version": "1.0"} for _, h in sent)
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        ({"task": {"id": "t", "artifacts": [{"parts": [{"text": "hi"}]}]}}, "hi"),
+        ({"message": {"messageId": "m", "role": "ROLE_AGENT", "parts": [{"text": "yo"}]}}, "yo"),
+        (
+            {"task": {"id": "t", "status": {"message": {"parts": [{"text": "Which city?"}]}}}},
+            "Which city?",
+        ),
+        ({"id": "t", "taskId": "t", "artifacts": [{"parts": [{"text": "legacy"}]}]}, "legacy"),
+        ({"parts": [{"text": "bare message"}]}, "bare message"),
+    ],
+)
+def test_the_reply_reader_unwraps_before_reading(result, expected):
+    assert _verify_cmd._extract_reply({"jsonrpc": "2.0", "result": result}) == expected
+
+
+def test_a_real_sdk_agent_answers_verify_in_the_1_0_dialect(capsys):
+    """End to end against this SDK's own server: no rung needs the retry."""
+    from starlette.testclient import TestClient
+
+    agent = _build(handler=lambda m: "a table for four")
+    client = TestClient(agent.create_app())
+    methods: list = []
+    real_post = client.post
+
+    def post(url, **kw):
+        body = kw.get("json") or {}
+        methods.append((body.get("id"), body.get("method")))
+        return real_post(url, **kw)
+
+    client.post = post  # type: ignore[method-assign]
+    rc, out = _run_verify_on(client, "https://verify.example.com", capsys)
+    assert "[PASS] replies to a real message" in out
+    assert rc == 0
+    assert ("verify-msg", "SendMessage") in methods
+    assert not any(m == "message/send" for _, m in methods)

@@ -324,10 +324,10 @@ def _print_banner(agent: GjallarAgent, host: str, port: int) -> None:
         f"  capabilities: {cap_list}",
         "",
         f"  card:         {base}/.well-known/gjallar.json",
-        f"  invoke:       POST {base}/a2a   (method: message/send)",
+        f"  invoke:       POST {base}/a2a   (method: SendMessage)",
         "",
         "  liveness:     a successful card fetch IS the liveness signal",
-        "  self-eval:    sent by Gjallar through message/send",
+        "  self-eval:    sent by Gjallar through SendMessage",
         f"                (routed to {'eval_llm' if agent._eval_handler else 'main handler'})",
         "",
     ]

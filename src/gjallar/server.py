@@ -191,6 +191,42 @@ def _rpc_response(rpc_id: Any, result: Any) -> JSONResponse:
     return JSONResponse({"jsonrpc": "2.0", "id": rpc_id, "result": result})
 
 
+def _rpc_error(rpc_id: Any, code: int, message: str) -> JSONResponse:
+    """One JSON-RPC 2.0 error envelope, HTTP 200 as JSON-RPC requires."""
+    return JSONResponse(
+        {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": code, "message": message}}
+    )
+
+
+def _legacy_task_query(rpc_id: Any, method: str) -> JSONResponse:
+    """``tasks/get`` / ``tasks/cancel``, answered as they were before 1.0 names.
+
+    Neither answer is true — this SDK stores no tasks — but callers written
+    against them read them, and they spoke the legacy name, so they get the
+    legacy answer (design rule R1). A 1.0 caller gets "not found" instead.
+    """
+    if method == a2a_wire.METHOD_GET_TASK:
+        return _rpc_response(rpc_id, {"status": {"state": a2a_wire.TASK_STATE_COMPLETED}})
+    return _rpc_response(rpc_id, {"cancelled": True})
+
+
+def _task_not_found(rpc_id: Any, params: Any) -> JSONResponse:
+    """``GetTask`` / ``CancelTask`` in the 1.0 dialect: no task is ever held.
+
+    The server keeps no task store, so every id is unknown, and saying so is
+    the only answer a 1.0 client can trust: a fabricated COMPLETED Task is a
+    false answer it has no way to detect.
+    """
+    task_id = params.get("id") if isinstance(params, dict) else None
+    if not isinstance(task_id, str):
+        return _rpc_error(
+            rpc_id,
+            a2a_wire.ERROR_INVALID_PARAMS,
+            "Invalid params: params.id must be the task id, a string",
+        )
+    return _rpc_error(rpc_id, a2a_wire.ERROR_TASK_NOT_FOUND, f"Task not found: {task_id}")
+
+
 def _extract_callback(gjallar_meta: dict) -> Callback | None:
     """Build a Callback from ``metadata.gjallar.callback``, or None.
 
@@ -333,27 +369,19 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         rpc_id = body.get("id", str(uuid4()))
         params = body.get("params", {})
 
-        if method == "message/send":
-            return await _handle_message_send(request, rpc_id, params)
-
-        if method == "tasks/get":
-            return _rpc_response(
-                rpc_id,
-                {
-                    "status": {"state": a2a_wire.TASK_STATE_COMPLETED},
-                },
+        # Both names of each method are answered; the one the caller used
+        # decides the dialect of the answer (``a2a_wire`` holds the mapping).
+        resolved = a2a_wire.resolve_method(method)
+        if resolved is None:
+            return _rpc_error(
+                rpc_id, a2a_wire.ERROR_METHOD_NOT_FOUND, f"Method not found: {method}"
             )
-
-        if method == "tasks/cancel":
-            return _rpc_response(rpc_id, {"cancelled": True})
-
-        return JSONResponse(
-            {
-                "jsonrpc": "2.0",
-                "id": rpc_id,
-                "error": {"code": -32601, "message": f"Method not found: {method}"},
-            }
-        )
+        name, legacy = resolved
+        if name == a2a_wire.METHOD_SEND_MESSAGE:
+            return await _handle_message_send(request, rpc_id, params, legacy=legacy)
+        if legacy:
+            return _legacy_task_query(rpc_id, name)
+        return _task_not_found(rpc_id, params)
 
     async def _handle_direct_message(request: Request, body: dict) -> JSONResponse:
         """Flat ``{"message": ...}`` → flat ``{"response": ...}`` invoke.
@@ -421,8 +449,20 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             }
         )
 
-    async def _handle_message_send(request: Request, rpc_id: Any, params: dict) -> JSONResponse:
-        """Handle A2A message/send — the main agent invocation."""
+    async def _handle_message_send(
+        request: Request, rpc_id: Any, params: dict, *, legacy: bool
+    ) -> JSONResponse:
+        """Handle a send — the main agent invocation — in the caller's dialect.
+
+        ``legacy`` is True when the caller used ``message/send`` rather than
+        ``SendMessage``; it changes only the shape of a successful answer,
+        which :func:`a2a_wire.send_message_result` renders at the one exit
+        that produces a Task.
+        """
+        # The name the caller used, for the operator's log lines.
+        method_name = (
+            a2a_wire.LEGACY_METHOD_SEND_MESSAGE if legacy else a2a_wire.METHOD_SEND_MESSAGE
+        )
         message_data = params.get("message", {})
         parts = message_data.get("parts", [])
 
@@ -438,7 +478,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # A request we cannot read is a malformed request. Saying so lets
             # the caller fix it; guessing does not.
             logger.warning(
-                "message/send carried no text part (part members: %s) rpc_id=%s",
+                "%s carried no text part (part members: %s) rpc_id=%s",
+                method_name,
                 a2a_wire.describe_parts(parts),
                 rpc_id,
             )
@@ -461,11 +502,15 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         # A2A 1.0 puts the stable conversation identity on the message
         # itself (``params.message.contextId``), not on the params envelope.
         # Gjallar's invoker.py sets it there; older / direct callers may
-        # use ``params.sessionId``; if neither is present we mint a UUID.
-        # taskId is per-invocation and lives in the same place.
+        # use ``params.sessionId``; if neither is present we mint a UUID,
+        # which the 1.0 answer returns. taskId lives in the same place: a 1.0
+        # first send carries none and the id is minted here; a continuation
+        # (and every legacy send) names one. messageId is what a 1.0
+        # invocation proof binds.
         ctx = AgentContext(
             context_id=str(message_data.get("contextId") or params.get("sessionId") or uuid4()),
             task_id=str(message_data.get("taskId") or params.get("taskId") or uuid4()),
+            message_id=str(message_data.get("messageId") or ""),
         )
 
         # Intent-based dispatch (added 0.8.0a2):
@@ -496,7 +541,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         recognised = not gjallar_meta and is_self_evaluation(text)
         if recognised:
             logger.info(
-                "message/send routed as Gjallar's question by its text (no Gjallar metadata)"
+                "%s routed as Gjallar's question by its text (no Gjallar metadata)", method_name
             )
         is_eval = flagged or recognised
         # Answers to a need this agent raised, on a continuation of that
@@ -563,7 +608,8 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # error with the correlating request_id. Caught BEFORE the generic
             # Exception so it isn't mislabeled as an internal handler error.
             logger.warning(
-                "guard rejected message/send | req=%s reason=%s intent=%s",
+                "guard rejected %s | req=%s reason=%s intent=%s",
+                method_name,
                 request_id,
                 hr.reason,
                 _intent,
@@ -598,8 +644,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 # See note above: full traceback to logs, exception class only
                 # on the wire so we don't leak handler-side detail.
                 logger.exception(
-                    "Agent %s failed (message/send, intent=%s) req=%s",
+                    "Agent %s failed (%s, intent=%s) req=%s",
                     "eval handler" if routes_to_evaluator(agent, is_eval) else "invoke handler",
+                    method_name,
                     "self_evaluate" if is_eval else "task",
                     request_id,
                 )
@@ -630,25 +677,23 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             # The handler cannot go on without a detail: the task is left in
             # input-required with what it needs, and Gjallar decides who
             # answers (see gjallar.needs).
-            return _rpc_response(
-                rpc_id,
-                a2a_wire.build_input_required_task(
-                    task_id=ctx.task_id,
-                    question=response_text.question,
-                    needs=response_text.as_wire(),
-                ),
+            task = a2a_wire.build_input_required_task(
+                task_id=ctx.task_id,
+                question=response_text.question,
+                needs=response_text.as_wire(),
+                context_id=ctx.context_id,
             )
-        return _rpc_response(
-            rpc_id,
-            a2a_wire.build_task_result(
+        else:
+            task = a2a_wire.build_task_result(
                 task_id=ctx.task_id,
                 text=response_text,
-            ),
-        )
+                context_id=ctx.context_id,
+            )
+        return _rpc_response(rpc_id, a2a_wire.send_message_result(task, legacy=legacy))
 
     # Note: as of 0.8.0, ``agenthub/self_evaluate`` is no longer a
     # separate JSON-RPC method. Gjallar now sends self-evaluation
-    # prompts via ``message/send`` (with intent flagged in
+    # prompts via ``SendMessage`` / ``message/send`` (with intent flagged in
     # ``metadata.gjallar.intent``). Without ``eval_llm=`` the agent's
     # main handler processes the prompt, which is safe only for a
     # model-only handler: one that runs tools takes it for a customer's

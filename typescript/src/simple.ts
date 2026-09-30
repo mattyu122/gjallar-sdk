@@ -212,7 +212,7 @@ function publicUrlFromEnv(): string | null {
  * Returns the agent without starting a server so tests, embedding, and
  * custom runners can use the same construction logic as `serve()`.
  *
- * Self-evaluation: Gjallar sends self-evaluation prompts via `message/send`
+ * Self-evaluation: Gjallar sends self-evaluation prompts via `SendMessage`
  * with `metadata.gjallar.intent="self_evaluate"`. Without `evalLlm` those
  * prompts route to your main `handler`. That is safe only when the handler
  * is a model that follows the embedded JSON-format spec and does nothing
@@ -399,10 +399,10 @@ function printBanner(agent: GjallarAgent, host: string, port: number): void {
     `  capabilities: ${capList}`,
     "",
     `  card:         ${base}/.well-known/gjallar.json`,
-    `  invoke:       POST ${base}/a2a   (method: message/send)`,
+    `  invoke:       POST ${base}/a2a   (method: SendMessage)`,
     "",
     "  liveness:     a successful card fetch IS the liveness signal",
-    "  self-eval:    sent by Gjallar through message/send",
+    "  self-eval:    sent by Gjallar through SendMessage",
     `                (routed to ${agent.evalHandler ? "eval_llm" : "main handler"})`,
     "",
   ];

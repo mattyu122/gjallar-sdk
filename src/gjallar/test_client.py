@@ -5,7 +5,7 @@ agent:
 
   1. Fetch agent card  (GET /.well-known/gjallar.json)
                         — also serves as the canonical liveness probe
-  2. Invoke            (POST /a2a method=message/send)
+  2. Invoke            (POST /a2a method=SendMessage; message/send on -32601)
                         — required path
 
 Candidate selection is computed centrally by Gjallar, by ranking the
@@ -84,29 +84,36 @@ def check_agent(
         _log("Agent Card", "fail", str(e))
         return results
 
-    # ── 2. Invoke (POST /a2a method=message/send) ──
+    # ── 2. Invoke (POST /a2a method=SendMessage) ──
     try:
         # Built by ``a2a_wire`` rather than by hand, so what this smoke test
-        # proves is the wire the network actually speaks. A hand-copied
-        # envelope can pass here and fail in production, which is the worst
-        # possible outcome for a tool whose whole job is saying "you are ready
-        # to register".
-        a2a_req = a2a_wire.build_message_send_body(
-            message=message,
-            task_id=str(uuid4()),
-            message_id=str(uuid4()),
-            context_id=None,
-        )
-        resp = httpx.post(
+        # proves is the wire the network actually speaks: ``SendMessage``
+        # first, and the legacy ``message/send`` (fresh ids) only when an
+        # agent built before 1.0 names answers -32601. A hand-copied envelope
+        # can pass here and fail in production, which is the worst possible
+        # outcome for a tool whose whole job is saying "you are ready to
+        # register".
+        resp = a2a_wire.post_send_message(
+            httpx.post,
             f"{base}/a2a",
-            json=a2a_req,
+            body=a2a_wire.build_send_message_body(
+                message=message,
+                message_id=str(uuid4()),
+                context_id=None,
+            ),
+            legacy_body=lambda: a2a_wire.build_legacy_message_send_body(
+                message=message,
+                task_id=str(uuid4()),
+                message_id=str(uuid4()),
+                context_id=None,
+            ),
             timeout=30,
             headers=a2a_wire.version_headers(),
         )
         assert resp.status_code == 200, f"HTTP {resp.status_code}"
         rpc = resp.json()
         assert "result" in rpc, f"JSON-RPC error: {rpc.get('error', 'unknown')}"
-        text = a2a_wire.result_text(rpc["result"])
+        text = a2a_wire.result_text(a2a_wire.unwrap_send_result(rpc["result"]))
         if text is not None:
             preview = text[:100] + ("..." if len(text) > 100 else "")
             _log("Invoke", "pass", f"Response: {preview}")

@@ -160,7 +160,7 @@ describe("unsignedProbeStatus", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("returns the status an unsigned message/send gets from a deployed agent", async () => {
+  it("returns the status an unsigned SendMessage gets from a deployed agent", async () => {
     const seen: Array<Record<string, unknown>> = [];
     vi.stubGlobal("fetch", (async (input: string | URL, init?: RequestInit) => {
       expect(String(input)).toBe("https://bella.example.com/a2a");
@@ -168,8 +168,23 @@ describe("unsignedProbeStatus", () => {
       return new Response("{}", { status: 401 });
     }) as typeof fetch);
     expect(await unsignedProbeStatus("https://bella.example.com/")).toBe(401);
-    expect(seen[0]!["method"]).toBe("message/send");
+    expect(seen.map((b) => b["method"])).toEqual(["SendMessage"]);
     expect(JSON.stringify(seen[0])).not.toContain("invocationProof");
+  });
+
+  // An agent that predates the 1.0 method names answers SendMessage with
+  // -32601 before its gate runs; the legacy retry is what reaches the gate.
+  it("reaches an older agent's gate through the legacy retry", async () => {
+    const methods: unknown[] = [];
+    vi.stubGlobal("fetch", (async (_input: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      methods.push(body["method"]);
+      return body["method"] === "SendMessage"
+        ? new Response(JSON.stringify({ jsonrpc: "2.0", id: body["id"], error: { code: -32601, message: "x" } }), { status: 200 })
+        : new Response("{}", { status: 401 });
+    }) as typeof fetch);
+    expect(await unsignedProbeStatus("https://bella.example.com")).toBe(401);
+    expect(methods).toEqual(["SendMessage", "message/send"]);
   });
 });
 
@@ -186,7 +201,7 @@ describe("cmdPublish — end to end with a deployed agent", () => {
       }
       if (url === "https://bella.example.com/a2a") {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        expect(body["method"]).toBe("message/send");
+        expect(body["method"]).toBe("SendMessage");
         return new Response(JSON.stringify({ jsonrpc: "2.0", id: body["id"], result: {} }), {
           status: unsignedStatus,
           headers: { "content-type": "application/json" },

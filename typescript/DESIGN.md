@@ -38,7 +38,7 @@ this document has a bug (fix it).
 | `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
 | `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort); task health: a tripped agent's question is answered after the signature gate and before input validators, recall and the handler, and every task's outcome is recorded |
 | `harness/taskHealth.ts` | `harness/task_health.py` | (0.31.0) `TaskHealth` (eager validation; the messages name Python's snake_case fields, byte for byte), the pure rules `statusAt` / `afterFailure` / `afterSuccess` over a frozen `HealthState`, `TaskHealthMonitor` (Python adds a lock: its handlers run on a thread pool), `answerWhileTripped`, `RecentTasksFailed`, `TRIPPED_VERDICT`. Pinned with Python by `../tests/vectors/task_health.json` |
-| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `message/send` + unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations) |
@@ -83,13 +83,38 @@ undefined/omitted) for absent industry/location/languages so JSON carries
 `null` exactly like Python's `None`. Capabilities entries: normalized
 `{id, name}` (+`description`/`tags` when given; +`price`/`scopes` from Action).
 
-### /a2a message/send parsing (server.py `_handle_message_send`)
+### /a2a methods and dialects (server.py `handle_a2a`, `a2a_wire.resolve_method`)
+Every name is mapped in ONE place, `a2aWire.resolveMethod` → `[method, legacy]`
+(Python `resolve_method` → `(method, legacy)` or `None`). The name the caller
+used decides the dialect of the answer, never the `A2A-Version` header (every
+build since the 1.0 migration sends `1.0` with the legacy name):
+- `SendMessage` → `result: {task: Task}`; the Task holds only proto members,
+  in proto order: `id`, `contextId` (the caller's `message.contextId`, else the
+  one minted — returned because the spec says a minting server MUST),
+  `status`, `artifacts`, `metadata`. No `taskId` echo, no `kind`.
+- `message/send` → frozen legacy answer: the bare Task with `taskId` echoed
+  right after `id`, and no `contextId` (`legacyTaskResult`).
+- Both dialects, additive: every Artifact carries a fresh-UUID `artifactId`,
+  every `status.message` a fresh-UUID `messageId`.
+- `GetTask` / `CancelTask` → error `-32001` `"Task not found: <id>"` (no task
+  store); a missing or non-string `params.id` → `-32602`
+  `"Invalid params: params.id must be the task id, a string"`.
+  `tasks/get` / `tasks/cancel` keep their fixed answers
+  (`{status:{state:"TASK_STATE_COMPLETED"}}` / `{cancelled:true}`).
+- Failures are JSON-RPC errors in both dialects, unchanged (`-32602` no text
+  part, guard rejections, `-32000` handler crash). Log lines name the method
+  the caller used.
+
+### /a2a send parsing (server.py `_handle_message_send`)
 - text = first A2A 1.0 text part via `a2aWire.partText` (exactly a `text`
   member, no `raw`/`url`/`data` beside it, and no `kind`/`type` that
   contradicts it), or a bare-string part. `null` when there is none — there is
   no fallback; the request is refused with `-32602`.
 - session id = `message.contextId ?? params.sessionId ?? randomUUID()`;
-  taskId = `message.taskId ?? params.taskId ?? randomUUID()` (all coerced to String).
+  taskId = `message.taskId ?? params.taskId ?? randomUUID()` (all coerced to String);
+  a 1.0 first send names no task, so its id is minted here and returned.
+  `ctx.messageId` = `String(message.messageId || "")`, set only when non-empty
+  (Python's `ctx.message_id`, `""` when none) — it is what a 1.0 proof binds.
 - eval = the flag, `params.metadata?.gjallar?.intent === "self_evaluate"`,
   or — only when the message carries no Gjallar metadata (`metadata.gjallar`
   absent, not an object, or `{}`) — `isSelfEvaluation(text)`: the question's
@@ -101,11 +126,13 @@ undefined/omitted) for absent industry/location/languages so JSON carries
   registered, else to the main handler.
 - Proof-of-life INFO logging: metadata only, NO message content (msg preview
   only at debug). Same log wording spirit; keep `[gjallar]`-style logger.
-- Success envelope: `{jsonrpc:"2.0", id, result: buildTaskResult({taskId, text: reply})}`
-  → `{id, taskId, status:{state:"TASK_STATE_COMPLETED"},
-  artifacts:[{parts:[{text: reply, mediaType:"text/plain"}]}]}`. A2A 1.0 parts
-  carry no `kind` discriminator — read `a2aWire.ts` / `a2a_wire.py` for the
-  exact shape rather than re-deriving it.
+- Success envelope: `{jsonrpc:"2.0", id, result: sendMessageResult(task, legacy)}`
+  where `task = buildTaskResult({taskId, text: reply, contextId})` →
+  1.0: `{task: {id, contextId, status:{state:"TASK_STATE_COMPLETED"},
+  artifacts:[{artifactId, parts:[{text: reply, mediaType:"text/plain"}]}]}}`;
+  legacy: `{id, taskId, status, artifacts}`. A2A 1.0 parts carry no `kind`
+  discriminator — read `a2aWire.ts` / `a2a_wire.py` for the exact shape rather
+  than re-deriving it.
 - Handler exception → sanitized: log full error server-side, wire gets the
   error **class name only** (read server.py for the exact envelope per route).
 - HarnessReject → RPC error `{code: rpcCode, message: what, data:{reason, what,
@@ -127,9 +154,16 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 - JCS canonical = JSON with lexicographically sorted keys, no whitespace,
   UTF-8 (claims are flat string maps — full RFC 8785 number rules not needed,
   but sort at every nesting level anyway).
-- claims = `{nonce, taskId, agentDid, messageHash}` — all required
-  (`incomplete_claims` otherwise); binds `messageHash === hashContent(message)`,
-  `taskId`, `agentDid` (agent's own, from publicUrl).
+- claims = `{nonce, agentDid, messageHash}` — required and non-empty — plus
+  the binding claims `taskId` / `messageId`: at least one present by KEY
+  (`incomplete_claims:binding` otherwise), each present one non-empty
+  (`incomplete_claims:<field>`), completeness checked in the order `nonce`,
+  bindings, `agentDid`, `messageHash`, so a legacy proof fails for the reason
+  it always did. Binds `messageHash === hashContent(message)`, each binding
+  claim to the call (`taskId` = `ctx.taskId`, `messageId` = `ctx.messageId`;
+  `<field> mismatch`), `agentDid` (agent's own, from publicUrl). Legacy
+  proofs bind `taskId`; Gjallar's 1.0 proofs bind `messageId`, plus `taskId`
+  on a continuation.
 - proofValue: base64url, no padding. Ed25519 verify via `node:crypto`:
   raw 32-byte key → SPKI DER = hex `302a300506032b6570032100` + raw key →
   `crypto.verify(null, jcsBytes, keyObject, sig)`.
@@ -148,7 +182,28 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore` and file reporting 2026-09-29)
+### Outbound sends (`gjallar verify`; a2a_wire.py `post_send_message`)
+- Every send — verify's smoke probe, registration's self-evaluation call and
+  the unsigned gate probe `publish` shares — goes through
+  `a2aWire.postSendMessage`: the 1.0 body (`buildSendMessageBody`: method
+  `SendMessage`, no `message.taskId` on a first send, configuration
+  `{acceptedOutputModes, historyLength: 0}` with no `blocking`) first; the
+  legacy body (`buildLegacyMessageSendBody`, byte for byte the pre-1.0-names
+  body) once more if and only if the answer's body is the JSON-RPC error
+  `-32601`, whatever its HTTP status. Nothing else is retried. Both attempts
+  carry `A2A-Version: 1.0`, each gets the rung's whole budget, and the legacy
+  body is built only when sent.
+- Ids are the pip CLI's, in both dialects: `verify-msg` / `verify-1` (legacy
+  task `verify-task`), `probe` / `probe` (legacy task a fresh uuid),
+  `verify-unsigned` / `verify-unsigned-1` (legacy task `verify-unsigned-task`).
+- A strict agent of this SDK refuses the unsigned `SendMessage` at its gate;
+  an agent built before the 1.0 names answers `-32601` before any guard runs,
+  so the legacy retry is what reaches its gate.
+- Readers unwrap first (`unwrapSendResult`: a `task` / `message` object with
+  no Task/Message member at the root), then read artifacts,
+  `status.message.parts`, a Message's own `parts`, then `response`.
+
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -259,6 +314,12 @@ These are intentional and do not affect conformant Gjallar traffic:
   The append rewrites the operator's file without `--force`, so it goes in
   through `atomicWrite`, as the `package.json` merge and pip's
   `requirements.txt` append do.
+
+- **`AgentContext.messageId` is optional here, `message_id: str = ""` in
+  Python**, for the same reason as `answers` below: absent where Python holds
+  `""`, which the signature gate reads as `""` too.
+- **`resolveMethod` returns `[null, false]` for an unknown name** where Python's
+  `resolve_method` returns `None`; the dispatch is the same.
 
 - **`AgentContext.answers` is optional here, a defaulted field in Python.**
   Both read as "no answers" on a first send and carry the same

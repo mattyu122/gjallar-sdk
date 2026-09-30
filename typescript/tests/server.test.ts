@@ -5,6 +5,7 @@
  * (the Node-portable subset), exercised against real ephemeral-port servers.
  */
 
+import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +23,9 @@ import {
   setGjallarLogLevel,
 } from "../src/server.js";
 import { buildAgent } from "../src/simple.js";
+import { needInput } from "../src/needs.js";
+import { composePipeline } from "../src/harness/pipeline.js";
+import { hashContent, jcsCanonical } from "../src/signing.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -71,6 +75,30 @@ function messageSend(text: string, extraParams: Record<string, unknown> = {}, id
         parts: [{ text, mediaType: "text/plain" }],
       },
       ...extraParams,
+    },
+  };
+}
+
+/** An A2A 1.0 `SendMessage` request, shaped as the official client sends it. */
+function sendMessage(
+  text: string,
+  messageExtras: Record<string, unknown> = {},
+  paramsExtras: Record<string, unknown> = {},
+  id: unknown = "req-1",
+) {
+  return {
+    jsonrpc: "2.0",
+    id,
+    method: "SendMessage",
+    params: {
+      message: {
+        messageId: "m1",
+        role: "ROLE_USER",
+        parts: [{ text, mediaType: "text/plain" }],
+        ...messageExtras,
+      },
+      configuration: { acceptedOutputModes: ["text/plain"], historyLength: 0 },
+      ...paramsExtras,
     },
   };
 }
@@ -128,6 +156,17 @@ describe("/a2a JSON-RPC dispatch", () => {
       expect(r.status).toBe(200);
       expect(r.json["error"]["code"]).toBe(-32601);
       expect(r.json["error"]["message"]).toContain("nonexistent/foo");
+    });
+  });
+
+  it("answers the legacy message/send with a bare Task echoing taskId, as before", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, messageSend("hello", {}, "t1"));
+      const result = r.json["result"];
+      expect(Object.keys(result)).toEqual(["id", "taskId", "status", "artifacts"]);
+      expect(result["id"]).toBe(result["taskId"]);
+      // Additive in both dialects: 1.0 requires it, legacy readers ignore it.
+      expect(Object.keys(result["artifacts"][0])).toEqual(["artifactId", "parts"]);
     });
   });
 
@@ -1029,7 +1068,7 @@ describe("parseMessageSendEnvelope — wire-alignment rules", () => {
       "GJALLAR SELF-EVALUATION REQUEST\n<<<USER_TASK_START>>>\nx\n<<<USER_TASK_END>>>";
     const quoting = "What does GJALLAR SELF-EVALUATION REQUEST mean?";
     const isEval = (text: string, metadata?: unknown) =>
-      parseMessageSendEnvelope({ message: { parts: [{ text }] }, metadata }).isEval;
+      parseMessageSendEnvelope({ message: { parts: [{ text }] }, metadata }, "message/send").isEval;
     const info = vi.spyOn(console, "log").mockImplementation(() => {});
     setGjallarLogLevel("info");
 
@@ -1172,5 +1211,326 @@ describe("inbound tolerance is deliberate", () => {
       expect(r.json["error"]["message"]).toContain("mediaType");
       expect(r.json["error"]["message"]).toContain("there is no 'kind'");
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Two dialects, chosen by the method name (design R1/R3).
+//
+// A 1.0 name gets spec-clean shapes only: the official client parses the
+// answer strictly and refuses a bare Task, a `taskId` echo, or any other member
+// the proto does not define. A legacy name gets exactly what it always got
+// (the suites above), so the deployed network keeps working unchanged.
+// ---------------------------------------------------------------------------
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function ctxCapturingAgent(seen: Array<{ contextId: string; taskId: string }>): GjallarAgent {
+  const agent = new GjallarAgent({ name: "Test", capabilities: [{ id: "x", name: "X" }] });
+  agent.invoke((message, ctx) => {
+    seen.push({ contextId: ctx.contextId, taskId: ctx.taskId });
+    return `echo: ${message}`;
+  });
+  return agent;
+}
+
+describe("the 1.0 dialect: SendMessage", () => {
+  it("answers with the Task wrapped, holding proto members only", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hello", { contextId: "ctx-1" }, {}, 7));
+      expect(r.status).toBe(200);
+      expect(r.json["id"]).toBe(7);
+      expect(Object.keys(r.json["result"])).toEqual(["task"]);
+      const task = r.json["result"]["task"];
+      expect(Object.keys(task).sort()).toEqual(["artifacts", "contextId", "id", "status"]);
+      expect(task["status"]).toEqual({ state: "TASK_STATE_COMPLETED" });
+      expect(Object.keys(task["artifacts"][0]).sort()).toEqual(["artifactId", "parts"]);
+      expect(task["artifacts"][0]["artifactId"]).toMatch(UUID);
+      expect(task["artifacts"][0]["parts"]).toEqual([{ text: "echo: hello", mediaType: "text/plain" }]);
+      expect(JSON.stringify(r.json)).not.toContain('"kind"');
+      expect(JSON.stringify(r.json)).not.toContain('"taskId"');
+    });
+  });
+
+  it("echoes the caller's contextId", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hello", { contextId: "ctx-stable" }));
+      expect(r.json["result"]["task"]["contextId"]).toBe("ctx-stable");
+    });
+  });
+
+  /** The spec: a server that mints a contextId MUST return it. */
+  it("returns the contextId it minted, the one the handler saw", async () => {
+    const seen: Array<{ contextId: string; taskId: string }> = [];
+    await withServer(ctxCapturingAgent(seen), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hello"));
+      const task = r.json["result"]["task"];
+      expect(task["contextId"]).toMatch(UUID);
+      expect(task["contextId"]).toBe(seen[0]!.contextId);
+    });
+  });
+
+  /** Task ids are the server's: a first send names none, and gets one back. */
+  it("mints the task id on a first send, the one the handler saw", async () => {
+    const seen: Array<{ contextId: string; taskId: string }> = [];
+    await withServer(ctxCapturingAgent(seen), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hello"));
+      expect(r.json["result"]["task"]["id"]).toMatch(UUID);
+      expect(r.json["result"]["task"]["id"]).toBe(seen[0]!.taskId);
+    });
+  });
+
+  it("keeps the task id the caller continues", async () => {
+    const seen: Array<{ contextId: string; taskId: string }> = [];
+    await withServer(ctxCapturingAgent(seen), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("Tokyo", { taskId: "task-9", contextId: "c" }));
+      expect(r.json["result"]["task"]["id"]).toBe("task-9");
+      expect(seen[0]!.taskId).toBe("task-9");
+    });
+  });
+
+  it("asks for a detail in input-required, wrapped and spec-clean", async () => {
+    const agent = new GjallarAgent({ name: "Test", capabilities: [{ id: "x", name: "X" }] });
+    agent.invoke(() => needInput("city", "Which city?"));
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hotel", { contextId: "c-1" }));
+      const task = r.json["result"]["task"];
+      expect(Object.keys(task).sort()).toEqual(["artifacts", "contextId", "id", "metadata", "status"]);
+      expect(task["status"]["state"]).toBe("TASK_STATE_INPUT_REQUIRED");
+      const message = task["status"]["message"];
+      expect(Object.keys(message).sort()).toEqual(["messageId", "parts", "role"]);
+      expect(message["messageId"]).toMatch(UUID);
+      expect(message["role"]).toBe("ROLE_AGENT");
+      expect(message["parts"]).toEqual([{ text: "Which city?", mediaType: "text/plain" }]);
+      expect(task["artifacts"][0]["artifactId"]).toMatch(UUID);
+      expect(task["metadata"]["gjallar"]["needs"][0]["field"]).toBe("city");
+    });
+  });
+
+  it("routes Gjallar's flagged question to evalLlm, and wraps the answer", async () => {
+    const agent = buildAgent({
+      name: "Test",
+      capabilities: ["x"],
+      handler: () => "task reply",
+      evalLlm: () => '{"confidence": 0.7}',
+    });
+    await withServer(agent, async (base) => {
+      const r = await postJson(
+        `${base}/a2a`,
+        sendMessage("probe", {}, { metadata: { gjallar: { intent: "self_evaluate" } } }),
+      );
+      expect(r.json["result"]["task"]["artifacts"][0]["parts"][0]["text"]).toBe('{"confidence": 0.7}');
+    });
+  });
+
+  // Failures are JSON-RPC errors, not Tasks, and the same in both dialects.
+  it("refuses a message with no text part with -32602, as the legacy name does", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const body = sendMessage("x");
+      (body.params.message as Record<string, unknown>)["parts"] = [{ url: "s3://x" }];
+      const r = await postJson(`${base}/a2a`, body);
+      expect(r.json["error"]["code"]).toBe(-32602);
+      expect(r.json["error"]["message"]).toContain("no text part");
+      expect("result" in r.json).toBe(false);
+    });
+  });
+
+  it("returns the guard envelope for an oversized message", async () => {
+    const agent = buildAgent({ name: "B", signatureMode: "open", maxMessageBytes: 8, handler: () => "ok" });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("x".repeat(50)));
+      expect(r.status).toBe(413);
+      expect(r.json["error"]["code"]).toBe(-32002);
+      expect(r.json["error"]["data"]["reason"]).toBe("message_too_large");
+    });
+  });
+
+  it("sanitises a handler crash to its class name", async () => {
+    class SecretBoomError extends Error {}
+    const agent = buildAgent({
+      name: "B",
+      signatureMode: "open",
+      handler: () => {
+        throw new SecretBoomError("SECRET-DETAIL");
+      },
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hi"));
+      expect(r.json["error"]).toEqual({ code: -32000, message: "Internal handler error (SecretBoomError)" });
+    });
+  });
+});
+
+/**
+ * The name decides the dialect, not the header: every build since the 1.0
+ * migration sends `A2A-Version: 1.0` with the legacy name, so the header cannot
+ * tell a pre-fix caller from a conformant one.
+ */
+describe("the method name, not the header, picks the dialect", () => {
+  it("answers message/send carrying A2A-Version: 1.0 in the legacy dialect", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const resp = await fetch(`${base}/a2a`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "A2A-Version": "1.0" },
+        body: JSON.stringify(messageSend("hello")),
+      });
+      const json = (await resp.json()) as Record<string, any>;
+      expect(json["result"]["taskId"]).toBe(json["result"]["id"]);
+      expect("task" in json["result"]).toBe(false);
+    });
+  });
+
+  it("answers SendMessage without the header in the 1.0 dialect", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hello"));
+      expect(Object.keys(r.json["result"])).toEqual(["task"]);
+    });
+  });
+});
+
+/**
+ * Neither SDK stores tasks, so the honest 1.0 answer to GetTask / CancelTask is
+ * "not found". A fabricated COMPLETED Task, as the legacy answer is, is exactly
+ * the false answer a 1.0 client cannot detect.
+ */
+describe("the 1.0 dialect: GetTask and CancelTask", () => {
+  it.each([["GetTask"], ["CancelTask"]])("%s answers -32001 naming the task", async (method) => {
+    await withServer(buildTestAgent(), async (base) => {
+      const r = await postJson(`${base}/a2a`, { jsonrpc: "2.0", id: 3, method, params: { id: "task-1" } });
+      expect(r.status).toBe(200);
+      expect(r.json).toEqual({
+        jsonrpc: "2.0",
+        id: 3,
+        error: { code: -32001, message: "Task not found: task-1" },
+      });
+    });
+  });
+
+  it.each([
+    ["GetTask", undefined],
+    ["GetTask", {}],
+    ["GetTask", { id: 7 }],
+    ["GetTask", { id: null }],
+    ["CancelTask", "not-an-object"],
+    ["CancelTask", { taskId: "task-1" }],
+  ])("%s with params %j answers -32602", async (method, params) => {
+    await withServer(buildTestAgent(), async (base) => {
+      const body: Record<string, unknown> = { jsonrpc: "2.0", id: 4, method };
+      if (params !== undefined) body["params"] = params;
+      const r = await postJson(`${base}/a2a`, body);
+      expect(r.json).toEqual({
+        jsonrpc: "2.0",
+        id: 4,
+        error: { code: -32602, message: "Invalid params: params.id must be the task id, a string" },
+      });
+    });
+  });
+
+  it("leaves the legacy names' answers alone, whatever the params", async () => {
+    await withServer(buildTestAgent(), async (base) => {
+      const get = await postJson(`${base}/a2a`, {
+        jsonrpc: "2.0",
+        id: "g2",
+        method: "tasks/get",
+        params: { id: "task-1" },
+      });
+      expect(get.json).toEqual({ jsonrpc: "2.0", id: "g2", result: { status: { state: "TASK_STATE_COMPLETED" } } });
+    });
+  });
+});
+
+/**
+ * A strict agent must verify the network's 1.0 proof, which binds the
+ * message's messageId because a first send carries no taskId (design R5).
+ * That only works if the server hands the request's messageId to the gate.
+ */
+describe("the 1.0 dialect: a signed first send", () => {
+  const PUBLIC_URL = "https://bella.example.com";
+
+  function signedAgent() {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const der = publicKey.export({ format: "der", type: "spki" });
+    const rawPub = Buffer.from(der.subarray(der.length - 32));
+    const agent = buildAgent({ name: "Bella", publicUrl: PUBLIC_URL, handler: (m) => `echo: ${m}` });
+    const cfg = new HarnessConfig({ publicUrl: PUBLIC_URL, autoRecall: false });
+    vi.spyOn(agent, "pipeline").mockResolvedValue(
+      composePipeline(agent, cfg, { resolveIssuerKey: async () => rawPub }),
+    );
+    const proofFor = (text: string, messageId: string) => {
+      const claims = {
+        nonce: randomUUID(),
+        messageId,
+        agentDid: "did:web:bella.example.com",
+        messageHash: hashContent(text),
+      };
+      const proofValue = Buffer.from(cryptoSign(null, jcsCanonical(claims), privateKey)).toString("base64url");
+      return { claims, proofValue };
+    };
+    return { agent, proofFor };
+  }
+
+  it("is accepted when its proof binds this message's id", async () => {
+    const { agent, proofFor } = signedAgent();
+    await withServer(agent, async (base) => {
+      const body = sendMessage("hi", { messageId: "m-7" }, {
+        metadata: { gjallar: { invocationProof: proofFor("hi", "m-7") } },
+      });
+      const r = await postJson(`${base}/a2a`, body);
+      expect(r.status).toBe(200);
+      expect(r.json["result"]["task"]["artifacts"][0]["parts"][0]["text"]).toBe("echo: hi");
+    });
+  });
+
+  it("is refused when its proof binds another message's id", async () => {
+    const { agent, proofFor } = signedAgent();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await withServer(agent, async (base) => {
+      const body = sendMessage("hi", { messageId: "m-8" }, {
+        metadata: { gjallar: { invocationProof: proofFor("hi", "m-7") } },
+      });
+      const r = await postJson(`${base}/a2a`, body);
+      expect(r.status).toBe(401);
+      expect(r.json["error"]["data"]["reason"]).toBe("messageId mismatch");
+    });
+  });
+});
+
+/** `ctx.messageId`, Python's `ctx.message_id`: what a 1.0 proof binds. */
+describe("parseMessageSendEnvelope — the message's id", () => {
+  const ctxOf = (message: Record<string, unknown>) =>
+    parseMessageSendEnvelope({ message: { parts: [{ text: "x" }], ...message } }).ctx;
+
+  it("puts message.messageId on the context", () => {
+    expect(ctxOf({ messageId: "m-1", contextId: "c", taskId: "t" })).toEqual({
+      contextId: "c",
+      taskId: "t",
+      messageId: "m-1",
+    });
+  });
+
+  // As Python's str(message.get("messageId") or ""), with "" left off the
+  // context the way an empty `answers` is.
+  it.each<[unknown, string | undefined]>([
+    [undefined, undefined],
+    ["", undefined],
+    [null, undefined],
+    [7, "7"],
+  ])("reads messageId %j as %j", (messageId, expected) => {
+    expect(ctxOf({ messageId }).messageId).toBe(expected);
+  });
+
+  it("reaches the handler", async () => {
+    const seen: Array<string | undefined> = [];
+    const agent = new GjallarAgent({ name: "Test", capabilities: [{ id: "x", name: "X" }] });
+    agent.invoke((_m, ctx) => {
+      seen.push(ctx.messageId);
+      return "ok";
+    });
+    await withServer(agent, async (base) => {
+      await postJson(`${base}/a2a`, sendMessage("hi", { messageId: "m-42" }));
+    });
+    expect(seen).toEqual(["m-42"]);
   });
 });

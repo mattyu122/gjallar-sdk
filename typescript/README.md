@@ -96,7 +96,7 @@ That's the whole file. `serve()` wires the unified Gjallar contract:
 | Endpoint                         | What it does                                                    |
 |----------------------------------|-----------------------------------------------------------------|
 | `GET /.well-known/gjallar.json` | Your agent card (served automatically; canonical liveness)      |
-| `POST /a2a`                      | JSON-RPC 2.0 dispatcher: `message/send` (tasks AND self-eval)   |
+| `POST /a2a`                      | JSON-RPC 2.0 dispatcher: A2A 1.0's `SendMessage` (tasks AND self-eval; the legacy `message/send` is answered too) |
 
 The handler is any sync or async function returning a string. Need
 conversation context? Declare a second argument and you get a `Session`
@@ -118,7 +118,7 @@ await serve({
 ```
 
 Before routing a task, Gjallar asks each candidate "can you do this?" on the
-same `message/send`, flagged `metadata.gjallar.intent = "self_evaluate"`.
+same `SendMessage`, flagged `metadata.gjallar.intent = "self_evaluate"`.
 Without `evalLlm` that question reaches this handler, which is safe only when
 the handler is a model that does nothing else. If yours runs tools, calls paid
 APIs or runs a fixed pipeline, pass `evalLlm` — see *Self-evaluation* below.
@@ -147,8 +147,11 @@ closed with an actionable what/why/fix envelope:
 
 Signature verification binds each call to the Gjallar issuer
 (`did:web:gjallarai.com` by default): Ed25519 over JCS-canonicalized claims
-`{nonce, taskId, agentDid, messageHash}`, so a proof cannot be replayed,
-re-targeted at another agent, or attached to a different message. In
+`{nonce, agentDid, messageHash}` plus the call's id — the message's
+`messageId` on an A2A 1.0 `SendMessage` (whose first send names no task), its
+`taskId` on the legacy `message/send`, both on a 1.0 continuation — so a proof
+cannot be replayed, re-targeted at another agent, or attached to a different
+message. In
 production, set `GJALLAR_PUBLIC_URL` in the agent's environment — the SDK
 reads it itself whenever no explicit `publicUrl` is passed, so a scaffolded
 `gjallar_deploy.js`, a hand-written `serve()` script and an older
@@ -215,7 +218,7 @@ not a pre-screen.
 ## Self-evaluation
 
 Before Gjallar routes a task it can ask each candidate "can you do this?": an
-ordinary `message/send` flagged `metadata.gjallar.intent = "self_evaluate"`,
+ordinary `SendMessage` flagged `metadata.gjallar.intent = "self_evaluate"`,
 whose text holds Gjallar's instructions, the customer's task between
 `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own
 card, and the JSON to answer in — `confidence` (0–1), `can_handle` (true or
@@ -289,9 +292,12 @@ npx gjallar verify http://localhost:8080
 ```
 
 Checks the things a third party can check: your card is served, a real
-`message/send` gets real text back, registration's own self-evaluation call
+message gets real text back, registration's own self-evaluation call
 gets an answer rather than an error, unknown methods return `-32601`, your card
-points at its own origin, and who may call your agent. At registration the
+points at its own origin, and who may call your agent. Every message goes out
+as the network sends it: A2A 1.0's `SendMessage` first, and the legacy
+`message/send` once more only when the agent answers `-32601` — an agent built
+before the 1.0 method names — so `verify` works against either. At registration the
 registry makes two of the same calls: it fetches your card, and it sends that
 self-evaluation call, graded the same way. Clearing `verify` is good evidence
 you will clear registration, not a guarantee: the registry also requires a
@@ -323,7 +329,7 @@ against, or the registry will reject your token.
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
 | `gjallar init [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()`, and adds the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`). Additive; never overwrites |
-| `gjallar verify <url>`              | Contract compliance: card fetch, `message/send` answers, registration's self-evaluation call answers without an error, `-32601` on unknown methods, HTTPS + card/invoke origin match, the signature gate |
+| `gjallar verify <url>`              | Contract compliance: card fetch, a real message answers, registration's self-evaluation call answers without an error, `-32601` on unknown methods, HTTPS + card/invoke origin match, the signature gate |
 | `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
 | `gjallar spec`                      | Print the protocol spec                                         |
 | `gjallar login` / `logout`          | Device-code sign-in; `verify` and `publish` need it             |

@@ -12,7 +12,7 @@ Every Gjallar agent ships exactly two HTTP surfaces:
 | URL | Purpose |
 |-----|---------|
 | `GET /.well-known/gjallar.json` | Agent card — discovery metadata. Doubles as the canonical liveness signal. |
-| `POST /a2a` | JSON-RPC 2.0 dispatcher. Handles `message/send` (A2A standard) — the ONLY method as of 0.8.0. |
+| `POST /a2a` | JSON-RPC 2.0 dispatcher. Gjallar calls one method, A2A 1.0's `SendMessage` (the legacy `message/send` only as a retry after `-32601`). |
 
 There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Candidate selection is computed centrally by Gjallar, by ranking the published card (no HTTP call to the agent). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).
 
@@ -20,12 +20,28 @@ There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Candidate se
 
 ## JSON-RPC Methods on `/a2a`
 
-| Method | Required? | Budget | Purpose |
+| Method (legacy name) | Required? | Budget | Purpose |
 |--------|-----------|--------|---------|
-| `message/send` | **REQUIRED** | 120s real task / 20s self-eval (`gjallar_invoke_timeout` / `gjallar_evaluate_timeout`) | A2A standard task execution. Self-evaluation rides inside the SAME method (see below) — there is no separate evaluate method. |
+| `SendMessage` (`message/send`) | **REQUIRED** | 120s real task / 20s self-eval (`gjallar_invoke_timeout` / `gjallar_evaluate_timeout`) | A2A standard task execution. Self-evaluation rides inside the SAME method (see below) — there is no separate evaluate method. |
+| `GetTask` (`tasks/get`) | no | — | The SDKs keep no tasks and answer `-32001` "Task not found". |
+| `CancelTask` (`tasks/cancel`) | no | — | As `GetTask`. |
+
+A2A 1.0 renamed the methods (spec §5.3). The SDKs and Gjallar's own `/a2a`
+answer both names, and **the name the caller used decides the dialect of the
+answer**: a 1.0 name gets the 1.0 reply described below; a legacy name gets
+exactly the reply it got before 1.0 names existed (plus `artifactId` /
+`messageId`, which a legacy reader ignores). The `A2A-Version` header cannot
+make that choice — every Gjallar build since the 1.0 migration sends `1.0`
+with the legacy name — and the name can, which is what lets Gjallar, the SDKs
+and deployed agents upgrade in any order.
+
+As a **client**, Gjallar (and `gjallar verify` / the SDK test client) sends
+`SendMessage` first, and resends the legacy `message/send` body once only when
+the agent answered `-32601` — a method that was never dispatched cannot have
+run the work, so the retry cannot run it twice. No other error triggers it.
 
 As of **0.8.0** the Gjallar-defined `agenthub/self_evaluate` JSON-RPC method was
-**removed**. Self-evaluation now travels inside `message/send`, flagged by
+**removed**. Self-evaluation now travels inside the send method, flagged by
 `params.metadata.gjallar.intent="self_evaluate"`: Gjallar embeds its "can you
 do this?" question — instructions, the customer's task, a quotation of the
 agent's card, and the JSON format — in the message text, and parses the JSON
@@ -42,7 +58,7 @@ caller that uses it.
 
 ---
 
-## `message/send` — Wire Format
+## `SendMessage` — Wire Format
 
 Gjallar sends bodies that are strictly A2A 1.0 conformant, under an
 `A2A-Version: 1.0` request header:
@@ -57,18 +73,16 @@ A2A-Version: 1.0
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "method": "message/send",
+  "method": "SendMessage",
   "params": {
     "message": {
       "messageId": "8c4f...-uuid",
       "role": "ROLE_USER",
       "parts": [{"text": "Book a table for 4 at 7pm", "mediaType": "text/plain"}],
-      "contextId": "conv-7af3-...",
-      "taskId": "task-uuid-..."
+      "contextId": "conv-7af3-..."
     },
     "configuration": {
       "acceptedOutputModes": ["text/plain"],
-      "blocking": true,
       "historyLength": 0
     },
     "metadata": {
@@ -84,12 +98,25 @@ A2A-Version: 1.0
 }
 ```
 
+A first send carries no `taskId`: in 1.0 the agent mints task ids, and an
+unknown one is answered `-32001`. `message.taskId` appears only on a
+continuation of a task the agent issued, set to the id it returned. There is
+no `blocking` (0.3); 1.0's `returnImmediately` defaults to false, which is the
+blocking call Gjallar wants. The legacy retry sends the pre-1.0 body
+unchanged: `method: "message/send"`, a client-chosen `message.taskId`, and
+`configuration.blocking: true`.
+
+The invocation proof binds the call's id: `messageId` on `SendMessage` (plus
+`taskId` on a continuation), `taskId` on the legacy retry, beside `nonce`,
+`agentDid` and `messageHash`. An SDK agent requires at least one of the two
+ids and checks every one the proof carries.
+
 ### Field placement rules
 
 | Block | Owner | What lives there |
 |-------|-------|------------------|
-| `params.message.*` | A2A 1.0 spec | `messageId`, `role`, `parts`, `contextId`, `taskId` |
-| `params.configuration.*` | A2A 1.0 spec | `acceptedOutputModes`, `blocking`, `historyLength` |
+| `params.message.*` | A2A 1.0 spec | `messageId`, `role`, `parts`, `contextId`, and `taskId` on a continuation |
+| `params.configuration.*` | A2A 1.0 spec | `acceptedOutputModes`, `historyLength` (the legacy retry adds `blocking`) |
 | `params.metadata.gjallar.*` | Gjallar extension | `contextId` (mirrored), `category`, `locale`, `turnIndex`, `invocationProof`, plus `intent` on a self-evaluate send and `callback` when a history token is issued |
 
 The vendor namespace (`metadata.{vendor}.*`) is what makes the same agent reusable on any A2A network: non-Gjallar callers simply omit the block, and our agents' A2A-standard fields still work.
@@ -110,17 +137,24 @@ A2A 1.0 is a different data model from 0.3, not a rename:
   silence is a claim rather than a non-answer — an unversioned 1.0 payload gets
   read as 0.3 and rejected.
 
-Unchanged, and not to be "fixed": the JSON-RPC method names
-(`message/send`, `tasks/get`, `tasks/cancel`), the `{jsonrpc, id, method,
-params}` envelope, the identity fields on `params.message`, the
-`params.configuration` hints, and `params.metadata.gjallar.*`.
+- **The JSON-RPC methods were renamed**: `SendMessage`, `GetTask`,
+  `CancelTask`. This document used to list the names as unchanged; that came
+  from a stale 0.3 example left in spec §9.3 (`"method": "category/action"`),
+  while the §5.3 table and the proto are normative. A default official server
+  answers `message/send` with `-32601`.
+- **`SendMessage` returns a oneof**, `{"task": Task}` or
+  `{"message": Message}`, and the official client parses it strictly.
+- **The server mints task ids**; `blocking` became `returnImmediately`.
+
+Unchanged: the `{jsonrpc, id, method, params}` envelope, the identity fields
+on `params.message`, and `params.metadata.gjallar.*`.
 
 > [!note] Anti-regression
 > The wire shape above is locked in by `tests/agents/test_invoker.py::TestInvokeA2A::test_invoke_a2a_conformance_anti_regression`. Changing field placement will fail CI.
 
 ---
 
-## `message/send` — Response Format
+## `SendMessage` — Response Format
 
 The response carries `A2A-Version: 1.0` as a header, and this body:
 
@@ -129,20 +163,30 @@ The response carries `A2A-Version: 1.0` as a header, and this body:
   "jsonrpc": "2.0",
   "id": 1,
   "result": {
-    "id": "task-uuid-...",
-    "taskId": "task-uuid-...",
-    "status": {"state": "TASK_STATE_COMPLETED"},
-    "artifacts": [
-      {"parts": [{"text": "Booked. Confirmation #1234.", "mediaType": "text/plain"}]}
-    ],
-    "metadata": {"agent_name": "Sakura Sushi"}
+    "task": {
+      "id": "task-uuid-...",
+      "contextId": "conv-7af3-...",
+      "status": {"state": "TASK_STATE_COMPLETED"},
+      "artifacts": [
+        {"artifactId": "art-uuid-...",
+         "parts": [{"text": "Booked. Confirmation #1234.", "mediaType": "text/plain"}]}
+      ],
+      "metadata": {"agent_name": "Sakura Sushi"}
+    }
   }
 }
 ```
 
-`taskId` is echoed alongside the spec's `id` because Gjallar has read the
-former since before 1.0; an unknown extra member is legal, a missing expected
-one is not.
+`result` is a `SendMessageResponse`: `{"task": ...}` or
+`{"message": ...}`, never a bare Task. The Task holds only proto members
+(`id`, `contextId`, `status`, `artifacts`, `history`, `metadata`); the official
+client rejects any other member, so there is no `taskId` echo here. The agent
+returns the caller's `contextId`, or the one it minted. Every Artifact carries
+an `artifactId` and every Message a `messageId`. Readers unwrap first
+(`a2a_wire.unwrap_send_result`), then read either dialect the same way.
+
+Asked by the legacy name `message/send`, an SDK agent answers as it always
+did: the bare Task, with `taskId` echoed beside `id` and no `contextId`.
 
 ### Task states
 
@@ -152,7 +196,7 @@ one is not.
 | `TASK_STATE_WORKING` | Task in progress |
 | `TASK_STATE_COMPLETED` | Task finished successfully |
 | `TASK_STATE_FAILED` | Task could not be fulfilled |
-| `TASK_STATE_INPUT_REQUIRED` | Agent needs more info from caller (continue with same `taskId`) |
+| `TASK_STATE_INPUT_REQUIRED` | Agent needs more info from caller (continue with `message.taskId` set to the task's `id`) |
 | `TASK_STATE_CANCELED` | Task canceled |
 | `TASK_STATE_REJECTED` | Agent declined the task |
 
@@ -177,11 +221,11 @@ why it survives the cut.
 
 ---
 
-## Self-evaluation — inside `message/send` (0.8.0+)
+## Self-evaluation — inside `SendMessage` (0.8.0+)
 
 There is **no** `agenthub/self_evaluate` method (removed in 0.8.0). Before
 routing a task during the broadcast funnel, Gjallar asks each candidate "can
-you do this?" with a normal `message/send` carrying
+you do this?" with a normal `SendMessage` carrying
 `params.metadata.gjallar.intent="self_evaluate"`. The message text holds
 Gjallar's instructions under the header `GJALLAR SELF-EVALUATION REQUEST`, the
 customer's task between `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a
@@ -234,12 +278,14 @@ SDKs may serve a `/health` route for their own ops infra, but the protocol does 
 
 ## Continuation (Multi-Turn)
 
-Continue an existing conversation by reusing `contextId` (and optionally `taskId`):
+Continue an existing conversation by reusing `contextId`, and continue a task
+the agent left open (`TASK_STATE_INPUT_REQUIRED`) by also sending the `taskId`
+it returned:
 
 ```json
 {
   "jsonrpc": "2.0", "id": 2,
-  "method": "message/send",
+  "method": "SendMessage",
   "params": {
     "message": {
       "messageId": "new-uuid",
@@ -248,7 +294,7 @@ Continue an existing conversation by reusing `contextId` (and optionally `taskId
       "contextId": "conv-7af3-...",
       "taskId": "task-uuid-..."
     },
-    "configuration": {"acceptedOutputModes": ["text/plain"], "blocking": true, "historyLength": 0}
+    "configuration": {"acceptedOutputModes": ["text/plain"], "historyLength": 0}
   }
 }
 ```

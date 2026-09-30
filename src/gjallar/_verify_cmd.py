@@ -12,13 +12,18 @@ records, none of which this command can see.
 Passing here is good evidence for registration, not a guarantee of it.
 
 Six checks. Since 0.8.0 removed the standalone ``agenthub/self_evaluate``
-probe, self-evaluation rides on ``message/send`` flagged
+probe, self-evaluation rides on the send method flagged
 ``intent=self_evaluate``, which the SDK hands to ``eval_llm``. Rung 2's smoke
 message carries no intent, so it never reaches that path; rung 3 sends the
 flagged call itself.
 
+Every send (rungs 2, 3 and 6) goes out as Gjallar sends it: A2A 1.0's
+``SendMessage`` first, and the legacy ``message/send`` body once more only
+when the agent answered -32601 — an agent built before 1.0 names answers
+nothing else (``a2a_wire.post_send_message``).
+
 1. Card fetch from ``/.well-known/gjallar.json`` (latency-bucketed)
-2. ``message/send`` via ``/a2a`` — JSON-RPC 2.0 / A2A 1.0 shape, AND a
+2. ``SendMessage`` via ``/a2a`` — JSON-RPC 2.0 / A2A 1.0 shape, AND a
    non-empty reply actually comes back. Unflagged, so it exercises the main
    handler only
 3. Registration's self-evaluation call — the text ``probe`` flagged
@@ -28,7 +33,7 @@ flagged call itself.
    Unsigned, so a signed-only agent leaves it untested, as rung 2
 4. Unknown JSON-RPC method returns ``-32601``
 5. HTTPS required for remote agents + card-origin matches invoke-origin
-6. Signature gate: one deliberately UNSIGNED ``message/send`` — a 401/403
+6. Signature gate: one deliberately UNSIGNED send — a 401/403
    means the agent enforces the network's invocation proof (strict); a 200
    means it will answer anyone, which is a WARN pointing at
    ``GJALLAR_PUBLIC_URL``. A warn-mode agent dispatches the unsigned call to
@@ -61,15 +66,15 @@ from gjallar import _urls, a2a_wire
 
 # Threshold table:
 #   card fetch:      <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
-#   message/send:    no time threshold (variable by handler), only shape FAIL;
+#   send:            no time threshold (variable by handler), only shape FAIL;
 #                    the transport gives up after _SEND_TIMEOUT_S
 #   self-evaluation: registration's verdict, on registration's budget
 #                    (_EVAL_TIMEOUT_S)
 #   unknown method:  must return JSON-RPC error -32601
 #
 # The standalone ``agenthub/self_evaluate`` probe and its thresholds went away
-# in 0.8.0. Eval rides on a flagged ``message/send`` now, and rung 3 grades it
-# the way registration does.
+# in 0.8.0. Eval rides on a flagged send now, and rung 3 grades it the way
+# registration does.
 
 _CARD_OK_S = 1.0
 _CARD_WARN_S = 3.0
@@ -121,13 +126,24 @@ EVAL_ERRORED_HINT = "registration fails an agent that errors on this check"
 
 
 def unsigned_send_payload() -> dict:
-    """A ``message/send`` request carrying NO invocation proof.
+    """A ``SendMessage`` request carrying NO invocation proof.
 
     Distinct ``id`` / ``messageId`` from the smoke probe so a transcript (or a
     test mock) can tell the two apart. Nothing about the body is what makes it
     unsigned — the absence of ``metadata.gjallar.invocationProof`` is.
     """
-    return a2a_wire.build_message_send_body(
+    return a2a_wire.build_send_message_body(
+        message="verify signature gate probe",
+        message_id="verify-unsigned-1",
+        context_id=None,
+        rpc_id="verify-unsigned",
+    )
+
+
+def legacy_unsigned_send_payload() -> dict:
+    """The same probe as the legacy ``message/send``, exactly as verify always
+    sent it: the retry after an agent answered ``SendMessage`` -32601."""
+    return a2a_wire.build_legacy_message_send_body(
         message="verify signature gate probe",
         task_id="verify-unsigned-task",
         message_id="verify-unsigned-1",
@@ -180,7 +196,12 @@ def probe_gate(
     *,
     http_post: Callable[..., object] | None = None,
 ) -> GateProbe:
-    """POST one unsigned ``message/send`` to ``base/a2a`` and read the refusal.
+    """POST one unsigned send to ``base/a2a`` and read the refusal.
+
+    ``SendMessage`` first. A strict agent of this SDK refuses it with the
+    signature gate's 401; an agent built before 1.0 names answers -32601
+    before any guard runs, so its gate is visible only to the legacy retry,
+    which ``post_send_message`` sends then.
 
     A ``status`` of ``None`` means the agent could not be reached at all —
     that is the card-fetch rung's finding, not this one's. ``http_post(url,
@@ -191,9 +212,11 @@ def probe_gate(
 
     post = http_post or httpx.post
     try:
-        resp = post(
+        resp = a2a_wire.post_send_message(
+            post,
             f"{base.rstrip('/')}/a2a",
-            json=unsigned_send_payload(),
+            body=unsigned_send_payload(),
+            legacy_body=legacy_unsigned_send_payload,
             timeout=_SEND_TIMEOUT_S,
             # Without this the probe introduces itself as a 0.3 client (an
             # absent header MEANS 0.3), so a strict 1.0 agent could refuse it
@@ -269,16 +292,50 @@ def self_evaluation_payload() -> dict:
 
     gjallar-api's ``_build_signed_invoke_probe`` sends the literal text
     ``probe`` flagged ``intent=self_evaluate``, with message and JSON-RPC ids
-    of ``probe`` and a fresh uuid task id. This is that body minus the
-    invocation proof, which verify holds no key to make.
+    of ``probe``: first as ``SendMessage``, which names no task. This is that
+    body minus the invocation proof, which verify holds no key to make.
     """
-    return a2a_wire.build_message_send_body(
+    return a2a_wire.build_send_message_body(
+        message="probe",
+        message_id="probe",
+        context_id=None,
+        gjallar_meta={"intent": "self_evaluate"},
+        rpc_id="probe",
+    )
+
+
+def legacy_self_evaluation_payload() -> dict:
+    """Registration's legacy ``message/send`` retry of the same call: a fresh
+    uuid task id, as it always had."""
+    return a2a_wire.build_legacy_message_send_body(
         message="probe",
         task_id=str(uuid.uuid4()),
         message_id="probe",
         context_id=None,
         gjallar_meta={"intent": "self_evaluate"},
         rpc_id="probe",
+    )
+
+
+def smoke_payload() -> dict:
+    """Rung 2's unflagged message, as ``SendMessage``."""
+    return a2a_wire.build_send_message_body(
+        message="verify smoke probe",
+        message_id="verify-1",
+        context_id=None,
+        rpc_id="verify-msg",
+    )
+
+
+def legacy_smoke_payload() -> dict:
+    """Rung 2's message as the legacy ``message/send``, exactly as verify
+    always sent it: the retry after a -32601."""
+    return a2a_wire.build_legacy_message_send_body(
+        message="verify smoke probe",
+        task_id="verify-task",
+        message_id="verify-1",
+        context_id=None,
+        rpc_id="verify-msg",
     )
 
 
@@ -329,14 +386,17 @@ def _joined_text(parts: list) -> str:
 
 
 def _extract_reply(body: dict) -> str:
-    """Pull the agent's reply text out of an A2A ``message/send`` result.
+    """Pull the agent's reply text out of a send's result.
 
-    Handles the A2A 1.0 artifact shape and the direct ``{"response": ...}``
-    shape the SDK's own server also accepts. Returns "" when neither carries
-    text — which is the case worth reporting, so it must not raise.
+    Unwraps a 1.0 ``{"task": ...}`` / ``{"message": ...}`` result first, then
+    reads the artifact shape, the task's ``status.message``, a Message's own
+    ``parts``, and the direct ``{"response": ...}`` shape the SDK's own server
+    also accepts. Returns "" when none carries text — which is the case worth
+    reporting, so it must not raise.
     """
+    result = a2a_wire.unwrap_send_result(body.get("result"))
     try:
-        text = _joined_text(body["result"]["artifacts"][0]["parts"])
+        text = _joined_text(result["artifacts"][0]["parts"])
         if text:
             return text
     except (KeyError, IndexError, TypeError):
@@ -344,12 +404,18 @@ def _extract_reply(body: dict) -> str:
     # An input-required task (the agent needs a detail) carries its question
     # in ``status.message``; that is a reply, not an empty one.
     try:
-        text = _joined_text(body["result"]["status"]["message"]["parts"])
+        text = _joined_text(result["status"]["message"]["parts"])
         if text:
             return text
     except (KeyError, IndexError, TypeError):
         pass
-    result = body.get("result")
+    # A 1.0 agent may answer with a Message rather than a Task.
+    try:
+        text = _joined_text(result["parts"])
+        if text:
+            return text
+    except (KeyError, IndexError, TypeError):
+        pass
     if isinstance(result, dict) and isinstance(result.get("response"), str):
         return result["response"]
     if isinstance(body.get("response"), str):
@@ -468,17 +534,13 @@ def cmd_verify(args: argparse.Namespace) -> int:
     except no_response as exc:
         emit("FAIL", N_CARD, f"{type(exc).__name__}: {exc}")
 
-    # --- 2. message/send ---------------------------------------------------
+    # --- 2. a real message --------------------------------------------------
     try:
-        r = httpx.post(
+        r = a2a_wire.post_send_message(
+            httpx.post,
             f"{base}/a2a",
-            json=a2a_wire.build_message_send_body(
-                message="verify smoke probe",
-                task_id="verify-task",
-                message_id="verify-1",
-                context_id=None,
-                rpc_id="verify-msg",
-            ),
+            body=smoke_payload(),
+            legacy_body=legacy_smoke_payload,
             headers=a2a_wire.version_headers(),
             timeout=_SEND_TIMEOUT_S,
         )
@@ -535,9 +597,11 @@ def cmd_verify(args: argparse.Namespace) -> int:
     # hands it to eval_llm — a path rung 2's unflagged message never reaches.
     # Registration's verdict and registration's budget, not rung 2's.
     try:
-        r = httpx.post(
+        r = a2a_wire.post_send_message(
+            httpx.post,
             f"{base}/a2a",
-            json=self_evaluation_payload(),
+            body=self_evaluation_payload(),
+            legacy_body=legacy_self_evaluation_payload,
             headers=a2a_wire.version_headers(),
             timeout=_EVAL_TIMEOUT_S,
         )
@@ -549,7 +613,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
     # --- 4. unknown method must return -32601 -----------------------------
     #        (The 0.7.x ``agenthub/self_evaluate`` method is gone since
-    #        0.8.0; self-evaluation is rung 3's flagged message/send.)
+    #        0.8.0; self-evaluation is rung 3's flagged send.)
     try:
         r = httpx.post(
             f"{base}/a2a",
@@ -650,7 +714,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print("    PORT=8088 python gjallar_deploy.py")
         print("    gjallar verify http://localhost:8088")
 
-    # When card fetch + message/send both fail with the most common
+    # When card fetch + the real message both fail with the most common
     # symptom (non-200 / non-JSON response), the operator's agent
     # almost certainly isn't running at the URL they passed. Print a
     # one-line hint instead of leaving them to puzzle out the trace.

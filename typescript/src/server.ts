@@ -6,7 +6,20 @@
 
 import * as http from "node:http";
 import { randomUUID } from "node:crypto";
-import { A2A_VERSION, A2A_VERSION_HEADER, TASK_STATE_COMPLETED, describeParts, partText } from "./a2aWire.js";
+import {
+  A2A_VERSION,
+  A2A_VERSION_HEADER,
+  ERROR_INVALID_PARAMS,
+  ERROR_METHOD_NOT_FOUND,
+  ERROR_TASK_NOT_FOUND,
+  LEGACY_METHOD_SEND_MESSAGE,
+  METHOD_GET_TASK,
+  METHOD_SEND_MESSAGE,
+  TASK_STATE_COMPLETED,
+  describeParts,
+  partText,
+  resolveMethod,
+} from "./a2aWire.js";
 import { isSelfEvaluation } from "./evaluation.js";
 import { HarnessReject } from "./harness/errors.js";
 import { routesToEvaluator } from "./harness/pipeline.js";
@@ -425,41 +438,60 @@ async function handleA2a(
     return;
   }
 
-  const rpcMethod = String(body["method"] ?? "");
   const rpcId: unknown = "id" in body ? body["id"] : randomUUID();
   const rawParams = "params" in body ? body["params"] : {};
   const params = isPlainObject(rawParams) ? rawParams : {};
 
-  if (rpcMethod === "message/send") {
-    await handleMessageSend(agent, req, res, rpcId, params);
+  // Both names for each method; the name the caller used picks the dialect of
+  // the answer (a2aWire.resolveMethod is the one place names are mapped).
+  const [method, legacy] = resolveMethod(body["method"]);
+
+  if (method === METHOD_SEND_MESSAGE) {
+    await handleMessageSend(agent, req, res, rpcId, params, legacy);
     return;
   }
 
-  if (rpcMethod === "tasks/get") {
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: rpcId,
-      // 0.3 answered `{status: "completed"}` — a bare string where 1.0 has a
-      // TaskStatus object, which a conformant client cannot parse at all.
-      result: { status: { state: TASK_STATE_COMPLETED } },
-    });
+  if (method !== null) {
+    sendJson(res, 200, taskQueryReply(method, legacy, rpcId, params));
     return;
   }
 
-  if (rpcMethod === "tasks/cancel") {
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: rpcId,
-      result: { cancelled: true },
-    });
-    return;
-  }
+  sendJson(
+    res,
+    200,
+    rpcError(rpcId, ERROR_METHOD_NOT_FOUND, `Method not found: ${String(body["method"] ?? "")}`),
+  );
+}
 
-  sendJson(res, 200, {
-    jsonrpc: "2.0",
-    id: rpcId,
-    error: { code: -32601, message: `Method not found: ${rpcMethod}` },
-  });
+function rpcError(rpcId: unknown, code: number, message: string): Record<string, unknown> {
+  return { jsonrpc: "2.0", id: rpcId, error: { code, message } };
+}
+
+/**
+ * GetTask / CancelTask. This server keeps no tasks.
+ *
+ * The legacy names keep the fixed answers they always had. A 1.0 name gets the
+ * honest one — no such task — because a fabricated COMPLETED Task is exactly
+ * the false answer a 1.0 client cannot detect.
+ */
+function taskQueryReply(
+  method: string,
+  legacy: boolean,
+  rpcId: unknown,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  if (legacy) {
+    // 0.3 answered `{status: "completed"}` — a bare string where 1.0 has a
+    // TaskStatus object, which a conformant client cannot parse at all.
+    const result =
+      method === METHOD_GET_TASK ? { status: { state: TASK_STATE_COMPLETED } } : { cancelled: true };
+    return { jsonrpc: "2.0", id: rpcId, result };
+  }
+  const taskId = params["id"];
+  if (typeof taskId !== "string") {
+    return rpcError(rpcId, ERROR_INVALID_PARAMS, "Invalid params: params.id must be the task id, a string");
+  }
+  return rpcError(rpcId, ERROR_TASK_NOT_FOUND, `Task not found: ${taskId}`);
 }
 
 /**
@@ -522,7 +554,7 @@ async function handleDirectMessage(
   sendJson(res, 200, directReplyBody(responseText, ctx.taskId));
 }
 
-/** The identity + routing facts carried by one `message/send` envelope. */
+/** The identity + routing facts carried by one send's envelope. */
 interface MessageSendEnvelope {
   /** The customer's text, or null when the request carried no text part. */
   text: string | null;
@@ -538,13 +570,15 @@ interface MessageSendEnvelope {
 }
 
 /**
- * Parse an A2A `message/send` params object into the values the pipeline
- * needs. Every rule here is wire-alignment-critical — it must match Python's
- * `server._handle_message_send` exactly (see typescript/DESIGN.md), so keep
- * this together and test it as one unit.
+ * Parse a send's params object (`SendMessage` or `message/send` — the params
+ * are the same) into the values the pipeline needs. `method` is the name the
+ * caller used, for the log line. Every rule here is wire-alignment-critical —
+ * it must match Python's `server._handle_message_send` exactly (see
+ * typescript/DESIGN.md), so keep this together and test it as one unit.
  */
 export function parseMessageSendEnvelope(
   params: Record<string, unknown>,
+  method: string = METHOD_SEND_MESSAGE,
 ): MessageSendEnvelope {
   const messageData = isPlainObject(params["message"]) ? params["message"] : {};
   const rawParts = messageData["parts"];
@@ -588,17 +622,21 @@ export function parseMessageSendEnvelope(
   // A2A 1.0 puts the stable conversation identity on the message itself
   // (`params.message.contextId`), not on the params envelope. Gjallar's
   // invoker sets it there; older / direct callers may use `params.sessionId`;
-  // if neither is present we mint a UUID. taskId is per-invocation and lives
-  // in the same place.
+  // if neither is present we mint a UUID, which the 1.0 answer returns.
+  // taskId lives in the same place: a 1.0 first send carries none and the id
+  // is minted here; a continuation (and every legacy send) names one.
+  // messageId is what a 1.0 invocation proof binds.
   const metadata = isPlainObject(params["metadata"]) ? params["metadata"] : {};
   const gjallarMeta = isPlainObject(metadata["gjallar"]) ? metadata["gjallar"] : {};
   // Answers to a need this agent raised, on a continuation of that task (see
-  // needs.ts). Present only when there are any, so a first send's context is
-  // the plain {contextId, taskId} pair.
+  // needs.ts), and the caller's messageId: each present only when there is
+  // one, so a plain first send's context is the {contextId, taskId} pair.
   const answers = parseAnswers(gjallarMeta);
+  const messageId = String(messageData["messageId"] || "");
   const ctx: AgentContext = {
     contextId: String(messageData["contextId"] || params["sessionId"] || randomUUID()),
     taskId: String(messageData["taskId"] || params["taskId"] || randomUUID()),
+    ...(messageId ? { messageId } : {}),
     ...(Object.keys(answers).length > 0 ? { answers } : {}),
   };
 
@@ -622,7 +660,7 @@ export function parseMessageSendEnvelope(
   const flagged = gjallarMeta["intent"] === "self_evaluate";
   const recognised = Object.keys(gjallarMeta).length === 0 && isSelfEvaluation(text);
   if (recognised) {
-    logger.info("message/send routed as Gjallar's question by its text (no Gjallar metadata)");
+    logger.info(`${method} routed as Gjallar's question by its text (no Gjallar metadata)`);
   }
   return { text, parts, ctx, gjallarMeta, isEval: flagged || recognised };
 }
@@ -662,7 +700,8 @@ function logProofOfLife(env: MessageSendEnvelope): void {
 }
 
 /**
- * Map a failed `message/send` onto its JSON-RPC error envelope.
+ * Map a failed send onto its JSON-RPC error envelope — the same in both
+ * dialects.
  *
  * A `HarnessReject` is a guard rejection and carries an actionable
  * what/why/fix plus the correlating request_id — it is checked FIRST so it is
@@ -674,11 +713,11 @@ function sendMessageSendError(
   res: http.ServerResponse,
   rpcId: unknown,
   e: unknown,
-  ctx: { requestId: string; intentLabel: string; handlerLabel: string },
+  ctx: { method: string; requestId: string; intentLabel: string; handlerLabel: string },
 ): void {
   if (e instanceof HarnessReject) {
     logger.warning(
-      `guard rejected message/send | req=${ctx.requestId} reason=${e.reason} intent=${ctx.intentLabel}`,
+      `guard rejected ${ctx.method} | req=${ctx.requestId} reason=${e.reason} intent=${ctx.intentLabel}`,
     );
     sendJson(res, e.httpStatus, {
       jsonrpc: "2.0",
@@ -704,7 +743,7 @@ function sendMessageSendError(
     logger.warning(`answered registration's probe with RecentTasksFailed | req=${ctx.requestId}`);
   } else {
     logger.exception(
-      `Agent ${ctx.handlerLabel} failed (message/send, intent=${ctx.intentLabel}) ` +
+      `Agent ${ctx.handlerLabel} failed (${ctx.method}, intent=${ctx.intentLabel}) ` +
         `req=${ctx.requestId}`,
       e,
     );
@@ -719,35 +758,42 @@ function sendMessageSendError(
   });
 }
 
-/** Handle A2A message/send — the main agent invocation. */
+/**
+ * Handle SendMessage (or its legacy name, message/send) — the main agent
+ * invocation. `legacy` picks the dialect of the answer; errors are JSON-RPC
+ * errors in both dialects.
+ */
 async function handleMessageSend(
   agent: GjallarAgent,
   req: http.IncomingMessage,
   res: http.ServerResponse,
   rpcId: unknown,
   params: Record<string, unknown>,
+  legacy: boolean,
 ): Promise<void> {
-  const envelope = parseMessageSendEnvelope(params);
+  // The name the caller used, for the operator's log lines.
+  const method = legacy ? LEGACY_METHOD_SEND_MESSAGE : METHOD_SEND_MESSAGE;
+  const envelope = parseMessageSendEnvelope(params, method);
   const { text, ctx, gjallarMeta, isEval } = envelope;
   if (text === null) {
     // A request we cannot read is a malformed request. Saying so lets the
     // caller fix it; guessing does not.
     logger.warning(
-      `[gjallar] message/send carried no text part ` +
+      `[gjallar] ${method} carried no text part ` +
         `(part members: ${describeParts(envelope.parts).join(", ")}) ` +
         `rpc_id=${String(rpcId)}`,
     );
-    sendJson(res, 200, {
-      jsonrpc: "2.0",
-      id: rpcId,
-      error: {
-        code: -32602,
-        message:
-          "Invalid params: message.parts carries no text part. " +
+    sendJson(
+      res,
+      200,
+      rpcError(
+        rpcId,
+        ERROR_INVALID_PARAMS,
+        "Invalid params: message.parts carries no text part. " +
           'Send at least one part shaped {"text": "...", "mediaType": "text/plain"} ' +
           "(A2A 1.0 parts are member-based; there is no 'kind').",
-      },
-    });
+      ),
+    );
     return;
   }
   const intentLabel = isEval ? "self_evaluate" : "task";
@@ -781,6 +827,7 @@ async function handleMessageSend(
     );
   } catch (e) {
     sendMessageSendError(res, rpcId, e, {
+      method,
       requestId,
       intentLabel,
       handlerLabel: routesToEvaluator(agent, isEval) ? "eval handler" : "invoke handler",
@@ -799,12 +846,12 @@ async function handleMessageSend(
   sendJson(res, 200, {
     jsonrpc: "2.0",
     id: rpcId,
-    result: taskReplyResult(responseText, ctx.taskId),
+    result: taskReplyResult(responseText, { taskId: ctx.taskId, contextId: ctx.contextId, legacy }),
   });
 }
 
 // Note: `agenthub/self_evaluate` is not a JSON-RPC method. Gjallar sends
-// self-evaluation prompts via `message/send` (with intent flagged in
+// self-evaluation prompts via `SendMessage` / `message/send` (with intent flagged in
 // `metadata.gjallar.intent`). Without `evalLlm` the agent's main handler
 // processes the prompt, which is safe only for a model-only handler (no
 // tools, no paid APIs, no fixed pipeline): one that runs tools takes it for

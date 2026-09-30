@@ -1,7 +1,7 @@
 /**
  * SDK-side protocol models.
  *
- * The unified A2A contract (`POST /a2a` with method `message/send`) means
+ * The unified A2A contract (`POST /a2a` with method `SendMessage`) means
  * operators don't construct A2A envelopes by hand. The SDK does that for them.
  * What stays here is the small set of types operators actually touch:
  *
@@ -14,8 +14,8 @@
 /**
  * Invocation context passed to the invoke handler.
  *
- * Only `contextId` and `taskId` are populated by the SDK dispatcher.
- * Conversation history is bundled INTO the message text by Gjallar (see the
+ * The SDK dispatcher populates `contextId`, `taskId`, `messageId` when the
+ * caller sent one, and, on a continuation, `answers`. Conversation history is bundled INTO the message text by Gjallar (see the
  * `[CONVERSATION HISTORY]` block injected server-side), so operator handlers
  * don't need to manage per-conversation state.
  *
@@ -24,12 +24,20 @@
  * inside your handler. (There is no `id` property; this comment named one
  * until 0.23.0, mirroring the same error in the Python `models.py`.)
  *
- * `taskId` is the A2A `taskId` — unique to a single invocation, so it
- * identifies one turn rather than the conversation it belongs to.
+ * `taskId` is the A2A task id — unique to a single invocation, so it
+ * identifies one turn rather than the conversation it belongs to. On an A2A
+ * 1.0 first send the caller names none and the SDK mints it; a continuation
+ * carries the one this agent returned.
  */
 export interface AgentContext {
   contextId: string;
   taskId: string;
+  /**
+   * The caller's `messageId` for this message; absent when it sent none. A
+   * 1.0 invocation proof binds it (a first send has no task id to bind).
+   * Python's `ctx.message_id`, which is "" in that case.
+   */
+  messageId?: string;
   /**
    * Answers Gjallar attached on a continuation of a task this agent left in
    * `input-required` (see `needs.ts`), by field. Absent or empty on a first
@@ -82,7 +90,7 @@ export interface Capability {
 }
 
 /**
- * A2A message/send payload — the actual task-execution request.
+ * A2A send payload — the actual task-execution request.
  *
  * Convenience wrapper for the subset of A2A envelope fields most handlers
  * care about. The library's `/a2a` route unwraps the full JSON-RPC envelope

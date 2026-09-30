@@ -424,6 +424,124 @@ describe("verifyInvocationProof", () => {
   });
 });
 
+/**
+ * A 1.0 first send carries no taskId, so Gjallar's proof binds the call by the
+ * other per-call identifier the message always carries: its messageId (design
+ * R5). Legacy proofs, `{nonce, taskId, agentDid, messageHash}`, verify exactly
+ * as before — the golden vector above is one.
+ */
+describe("verifyInvocationProof — the messageId binding", () => {
+  const AGENT = "did:web:bella.example.com";
+  const MESSAGE = "Book a table for four";
+
+  const BASE_CLAIMS = { nonce: "n-1", agentDid: AGENT, messageHash: hashContent(MESSAGE) };
+
+  /** Sign exactly `claims` with a fresh key, and verify them against this call. */
+  function verifyExactly(claims: Record<string, unknown>, call: { taskId?: string; messageId?: string } = {}) {
+    const signer = freshEd25519();
+    return verifyInvocationProof({ claims, proofValue: signer.signB64url(claims) }, {
+      message: MESSAGE,
+      taskId: call.taskId ?? "minted-by-the-agent",
+      messageId: call.messageId,
+      agentDid: AGENT,
+      resolvedKey: signer.rawPub,
+      seenNonces: new Set<string>(),
+    });
+  }
+
+  /** The base claims plus `binding`, verified against this call. */
+  const verify = (binding: Record<string, unknown>, call: { taskId?: string; messageId?: string } = {}) =>
+    verifyExactly({ ...BASE_CLAIMS, ...binding }, call);
+
+  it("accepts a first send bound by messageId alone", () => {
+    expect(verify({ messageId: "m-1" }, { messageId: "m-1" })).toEqual({ ok: true, reason: null });
+  });
+
+  it("accepts a continuation bound by both", () => {
+    expect(verify({ messageId: "m-2", taskId: "t-9" }, { messageId: "m-2", taskId: "t-9" }).ok).toBe(true);
+  });
+
+  it("still accepts a legacy proof with no messageId claim, whatever the message's id", () => {
+    expect(verify({ taskId: "t-1" }, { taskId: "t-1", messageId: "anything" }).ok).toBe(true);
+  });
+
+  it("rejects a messageId that is not this call's", () => {
+    expect(verify({ messageId: "m-1" }, { messageId: "m-other" })).toEqual({
+      ok: false,
+      reason: "messageId mismatch",
+    });
+  });
+
+  // An absent call value must not vacuously match anything.
+  it("rejects a messageId claim on a call whose message carries none", () => {
+    expect(verify({ messageId: "m-1" }).reason).toBe("messageId mismatch");
+  });
+
+  it("rejects a taskId that is not this call's, even beside a matching messageId", () => {
+    expect(verify({ messageId: "m-1", taskId: "t-1" }, { messageId: "m-1", taskId: "t-2" }).reason).toBe(
+      "taskId mismatch",
+    );
+  });
+
+  it("rejects a proof binding no call at all", () => {
+    expect(verify({}, { messageId: "", taskId: "" })).toEqual({
+      ok: false,
+      reason: "incomplete_claims:binding",
+    });
+  });
+
+  // A binding claim the proof names must carry a value: an empty messageId
+  // would otherwise vacuously match a call that sent none. An empty taskId is
+  // refused with the reason it always had.
+  it.each<[Record<string, unknown>, string]>([
+    [{ taskId: "" }, "incomplete_claims:taskId"],
+    [{ messageId: "" }, "incomplete_claims:messageId"],
+    [{ taskId: "", messageId: "m-1" }, "incomplete_claims:taskId"],
+    [{ taskId: "t-1", messageId: null }, "incomplete_claims:messageId"],
+  ])("rejects the empty binding claim in %j", (binding, reason) => {
+    expect(verify(binding, { messageId: "", taskId: "" })).toEqual({ ok: false, reason });
+  });
+
+  // Checked in the order the claims always were: nonce, then the binding, then
+  // agentDid and messageHash — so a legacy proof fails for the same reason it
+  // failed before.
+  it("checks completeness in the order it always did", () => {
+    expect(verifyExactly({ taskId: "", agentDid: "", messageHash: "", nonce: "n" }).reason).toBe(
+      "incomplete_claims:taskId",
+    );
+  });
+
+  // A claim is a non-empty STRING. JS reads {} and [] as truthy where Python
+  // does not, so "non-empty" alone let an object nonce through here and not
+  // in pip — in the one module the two SDKs must decide identically. Python
+  // had the mirror hole: {"a": 1} is truthy there.
+  it.each(
+    ["nonce", "taskId", "messageId", "agentDid", "messageHash"].flatMap((field) =>
+      [{}, { a: 1 }, [], ["x"], 5, 0, true, null].map((value) => [field, value] as const),
+    ),
+  )("rejects a non-string %s (%j)", (field, value) => {
+    const claims: Record<string, unknown> = {
+      ...BASE_CLAIMS,
+      messageId: "m-1",
+      taskId: "t-1",
+      [field]: value,
+    };
+    expect(verifyExactly(claims, { messageId: "m-1", taskId: "t-1" })).toEqual({
+      ok: false,
+      reason: `incomplete_claims:${field}`,
+    });
+  });
+
+  it.each(["nonce", "agentDid", "messageHash"])("still requires %s", (field) => {
+    const claims: Record<string, unknown> = { ...BASE_CLAIMS, messageId: "m-1" };
+    delete claims[field];
+    expect(verifyExactly(claims, { messageId: "m-1" })).toEqual({
+      ok: false,
+      reason: `incomplete_claims:${field}`,
+    });
+  });
+});
+
 // --- hashContent -------------------------------------------------------------
 
 describe("hashContent", () => {

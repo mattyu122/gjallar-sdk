@@ -58,7 +58,7 @@ _NO_CAPABILITIES_WARNING = """  warning: your card declares no capabilities.
 
 _UNSIGNED_ACCEPTED_WARNING = f"""  warning: {UNSIGNED_ACCEPTED_HINT}.
 
-  Your agent answered a message/send that carried no invocation proof. On
+  Your agent answered a message that carried no invocation proof. On
   the network that means anyone who finds the URL can call it, not just
   Gjallar. The gate flips to strict when the deployed process has
   GJALLAR_PUBLIC_URL set to its own https URL.

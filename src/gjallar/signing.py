@@ -311,6 +311,13 @@ def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) ->
         return key
 
 
+# The claims that tie a proof to one call's id. A proof must carry at least
+# one; each one it carries must equal the call's value. Legacy proofs bind
+# taskId; an A2A 1.0 first send carries no taskId (the agent mints it), so the
+# network binds messageId there, and both on a 1.0 continuation.
+_BINDING_CLAIMS: tuple[str, ...] = ("taskId", "messageId")
+
+
 def verify_invocation_proof(
     proof: dict,
     *,
@@ -319,6 +326,7 @@ def verify_invocation_proof(
     agent_did: str,
     resolved_key: bytes,
     seen_nonces: set,
+    message_id: str | None = None,
 ) -> SignatureVerificationResult:
     """Verify an inbound ``invocationProof`` OFFLINE against Gjallar's CANONICAL
     key.
@@ -329,8 +337,10 @@ def verify_invocation_proof(
     a forgery hole — an attacker self-signs with their own key and embeds it.
     Here the signature is verified against ``resolved_key`` (fetched from the
     issuer's did.json), and any embedded key must EQUAL it. Then the proof is
-    bound to this exact call via messageHash / taskId / agentDid, and replayed
-    nonces are rejected.
+    bound to this exact call via messageHash / agentDid and the call's ids —
+    ``taskId`` and/or ``messageId``, whichever the proof carries, at least one
+    — and replayed nonces are rejected. ``message_id`` is the call's
+    ``message.messageId``.
     """
     if not _HAS_CRYPTO or Ed25519PublicKey is None:
         return SignatureVerificationResult(
@@ -358,21 +368,31 @@ def verify_invocation_proof(
     except Exception as exc:  # noqa: BLE001
         return SignatureVerificationResult(False, f"verify error: {exc}")
 
-    # Structural completeness — every binding field must be present and
-    # non-empty, and messageHash must be sha256-prefixed. Cheap defense-in-depth
-    # so a None/empty field can never enter the replay cache or vacuously
-    # "match" (e.g. a missing nonce becoming a single shared sentinel).
-    for field in ("nonce", "taskId", "agentDid", "messageHash"):
-        if not claims.get(field):
+    # Structural completeness — every required field a non-empty STRING, at
+    # least one binding id, and every binding id the proof names a non-empty
+    # string; messageHash must be sha256-prefixed. Cheap defense-in-depth so a
+    # None/empty field can never enter the replay cache or vacuously "match"
+    # (e.g. a missing nonce becoming a single shared sentinel, or an empty
+    # messageId matching a call that sent none). Gjallar signs only strings;
+    # "non-empty" alone let a truthy dict through here, and the npm port's
+    # JS truthiness let {} through there — the two must decide identically.
+    bindings = [field for field in _BINDING_CLAIMS if field in claims]
+    for field in ("nonce", *bindings, "agentDid", "messageHash"):
+        value = claims.get(field)
+        if not isinstance(value, str) or not value:
             return SignatureVerificationResult(False, f"incomplete_claims:{field}")
+    if not bindings:
+        return SignatureVerificationResult(False, "incomplete_claims:binding")
     if not str(claims["messageHash"]).startswith("sha256:"):
         return SignatureVerificationResult(False, "bad_messageHash_format")
 
     # Bind the proof to THIS call.
     if claims.get("messageHash") != _hash_content(message):
         return SignatureVerificationResult(False, "messageHash mismatch")
-    if claims.get("taskId") != task_id:
-        return SignatureVerificationResult(False, "taskId mismatch")
+    call_ids = {"taskId": task_id, "messageId": message_id}
+    for field in bindings:
+        if claims[field] != call_ids[field]:
+            return SignatureVerificationResult(False, f"{field} mismatch")
     if claims.get("agentDid") != agent_did:
         return SignatureVerificationResult(False, "agentDid mismatch")
 

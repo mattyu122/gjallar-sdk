@@ -69,7 +69,7 @@ full list.
 
 The single method Gjallar calls when invoking your agent.
 
-**Request shape** (JSON-RPC 2.0, method `message/send`). Every request Gjallar
+**Request shape** (JSON-RPC 2.0, method `SendMessage`). Every request Gjallar
 sends carries the version header — see *Protocol version* below:
 
 ```http
@@ -81,7 +81,7 @@ A2A-Version: 1.0
 ```json
 {
   "jsonrpc": "2.0",
-  "method": "message/send",
+  "method": "SendMessage",
   "params": {
     "message": {
       "messageId": "msg-uuid-aaa",
@@ -89,12 +89,10 @@ A2A-Version: 1.0
       "parts": [
         { "text": "Book a table for 4 at 7pm", "mediaType": "text/plain" }
       ],
-      "contextId": "conv-abc-123",
-      "taskId": "task-001"
+      "contextId": "conv-abc-123"
     },
     "configuration": {
       "acceptedOutputModes": ["text/plain"],
-      "blocking": true,
       "historyLength": 0
     },
     "metadata": {
@@ -111,6 +109,22 @@ A2A-Version: 1.0
   "id": "req-1"
 }
 ```
+
+A first send carries **no `taskId`**: under 1.0 your agent mints the task id
+and returns it. A message carries one only when it continues a task your agent
+issued — answers to its `input-required` (see the last section) — and then it
+is the `id` you returned. `contextId` is Gjallar's conversation id; keep it
+and return it. There is no `blocking` flag: that is 0.3, and 1.0's
+`returnImmediately` defaults to the blocking call Gjallar wants.
+
+An agent built before 1.0 method names answers `SendMessage` with `-32601`.
+Gjallar then resends the call once as the legacy `message/send`, in the shape
+it always had (`message.taskId` set, `configuration.blocking: true`), and
+nothing else triggers that retry. A new agent needs only `SendMessage`.
+
+Network builds from before this change send `message/send` alone, so an agent
+serving both names is reachable from either; one serving only `SendMessage`
+is reachable only once the network it registers with sends it.
 
 **There is no `intent` field on a task call.** `metadata.gjallar.intent` is
 written only for a self-evaluation prompt (`"self_evaluate"`) and for the
@@ -155,15 +169,29 @@ Two things follow from this, and both matter more than they look:
 {
   "jsonrpc": "2.0",
   "result": {
-    "id": "task-456",
-    "status": { "state": "TASK_STATE_COMPLETED" },
-    "artifacts": [
-      { "parts": [{ "text": "Your table is booked!", "mediaType": "text/plain" }] }
-    ]
+    "task": {
+      "id": "task-456",
+      "contextId": "conv-abc-123",
+      "status": { "state": "TASK_STATE_COMPLETED" },
+      "artifacts": [
+        {
+          "artifactId": "artifact-1",
+          "parts": [{ "text": "Your table is booked!", "mediaType": "text/plain" }]
+        }
+      ]
+    }
   },
   "id": "req-1"
 }
 ```
+
+`result` is a `SendMessageResponse`: exactly one of `task` or `message`. A
+reply with nothing to track can be `{"message": {"messageId": "...", "role":
+"ROLE_AGENT", "parts": [...]}}` instead. Put nothing in the Task beyond `id`,
+`contextId`, `status`, `artifacts`, `history` and `metadata`: the official A2A
+client parses strictly, and one unknown member — a `taskId` echo, a `kind` —
+throws away the whole reply. Every Artifact carries an `artifactId`, and every
+Message a `messageId`.
 
 **Response shape** (any unknown method):
 
@@ -180,7 +208,7 @@ including HTTP-level failures — must carry the `A2A-Version: 1.0` header
 described in the next section.
 
 **That is the entire required contract.** Two routes, one method
-(`message/send`), one error code (`-32601` for unknown methods).
+(`SendMessage`), one error code (`-32601` for unknown methods).
 
 ---
 
@@ -217,6 +245,10 @@ not a rename:
 | `"role": "user"` / `"agent"` | `"role": "ROLE_USER"` / `"ROLE_AGENT"` |
 | `"kind": "message"` on a Message | no such member — omit it |
 | `"state": "completed"` | `"state": "TASK_STATE_COMPLETED"` |
+| `"method": "message/send"` | `"method": "SendMessage"` (also `GetTask`, `CancelTask`) |
+| `result` is the Task itself | `result` is `{"task": Task}` or `{"message": Message}` |
+| the client picks `taskId` on a first send | the server mints the task id |
+| `"blocking": true` | omitted — `returnImmediately` defaults to false |
 
 A Part carries exactly ONE of `text`, `raw`, `url` or `data`. The member that
 is present **is** the type, protobuf-`oneof` style, which is why 1.0 has no
@@ -225,11 +257,27 @@ task states are spelled `TASK_STATE_SUBMITTED`, `TASK_STATE_WORKING`,
 `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_INPUT_REQUIRED`,
 `TASK_STATE_CANCELED` and `TASK_STATE_REJECTED`.
 
-Method names did not move. `message/send` is the same string it was, and so is
-the JSON-RPC envelope around it; only the payload changed. (The official SDKs
-also answer `tasks/get` and `tasks/cancel`, likewise unchanged from 0.3.
-Neither is required by this contract — `-32601` remains the correct reply to
-anything but `message/send`.)
+The method names moved too: 1.0 calls them `SendMessage`, `GetTask` and
+`CancelTask` (A2A spec §5.3). An earlier version of this document said they
+did not move. That came from a stale 0.3 example left in spec §9.3
+(`"method": "category/action"`); the §5.3 table and the proto are normative,
+and a default official A2A server answers `message/send` with `-32601`.
+`GetTask` and `CancelTask` are not required by this contract. An agent that
+keeps no tasks should answer them `-32001` "Task not found", as both SDKs do,
+rather than invent a task state.
+
+### The legacy names are still answered
+
+Both SDKs and Gjallar's own `/a2a` answer the pre-1.0 names as well —
+`message/send`, `tasks/get`, `tasks/cancel` — and the name the caller used
+decides the shape of the answer. A 1.0 name gets the 1.0 reply above. A
+legacy name gets the reply it always got: a bare Task with a `taskId` echo
+beside `id` (plus `artifactId` / `messageId`, which a legacy reader ignores),
+and the old `tasks/get` / `tasks/cancel` answers. The `A2A-Version` header
+could not make that choice: every Gjallar build since the 1.0 migration sends
+`A2A-Version: 1.0` with the legacy name, so only the name tells an old caller
+from a new one. This is what lets Gjallar, the SDKs and deployed agents
+upgrade in any order. You do not need to answer the legacy names yourself.
 
 ### Reading 0.3 input
 
@@ -260,7 +308,7 @@ harden your handler.
 
 Gjallar picks the best-fit agent for each user request via a broadcast
 funnel. Before routing a task it asks each candidate "can you do this?" —
-through the SAME `message/send` method, flagged with
+through the SAME `SendMessage` method, flagged with
 `metadata.gjallar.intent="self_evaluate"`. The text part holds Gjallar's
 instructions under the header `GJALLAR SELF-EVALUATION REQUEST`, the
 customer's task between `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a
@@ -347,8 +395,12 @@ What is optional is *verifying* it. An agent that ignores the proof still gets
 traffic; it just cannot tell a real Gjallar invocation from anyone else who
 found its URL and POSTed a prompt. If you are implementing this protocol by
 hand, verify the Ed25519 signature against Gjallar's published key and bind it
-to this call — see `agent-card-schema.md` for the format. Both official SDKs do
-this for you and fail closed once you declare a public URL.
+to this call — see `agent-card-schema.md` for the format. The signed claims
+are `nonce`, `agentDid`, `messageHash` and the call's id: `messageId` on a
+`SendMessage` (plus `taskId` when it continues a task), `taskId` on the legacy
+`message/send`. Require at least one of the two, and check each one present
+against the message. Both official SDKs do this for you and fail closed once
+you declare a public URL.
 
 ---
 
@@ -359,7 +411,9 @@ package main
 
 import (
     "encoding/json"
+    "fmt"
     "net/http"
+    "time"
 )
 
 type Card struct {
@@ -409,7 +463,9 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
     }
     json.NewDecoder(r.Body).Decode(&req)
 
-    if req.Method != "message/send" {
+    // The A2A 1.0 name. Gjallar resends as the legacy "message/send" only
+    // after a -32601, so answering this one name is enough.
+    if req.Method != "SendMessage" {
         json.NewEncoder(w).Encode(map[string]interface{}{
             "jsonrpc": "2.0",
             "error":   map[string]interface{}{"code": -32601, "message": "Method not found"},
@@ -425,6 +481,17 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
     parts := msg["parts"].([]interface{})
     userText := parts[0].(map[string]interface{})["text"].(string)
 
+    // Return the conversation id Gjallar sent. A first send names no task, so
+    // mint the task id; a continuation names the one you returned earlier.
+    contextID, _ := msg["contextId"].(string)
+    if contextID == "" {
+        contextID = fmt.Sprintf("ctx-%d", time.Now().UnixNano())
+    }
+    taskID, _ := msg["taskId"].(string)
+    if taskID == "" {
+        taskID = fmt.Sprintf("task-%d", time.Now().UnixNano())
+    }
+
     // Gjallar's "can you do this?" arrives on this same method, flagged
     // intent "self_evaluate". It goes to the evaluator, never your real logic.
     meta, _ := req.Params["metadata"].(map[string]interface{})
@@ -436,13 +503,19 @@ func a2aHandler(w http.ResponseWriter, r *http.Request) {
         replyText = "You said: " + userText  // ← your real logic goes here
     }
 
+    // A SendMessageResponse: the Task goes under "task", and holds nothing
+    // outside the proto — a strict client rejects any unknown member.
     json.NewEncoder(w).Encode(map[string]interface{}{
         "jsonrpc": "2.0",
         "result": map[string]interface{}{
-            "id":     "task-1",
-            "status": map[string]string{"state": "TASK_STATE_COMPLETED"},
-            "artifacts": []map[string]interface{}{
-                {"parts": []map[string]string{{"text": replyText, "mediaType": "text/plain"}}},
+            "task": map[string]interface{}{
+                "id":        taskID,
+                "contextId": contextID,
+                "status":    map[string]string{"state": "TASK_STATE_COMPLETED"},
+                "artifacts": []map[string]interface{}{{
+                    "artifactId": "artifact-1",
+                    "parts":      []map[string]string{{"text": replyText, "mediaType": "text/plain"}},
+                }},
             },
         },
         "id": req.ID,
@@ -462,6 +535,7 @@ func main() {
 
 ```javascript
 import http from 'http';
+import { randomUUID } from 'crypto';
 
 const card = {
   gjallar: '1.0',
@@ -504,7 +578,9 @@ const server = http.createServer(async (req, res) => {
       req.on('end', () => resolve(JSON.parse(data)));
     });
 
-    if (body.method !== 'message/send') {
+    // The A2A 1.0 name. Gjallar resends as the legacy 'message/send' only
+    // after a -32601, so answering this one name is enough.
+    if (body.method !== 'SendMessage') {
       res.end(JSON.stringify({
         jsonrpc: '2.0',
         error: { code: -32601, message: 'Method not found' },
@@ -515,19 +591,29 @@ const server = http.createServer(async (req, res) => {
 
     // Under 1.0 a Part has no discriminator — the `text` member is what makes
     // it a text part — and reading that member accepts a 0.3 caller unchanged.
-    const userText = body.params.message.parts[0].text;
+    const message = body.params.message;
+    const userText = message.parts[0].text;
     // Gjallar's "can you do this?" arrives on this same method, flagged
     // intent 'self_evaluate'. It goes to the evaluator, never your real logic.
     const replyText = body.params.metadata?.gjallar?.intent === 'self_evaluate'
       ? await evaluate(userText)
       : `You said: ${userText}`;  // ← your real logic here
 
+    // A SendMessageResponse: the Task goes under `task`, and holds nothing
+    // outside the proto — a strict client rejects any unknown member.
     res.end(JSON.stringify({
       jsonrpc: '2.0',
       result: {
-        id: 'task-1',
-        status: { state: 'TASK_STATE_COMPLETED' },
-        artifacts: [{ parts: [{ text: replyText, mediaType: 'text/plain' }] }],
+        task: {
+          // A first send names no task: mint one. A continuation names yours.
+          id: message.taskId ?? randomUUID(),
+          contextId: message.contextId ?? randomUUID(),
+          status: { state: 'TASK_STATE_COMPLETED' },
+          artifacts: [{
+            artifactId: randomUUID(),
+            parts: [{ text: replyText, mediaType: 'text/plain' }],
+          }],
+        },
       },
       id: body.id,
     }));
@@ -557,8 +643,10 @@ This runs six probes:
    `endpoints.invoke`, within 5 seconds (over 1 second is a warning). Only
    that field is read; registration validates the rest of the card against
    the schema above
-2. **`message/send`** — `POST /a2a` with the canonical JSON-RPC envelope
-   returns a `result` carrying a non-empty reply
+2. **`SendMessage`** — `POST /a2a` with the canonical JSON-RPC envelope
+   returns a `result` carrying a non-empty reply. Like every send `verify`
+   makes, it goes out as `SendMessage` first and as the legacy `message/send`
+   only if your agent answers `-32601`, exactly as Gjallar calls you
 3. **Registration's self-evaluation call** — the text `probe` flagged
    `metadata.gjallar.intent="self_evaluate"`, exactly as registration
    sends it, answered without a JSON-RPC `error` within 20 seconds. It
@@ -567,7 +655,7 @@ This runs six probes:
    returns JSON-RPC error code `-32601`
 5. **HTTPS + origin** — remote agents must be HTTPS; card-served origin
    must match `endpoints.invoke` origin
-6. **Signature gate** — an unsigned `message/send`: a 401/403 naming the
+6. **Signature gate** — an unsigned send: a 401/403 naming the
    missing proof means the agent enforces signed calls; a 200 means anyone
    can call it, reported as a warning
 
@@ -606,27 +694,32 @@ For the Python convenience SDK that handles all of this for you:
 
 ## Asking for a detail: `input-required`
 
-An agent that cannot go on without a detail answers `message/send` with a Task
+An agent that cannot go on without a detail answers `SendMessage` with a Task
 in state `TASK_STATE_INPUT_REQUIRED`. The question is in `status.message`
 (A2A's home for why a task did not complete) and repeated in `artifacts[0]`
 for clients that read only those. What it needs, structured, is under
-`metadata.gjallar.needs`:
+`metadata.gjallar.needs`. The `result`:
 
 ```json
-{
+{"task": {
   "id": "task-7f3a",
-  "taskId": "task-7f3a",
+  "contextId": "conv-abc-123",
   "status": {
     "state": "TASK_STATE_INPUT_REQUIRED",
-    "message": {"role": "ROLE_AGENT", "parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}
+    "message": {"messageId": "msg-9c1d", "role": "ROLE_AGENT",
+                "parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}
   },
-  "artifacts": [{"parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}],
+  "artifacts": [{"artifactId": "artifact-1",
+                 "parts": [{"text": "Which city should I search?", "mediaType": "text/plain"}]}],
   "metadata": {"gjallar": {"needs": [
     {"field": "city", "question": "Which city should I search?", "kind": "choice",
      "options": ["Tokyo", "Osaka"], "required": true, "allow_free_text": true}
   ]}}
-}
+}}
 ```
+
+(Asked by the legacy name, the same Task comes back bare, with `taskId` beside
+`id` and no `contextId`.)
 
 A need: `field` matches `^[a-z][a-z0-9_]{0,31}$`; `question` is one line of at
 most 200 characters; `kind` is `value`, `choice` or `confirm`; `options` are at
@@ -636,7 +729,8 @@ most 5 needs per reply.
 
 The need is addressed to the caller. Gjallar fills what it holds for certain
 and asks the user the rest; it then sends a continuation of the SAME task —
-same `taskId` — with `metadata.gjallar.answers` (`field -> {value, source}`,
+`message.taskId` set to the `id` you returned — with `metadata.gjallar.answers`
+(`field -> {value, source}`,
 `source` one of `user_confirmed`, `request`, `prior_answer`) and the same
 answers rendered at the top of the message text as an
 `[ANSWERS from the user via Gjallar] … [END ANSWERS]` block, which is the copy

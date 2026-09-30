@@ -222,10 +222,14 @@ export class SignatureGate {
       return;
     }
 
-    const taskId = ctx.agentContext !== null ? ctx.agentContext.taskId : "";
+    // The call's ids, which the proof's binding claims must equal: taskId
+    // (legacy proofs, and 1.0 continuations) and messageId (1.0 proofs).
+    const taskId = ctx.agentContext?.taskId ?? "";
+    const messageId = ctx.agentContext?.messageId ?? "";
     const res = verifyInvocationProof(proof as Record<string, unknown>, {
       message: ctx.message,
       taskId,
+      messageId,
       agentDid: this.agentDid(),
       resolvedKey: key,
       seenNonces: this.nonces,

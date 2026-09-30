@@ -12,7 +12,7 @@
  * Six checks:
  *
  *  1. card fetch
- *  2. `message/send` — unflagged, so it exercises the main handler only
+ *  2. a real message — unflagged, so it exercises the main handler only
  *  3. registration's self-evaluation call — the text `probe` flagged
  *     `intent=self_evaluate`, which reaches `evalLlm` (the main handler when
  *     none is registered). Graded as registration grades it, on registration's
@@ -20,7 +20,7 @@
  *     Unsigned, so a signed-only agent leaves it untested
  *  4. unknown method -> -32601
  *  5. HTTPS + card origin
- *  6. the signature gate — one deliberately UNSIGNED `message/send`: a 401/403
+ *  6. the signature gate — one deliberately UNSIGNED message: a 401/403
  *     whose body names `missing_proof` means the agent enforces the network's
  *     invocation proof (strict); the same status without that reason is
  *     something in front of the agent refusing everyone, a FAIL; a 200 means
@@ -29,6 +29,12 @@
  *     rung 2, so the probe gets rung 2's time budget, and a probe that gets no
  *     answer after the card was fetched is a WARN too — the card already
  *     proved the agent reachable, so "unreachable" would be false.
+ *
+ * Rungs 2, 3 and 6 send a message the way the network does
+ * (`a2aWire.postSendMessage`): the A2A 1.0 `SendMessage` first, and the legacy
+ * `message/send` only when the agent answers -32601 — an agent built before the
+ * 1.0 method names. Either way the reply is read after unwrapping 1.0's
+ * `{task}` / `{message}`.
  *
  * Removed in 0.20.0: the `--probes` section, which ran the operator's own
  * capability probes — their question, their answer key, their machine. Nothing
@@ -42,7 +48,13 @@
 
 import { randomUUID } from "node:crypto";
 
-import { buildMessageSendBody, versionHeaders } from "../a2aWire.js";
+import {
+  buildLegacyMessageSendBody,
+  buildSendMessageBody,
+  postSendMessage,
+  unwrapSendResult,
+  versionHeaders,
+} from "../a2aWire.js";
 import { ensureLogin } from "../account-gate.js";
 import {
   CARD_FAIL_S,
@@ -147,24 +159,33 @@ export interface GateProbe {
   readonly reason: string | null;
 }
 
+const UNSIGNED_PROBE = {
+  message: "verify signature gate probe",
+  messageId: "verify-unsigned-1",
+  rpcId: "verify-unsigned",
+} as const;
+
 /**
- * A `message/send` request carrying NO invocation proof.
+ * A `SendMessage` request carrying NO invocation proof.
  *
  * Distinct `id` / `messageId` from the smoke probe so a transcript (or a test
  * mock) can tell the two apart. Nothing about the body is what makes it
  * unsigned — the absence of `metadata.gjallar.invocationProof` is.
  */
 export function unsignedSendPayload(): Record<string, unknown> {
-  return buildMessageSendBody({
-    message: "verify signature gate probe",
-    taskId: "verify-unsigned-task",
-    messageId: "verify-unsigned-1",
-    rpcId: "verify-unsigned",
-  });
+  return buildSendMessageBody(UNSIGNED_PROBE);
+}
+
+/** The same probe as the legacy `message/send`, exactly as verify always sent
+ * it: the retry after an agent answered `SendMessage` -32601. */
+export function legacyUnsignedSendPayload(): Record<string, unknown> {
+  return buildLegacyMessageSendBody({ ...UNSIGNED_PROBE, taskId: "verify-unsigned-task" });
 }
 
 /**
- * POST one unsigned `message/send` to `base/a2a` and read the refusal.
+ * POST one unsigned send to `base/a2a` and read the refusal. An agent that
+ * predates the 1.0 method names answers -32601 before its gate runs, so the
+ * legacy retry is what reaches that agent's gate.
  *
  * A `status` of null means the agent could not be reached at all — that is
  * the card-fetch rung's finding, not this one's. `httpPost` is injectable so
@@ -176,19 +197,19 @@ export async function probeGate(
   httpPost: UnsignedProbePost = postJson,
 ): Promise<GateProbe> {
   try {
-    const resp = await httpPost(
-      `${stripTrailingSlashes(base)}/a2a`,
-      unsignedSendPayload(),
-      SEND_TIMEOUT_MS,
-      // Without this the probe introduces itself as a 0.3 client (an absent
-      // header MEANS 0.3), so a strict 1.0 agent could refuse it on VERSION
-      // grounds and we would read that refusal as its signature gate working.
-      // The two must stay distinguishable.
-      versionHeaders(),
-    );
-    // Read here, inside the try: httpx reads the whole body before `post`
-    // returns, so a body that breaks off is no response at all in Python.
-    return { status: resp.status, reason: gateReason(await resp.text()) };
+    // Both attempts carry `A2A-Version: 1.0`. Without it the probe introduces
+    // itself as a 0.3 client (an absent header MEANS 0.3), so a strict 1.0
+    // agent could refuse it on VERSION grounds and we would read that refusal
+    // as its signature gate working. The two must stay distinguishable.
+    //
+    // The body is read inside the try: httpx reads the whole body before
+    // `post` returns, so a body that breaks off is no response at all in Python.
+    const { reply, text } = await postSendMessage(httpPost, `${stripTrailingSlashes(base)}/a2a`, {
+      body: unsignedSendPayload(),
+      legacyBody: legacyUnsignedSendPayload,
+      timeoutMs: SEND_TIMEOUT_MS,
+    });
+    return { status: reply.status, reason: gateReason(text) };
   } catch {
     return { status: null, reason: null };
   }
@@ -249,22 +270,42 @@ export function signatureGateVerdict(
   return ["FAIL", `status ${status}`];
 }
 
+const SELF_EVALUATION_PROBE = {
+  message: "probe",
+  messageId: "probe",
+  rpcId: "probe",
+  gjallarMeta: { intent: "self_evaluate" },
+} as const;
+
 /**
  * Registration's self-evaluation call, built as registration builds it.
  *
  * gjallar-api's `_build_signed_invoke_probe` sends the literal text `probe`
- * flagged `intent=self_evaluate`, with message and JSON-RPC ids of `probe` and
- * a fresh uuid task id. This is that body minus the invocation proof, which
- * verify holds no key to make.
+ * flagged `intent=self_evaluate`, with message and JSON-RPC ids of `probe`:
+ * first as `SendMessage`, which names no task. This is that body minus the
+ * invocation proof, which verify holds no key to make.
  */
 export function selfEvaluationPayload(): Record<string, unknown> {
-  return buildMessageSendBody({
-    message: "probe",
-    taskId: randomUUID(),
-    messageId: "probe",
-    rpcId: "probe",
-    gjallarMeta: { intent: "self_evaluate" },
-  });
+  return buildSendMessageBody(SELF_EVALUATION_PROBE);
+}
+
+/** Registration's legacy `message/send` retry of the same call: a fresh uuid
+ * task id, as it always had. */
+export function legacySelfEvaluationPayload(): Record<string, unknown> {
+  return buildLegacyMessageSendBody({ ...SELF_EVALUATION_PROBE, taskId: randomUUID() });
+}
+
+const SMOKE_PROBE = { message: "verify smoke probe", messageId: "verify-1", rpcId: "verify-msg" } as const;
+
+/** Rung 2's unflagged message, as `SendMessage`. */
+export function smokePayload(): Record<string, unknown> {
+  return buildSendMessageBody(SMOKE_PROBE);
+}
+
+/** Rung 2's message as the legacy `message/send`, exactly as verify always
+ * sent it: the retry after a -32601. */
+export function legacySmokePayload(): Record<string, unknown> {
+  return buildLegacyMessageSendBody({ ...SMOKE_PROBE, taskId: "verify-task" });
 }
 
 /**
@@ -350,14 +391,15 @@ function joinedText(parts: unknown): string {
 }
 
 /**
- * Pull the agent's reply text out of an A2A `message/send` result.
+ * Pull the agent's reply text out of an A2A send result.
  *
- * Handles the A2A 1.0 artifact shape and the direct `{response: ...}` shape
- * the SDK's own server also accepts. Returns "" when neither carries text —
- * which is the case worth reporting, so it must not throw.
+ * Unwraps 1.0's `{task}` / `{message}` first, then handles the Task's artifact
+ * and status-message shapes, a Message's parts, and the direct
+ * `{response: ...}` shape the SDK's own server also accepts. Returns "" when
+ * none carries text — which is the case worth reporting, so it must not throw.
  */
 function extractReply(body: Record<string, unknown>): string {
-  const result = body["result"];
+  const result = unwrapSendResult(body["result"]);
   if (isDict(result)) {
     const artifacts = result["artifacts"];
     if (Array.isArray(artifacts) && isDict(artifacts[0])) {
@@ -371,6 +413,9 @@ function extractReply(body: Record<string, unknown>): string {
       const text = joinedText((status["message"] as Record<string, unknown>)["parts"]);
       if (text) return text;
     }
+    // A 1.0 agent may answer with a Message rather than a Task.
+    const messageText = joinedText(result["parts"]);
+    if (messageText) return messageText;
     if (typeof result["response"] === "string") return result["response"];
   }
   if (typeof body["response"] === "string") return body["response"];
@@ -439,21 +484,14 @@ async function probeCardFetch(
   }
 }
 
-/** Probe 2 — a real `message/send` round trip through the agent's handler. */
+/** Probe 2 — a real message round trip through the agent's handler. */
 async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void> {
   try {
-    const r = await postJson(
-      `${base}/a2a`,
-      buildMessageSendBody({
-        message: "verify smoke probe",
-        taskId: "verify-task",
-        messageId: "verify-1",
-        rpcId: "verify-msg",
-      }),
-      SEND_TIMEOUT_MS,
-      versionHeaders(),
-    );
-    const text = await r.text();
+    const { reply: r, text } = await postSendMessage(postJson, `${base}/a2a`, {
+      body: smokePayload(),
+      legacyBody: legacySmokePayload,
+      timeoutMs: SEND_TIMEOUT_MS,
+    });
     ctx.noteHtml404(r);
     if (refusedByOwnGate(r.status, text)) {
       // The agent named the missing signature, so this is its own gate doing
@@ -515,13 +553,11 @@ async function probeMessageSend(base: string, ctx: VerifyProbeCtx): Promise<void
  */
 async function probeSelfEvaluation(base: string, ctx: VerifyProbeCtx): Promise<void> {
   try {
-    const r = await postJson(
-      `${base}/a2a`,
-      selfEvaluationPayload(),
-      EVAL_TIMEOUT_MS,
-      versionHeaders(),
-    );
-    const text = await r.text();
+    const { reply: r, text } = await postSendMessage(postJson, `${base}/a2a`, {
+      body: selfEvaluationPayload(),
+      legacyBody: legacySelfEvaluationPayload,
+      timeoutMs: EVAL_TIMEOUT_MS,
+    });
     ctx.noteHtml404(r);
     const [status, detail] = selfEvaluationVerdict(r.status, text);
     ctx.emit(status, N_EVAL, detail);
@@ -655,7 +691,7 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   print();
   print(summaryLine(results));
   if (results.some(([s, name]) => s === "SKIP" && name === N_REPLY)) printNotTestedNote();
-  // When the card fetch and message/send both failed, the operator's agent
+  // When the card fetch and the real message both failed, the operator's agent
   // almost certainly isn't running at the URL they passed.
   const cardFailed = results.some(([s, name]) => s === "FAIL" && name.includes(N_CARD));
   const replyFailed = results.some(([s, name]) => s === "FAIL" && name === N_REPLY);

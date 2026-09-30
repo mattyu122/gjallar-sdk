@@ -44,7 +44,7 @@ export function printNotTestedNote(): void {
 }
 
 /**
- * Said when the card fetch and the message/send check BOTH failed: the
+ * Said when the card fetch and the real-message check BOTH failed: the
  * operator's agent almost certainly isn't running at the URL they passed, so
  * print an actionable hint instead of leaving them to puzzle out the trace.
  *

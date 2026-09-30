@@ -70,7 +70,7 @@ export const NO_CAPABILITIES_WARNING = `  warning: your card declares no capabil
 
 export const UNSIGNED_ACCEPTED_WARNING = `  warning: ${UNSIGNED_ACCEPTED_HINT}.
 
-  Your agent answered a message/send that carried no invocation proof. On
+  Your agent answered a message that carried no invocation proof. On
   the network that means anyone who finds the URL can call it, not just
   Gjallar. The gate flips to strict when the deployed process has
   GJALLAR_PUBLIC_URL set to its own https URL.
@@ -128,7 +128,7 @@ async function authHeaders(): Promise<Record<string, string> | null> {
  * all and has already said so.
  *
  * `unsignedProbeStatus` is the HTTP status the agent gave one UNSIGNED
- * `message/send`, gathered by the caller (see `unsignedProbeStatus()`). `200`
+ * send, gathered by the caller (see `unsignedProbeStatus()`). `200`
  * earns the same kind of WARNING: the agent will answer callers who proved
  * nothing. Any other value (a rejection, an unreachable agent, or `null` when
  * the caller skipped the probe) says nothing publish needs to repeat.

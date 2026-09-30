@@ -1,9 +1,9 @@
 /**
  * Signature verification for inbound Gjallar calls.
  *
- * External agents receive `/a2a` requests from the Gjallar network — both
- * `message/send` task invocations and `agenthub/self_evaluate` confidence
- * probes share the one endpoint via JSON-RPC method dispatch. Without
+ * External agents receive `/a2a` requests from the Gjallar network — tasks
+ * and Gjallar's self-evaluation question alike arrive as `SendMessage` (or,
+ * from a pre-1.0-names build, `message/send`) on the one endpoint. Without
  * signature verification, agents have no way to tell a real Gjallar broadcast
  * from an attacker forging a request to harvest their LLM budget.
  *
@@ -375,11 +375,23 @@ export interface NonceStoreLike {
 
 export interface VerifyInvocationProofOptions {
   readonly message: string;
+  /** The call's task id: `message.taskId`, or the one the agent minted. */
   readonly taskId: string;
+  /** The call's `message.messageId` — what a 1.0 first send's proof binds. */
+  readonly messageId?: string | null;
   readonly agentDid: string;
   readonly resolvedKey: Uint8Array;
   readonly seenNonces: NonceStoreLike;
 }
+
+/**
+ * The claims that tie a proof to one call's id. A proof must carry at least
+ * one; each one it carries must equal the call's value. Legacy proofs bind
+ * taskId; an A2A 1.0 first send carries no taskId (the agent mints it), so the
+ * network binds messageId there, and both on a 1.0 continuation.
+ */
+const BINDING_CLAIMS = ["taskId", "messageId"] as const;
+type BindingClaim = (typeof BINDING_CLAIMS)[number];
 
 /** SPKI DER prefix for a raw 32-byte Ed25519 public key (RFC 8410). */
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -397,15 +409,20 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * a forgery hole — an attacker self-signs with their own key and embeds it.
  * Here the signature is verified against `resolvedKey` (fetched from the
  * issuer's did.json), and any embedded key must EQUAL it. Then the proof is
- * bound to this exact call via messageHash / taskId / agentDid, and replayed
- * nonces are rejected.
+ * bound to this exact call via messageHash / agentDid and its binding claims,
+ * and replayed nonces are rejected.
+ *
+ * Binding claims: a legacy proof binds `taskId`; a 1.0 proof binds
+ * `messageId`, plus `taskId` on a continuation — a 1.0 first send carries no
+ * task id to bind. At least one must be present, and every one present must
+ * be this call's.
  */
 export function verifyInvocationProof(
   proof: Record<string, unknown>,
   opts: VerifyInvocationProofOptions,
 ): SignatureVerificationResult {
   // Python gates on `_HAS_CRYPTO` here; node:crypto always has Ed25519 — N/A.
-  const { message, taskId, agentDid, resolvedKey, seenNonces } = opts;
+  const { message, taskId, messageId, agentDid, resolvedKey, seenNonces } = opts;
 
   const claims = proof["claims"];
   const sigB64 = proof["proofValue"];
@@ -444,14 +461,24 @@ export function verifyInvocationProof(
     return fail(`verify error: ${exc instanceof Error ? exc.message : String(exc)}`);
   }
 
-  // Structural completeness — every binding field must be present and
-  // non-empty, and messageHash must be sha256-prefixed. Cheap defense-in-depth
-  // so a null/empty field can never enter the replay cache or vacuously
-  // "match" (e.g. a missing nonce becoming a single shared sentinel).
-  for (const field of ["nonce", "taskId", "agentDid", "messageHash"] as const) {
-    if (!claims[field]) {
+  // Structural completeness — every required field a non-empty STRING, at
+  // least one binding id, and every binding id the proof names a non-empty
+  // string; messageHash must be sha256-prefixed. Cheap defense-in-depth so a
+  // null/empty field can never enter the replay cache or vacuously "match"
+  // (e.g. a missing nonce becoming a single shared sentinel, or an empty
+  // messageId matching a call that sent none). A binding claim is present by
+  // its KEY, so a legacy proof fails for exactly the reason it always did.
+  // Gjallar signs only strings; JS truthiness alone let {} and [] through
+  // here where pip refused them — the two must decide identically.
+  const bindings = BINDING_CLAIMS.filter((field) => Object.hasOwn(claims, field));
+  for (const field of ["nonce", ...bindings, "agentDid", "messageHash"]) {
+    const value = claims[field];
+    if (typeof value !== "string" || value === "") {
       return fail(`incomplete_claims:${field}`);
     }
+  }
+  if (bindings.length === 0) {
+    return fail("incomplete_claims:binding");
   }
   if (!String(claims["messageHash"]).startsWith("sha256:")) {
     return fail("bad_messageHash_format");
@@ -461,8 +488,11 @@ export function verifyInvocationProof(
   if (claims["messageHash"] !== hashContent(message)) {
     return fail("messageHash mismatch");
   }
-  if (claims["taskId"] !== taskId) {
-    return fail("taskId mismatch");
+  const callIds: Record<BindingClaim, string | null | undefined> = { taskId, messageId };
+  for (const field of bindings) {
+    if (claims[field] !== callIds[field]) {
+      return fail(`${field} mismatch`);
+    }
   }
   if (claims["agentDid"] !== agentDid) {
     return fail("agentDid mismatch");

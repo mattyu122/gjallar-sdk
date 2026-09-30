@@ -3,7 +3,7 @@
  * `evalLlm`.
  *
  * Before Gjallar routes a task it asks each candidate agent whether it can do
- * it: a `message/send` flagged `metadata.gjallar.intent="self_evaluate"` whose
+ * it: a `SendMessage` flagged `metadata.gjallar.intent="self_evaluate"` whose
  * text holds Gjallar's instructions, the customer's task between two markers,
  * a quotation of the agent's own card, and the JSON to answer in. Without an
  * `evalLlm` that question reaches the agent's normal handler. That is safe

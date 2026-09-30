@@ -18,7 +18,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildMessageSendBody } from "../src/a2aWire.js";
+import { buildLegacyMessageSendBody, buildSendMessageBody } from "../src/a2aWire.js";
 import type { GjallarAgent } from "../src/agent.js";
 import {
   EVAL_TIMEOUT_MS,
@@ -27,6 +27,8 @@ import {
   UNSIGNED_ACCEPTED_HINT,
   UNSIGNED_TIMED_OUT_HINT,
   cmdVerify,
+  legacySelfEvaluationPayload,
+  legacyUnsignedSendPayload,
   probeGate,
   probeUnsignedSend,
   selfEvaluationPayload,
@@ -137,7 +139,7 @@ const MISSING_PROOF_REFUSAL = {
 };
 
 describe("probeUnsignedSend", () => {
-  it("POSTs one message/send with no invocation proof and returns the status", async () => {
+  it("POSTs one SendMessage with no invocation proof and returns the status", async () => {
     const calls: Array<[string, Record<string, unknown>, number]> = [];
     const status = await probeUnsignedSend("https://a.example.com/", async (url, body, t) => {
       calls.push([url, body, t]);
@@ -148,7 +150,9 @@ describe("probeUnsignedSend", () => {
     const [url, body, timeout] = calls[0]!;
     expect(url).toBe("https://a.example.com/a2a");
     expect(body).toEqual(unsignedSendPayload());
-    expect(body["method"]).toBe("message/send");
+    expect(body["method"]).toBe("SendMessage");
+    // A first send names no task: task ids are the agent's.
+    expect("taskId" in (body["params"] as Record<string, Record<string, unknown>>)["message"]!).toBe(false);
     expect(JSON.stringify(body)).not.toContain("invocationProof");
     // Same transport budget as the message/send rung: on a warn-mode agent the
     // unsigned call reaches the same brain, so a tighter budget here would fail
@@ -157,11 +161,22 @@ describe("probeUnsignedSend", () => {
     expect(SEND_TIMEOUT_MS).toBe(30_000);
   });
 
-  it("uses ids distinct from the smoke probe so transcripts can tell them apart", () => {
-    const payload = unsignedSendPayload();
-    expect(payload["id"]).not.toBe("verify-msg");
+  it.each([[unsignedSendPayload], [legacyUnsignedSendPayload]])("uses ids distinct from the smoke probe so transcripts can tell them apart (%o)", (build) => {
+    const payload = build();
+    expect(payload["id"]).toBe("verify-unsigned");
     const message = (payload["params"] as Record<string, Record<string, unknown>>)["message"]!;
     expect(message["messageId"]).not.toBe("verify-1");
+  });
+
+  it("builds the legacy body exactly as before, for the retry", () => {
+    expect(legacyUnsignedSendPayload()).toEqual(
+      buildLegacyMessageSendBody({
+        message: "verify signature gate probe",
+        taskId: "verify-unsigned-task",
+        messageId: "verify-unsigned-1",
+        rpcId: "verify-unsigned",
+      }),
+    );
   });
 
   it("returns null instead of throwing when the agent is unreachable", async () => {
@@ -169,6 +184,65 @@ describe("probeUnsignedSend", () => {
       throw new TypeError("fetch failed");
     });
     expect(status).toBeNull();
+  });
+});
+
+/**
+ * An agent built before the 1.0 method names answers `SendMessage` with -32601
+ * before any guard runs, so its signature gate is only reachable under the
+ * legacy name. Without the retry, every old strict agent would read as
+ * "something in front of the agent refused us".
+ */
+describe("probeGate — agents that predate the 1.0 method names", () => {
+  const METHOD_NOT_FOUND = { jsonrpc: "2.0", id: "verify-unsigned", error: { code: -32601, message: "Method not found: SendMessage" } };
+
+  it("re-sends under the legacy name after -32601, and reads the old gate's refusal", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const probe = await probeGate("https://a.example.com", async (_url, body) => {
+      sent.push(body);
+      return body["method"] === "SendMessage"
+        ? jsonResponse(200, METHOD_NOT_FOUND)
+        : jsonResponse(401, MISSING_PROOF_REFUSAL);
+    });
+    expect(probe).toEqual({ status: 401, reason: "missing_proof" });
+    expect(sent.map((b) => b["method"])).toEqual(["SendMessage", "message/send"]);
+    expect(sent[1]).toEqual(legacyUnsignedSendPayload());
+  });
+
+  it("sends the legacy retry as a 1.0 client too", async () => {
+    const headers: Array<Record<string, string> | undefined> = [];
+    await probeGate("https://a.example.com", async (_url, body, _t, extra) => {
+      headers.push(extra);
+      return body["method"] === "SendMessage" ? jsonResponse(200, METHOD_NOT_FOUND) : jsonResponse(401, MISSING_PROOF_REFUSAL);
+    });
+    expect(headers).toEqual([{ "A2A-Version": "1.0" }, { "A2A-Version": "1.0" }]);
+  });
+
+  // -32601 alone means "never dispatched". Anything else may have run the
+  // work, so re-sending it could run it twice.
+  it.each<[string, () => Response]>([
+    ["another JSON-RPC error", () => jsonResponse(200, { jsonrpc: "2.0", id: "x", error: { code: -32001, message: "no" } })],
+    ["a result", () => jsonResponse(200, { jsonrpc: "2.0", id: "x", result: {} })],
+    ["a 404 page", () => new Response("<html>404</html>", { status: 404 })],
+    ["a non-JSON 200", () => new Response("OK", { status: 200 })],
+    ["-32601 spelled as a string", () => jsonResponse(200, { error: { code: "-32601" } })],
+  ])("does not retry on %s", async (_what, reply) => {
+    let calls = 0;
+    await probeGate("https://a.example.com", async () => {
+      calls += 1;
+      return reply();
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("retries once at most", async () => {
+    let calls = 0;
+    const probe = await probeGate("https://a.example.com", async () => {
+      calls += 1;
+      return jsonResponse(200, METHOD_NOT_FOUND);
+    });
+    expect(calls).toBe(2);
+    expect(probe).toEqual({ status: 200, reason: null });
   });
 });
 
@@ -374,12 +448,11 @@ const rpcReply = (member: Record<string, unknown>): string =>
 describe("selfEvaluationPayload", () => {
   it("is registration's probe body without the proof", () => {
     const payload = selfEvaluationPayload();
-    const message = (payload["params"] as Record<string, Record<string, unknown>>)["message"]!;
-    // What registration's _build_signed_invoke_probe sends, minus the signature.
+    // What registration's probe sends first, minus the signature: a 1.0 first
+    // send, which names no task.
     expect(payload).toEqual(
-      buildMessageSendBody({
+      buildSendMessageBody({
         message: "probe",
-        taskId: String(message["taskId"]),
         messageId: "probe",
         rpcId: "probe",
         gjallarMeta: { intent: "self_evaluate" },
@@ -388,10 +461,24 @@ describe("selfEvaluationPayload", () => {
     expect(JSON.stringify(payload)).not.toContain("invocationProof");
   });
 
-  it("mints a fresh task id per call, like registration", () => {
+  it("is registration's legacy probe body for the retry", () => {
+    const payload = legacySelfEvaluationPayload();
+    const message = (payload["params"] as Record<string, Record<string, unknown>>)["message"]!;
+    expect(payload).toEqual(
+      buildLegacyMessageSendBody({
+        message: "probe",
+        taskId: String(message["taskId"]),
+        messageId: "probe",
+        rpcId: "probe",
+        gjallarMeta: { intent: "self_evaluate" },
+      }),
+    );
+  });
+
+  it("mints a fresh task id per legacy call, like registration", () => {
     const taskId = (): string =>
       String(
-        (selfEvaluationPayload()["params"] as Record<string, Record<string, unknown>>)["message"]![
+        (legacySelfEvaluationPayload()["params"] as Record<string, Record<string, unknown>>)["message"]![
           "taskId"
         ],
       );
@@ -589,5 +676,78 @@ describe("cmdVerify — self-evaluation rung against a real agent", () => {
     expect(evaluated).toEqual([]); // the gate turned the unsigned probe away before evalLlm
     expect(stdout()).toContain("2 not tested");
     expect(rc).toBe(0);
+  });
+});
+
+/**
+ * Which dialect verify speaks to which agent (design R2). An agent on this
+ * SDK answers `SendMessage`, so verify never needs the legacy name for it; an
+ * agent that predates the 1.0 names is reached through the retry, rung by
+ * rung, and grades exactly as it did before.
+ */
+describe("cmdVerify — the 1.0 method names", () => {
+  /** Record the JSON-RPC method of every /a2a request verify makes. */
+  function recordMethods(): string[] {
+    const methods: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", ((input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/a2a")) methods.push(String(JSON.parse(String(init?.body))["method"]));
+      return realFetch(input, init);
+    }) as typeof fetch);
+    return methods;
+  }
+
+  it("reaches an agent on this SDK in the 1.0 dialect only, and passes it", async () => {
+    const methods = recordMethods();
+    const agent = buildAgent({ name: "Bella", capabilities: ["reservations"], handler: () => "a table for four" });
+    const rc = await verifyAgainst(agent);
+    expect(stdout()).toContain("[PASS] replies to a real message");
+    expect(stdout()).toContain(`[PASS] ${EVAL_NAME}`);
+    expect(methods).toEqual(["SendMessage", "SendMessage", "nonexistent/foo", "SendMessage"]);
+    expect(rc).toBe(0);
+  });
+
+  it("reaches an agent that predates the 1.0 names through the legacy retry", async () => {
+    const sent: string[] = [];
+    const stub = agentStub("https://bella.example.com", 401);
+    vi.stubGlobal("fetch", (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/a2a")) {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        sent.push(`${String(body["id"])} ${String(body["method"])}`);
+      }
+      return stub(input, init);
+    }) as typeof fetch);
+    const rc = await cmdVerify({ url: "https://bella.example.com" });
+    expect(sent).toEqual([
+      "verify-msg SendMessage",
+      "verify-msg message/send",
+      "probe SendMessage",
+      "probe message/send",
+      "verify-unk nonexistent/foo",
+      // The stub's gate refuses its unsigned probe whatever the method, as a
+      // 1.0 agent's does, so no retry is needed to see it.
+      "verify-unsigned SendMessage",
+    ]);
+    expect(stdout()).toContain("[PASS] replies to a real message");
+    expect(stdout()).toContain("[PASS] who can call your agent");
+    expect(rc).toBe(0);
+  });
+
+  /** The official a2a-sdk's `msg:` branch: SendMessageResponse's message arm. */
+  it("reads a reply the agent sent as a wrapped Message", async () => {
+    const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: "https://bella.example.com/a2a" } };
+    vi.stubGlobal("fetch", (async (input: string | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body["id"] === "verify-unsigned") return jsonResponse(401, MISSING_PROOF_REFUSAL);
+      return jsonResponse(200, {
+        jsonrpc: "2.0",
+        id: body["id"],
+        result: { message: { messageId: "m", role: "ROLE_AGENT", parts: [{ text: "hello" }] } },
+      });
+    }) as typeof fetch);
+    await cmdVerify({ url: "https://bella.example.com" });
+    expect(lineFor("replies to a real message")).toContain("[PASS] replies to a real message");
+    expect(lineFor("replies to a real message")).toContain("(5 chars back)");
   });
 });

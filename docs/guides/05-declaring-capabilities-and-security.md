@@ -182,7 +182,9 @@ you can correlate a `401`/`413`/`429` with the log line that caused it.
 The Gjallar network signs every call. The SDK verifies that signature **offline**
 against Gjallar's canonical key (resolved from `did:web:gjallarai.com`'s
 `/.well-known/did.json`), binds the proof to *this* call
-(`messageHash`/`taskId`/`agentDid`), and rejects replayed nonces. An attacker who
+(`messageHash`/`agentDid`, plus the message's `messageId` on an A2A 1.0
+`SendMessage` or its `taskId` on the legacy `message/send`), and rejects
+replayed nonces. An attacker who
 finds your URL and POSTs an arbitrary prompt is rejected with `401` before your
 LLM spends a token.
 
