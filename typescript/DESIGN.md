@@ -205,7 +205,7 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8 and `/a2a` body depth 2026-09-30)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -511,6 +511,31 @@ These are intentional and do not affect conformant Gjallar traffic:
   `null` with a `TypeError` naming `null` where Python's names `None`. A
   JavaScript number cannot tell `3.0` from `3`, so Python accepts an integral
   float for the integer fields too.
+
+- **The credentials file is the same JSON, not the same bytes.** Both SDKs
+  write `credentials.json` with the same five keys in the same order,
+  indented by two, and each reads the other's, so `gjallar login` from either
+  signs in the other. The bytes differ in four ways:
+  - npm ends the file with a newline; pip does not.
+  - pip writes in text mode, so on Windows its lines end in CRLF; npm's end
+    in LF everywhere.
+  - `expires_at` is pip's `datetime.isoformat()`: six fraction digits, or
+    none on a whole second. A JavaScript `Date` holds milliseconds, so npm
+    always writes three. The server sends microseconds, and npm drops the
+    last three when it reads the reply, not only when it writes the file.
+    pip would also keep an offset other than UTC; npm writes UTC. The server
+    sends UTC.
+  - pip escapes a non-ASCII email (`json.dumps`'s `ensure_ascii`); npm writes
+    it as UTF-8.
+
+  Only the two SDKs read this file, and each reads all four: JSON ignores the
+  whitespace, and both parse either timestamp and either spelling of the
+  email. Matching the bytes would change the file every pip user has
+  (milliseconds, UTC, `ensure_ascii=False`, a newline, `newline="\n"`) for a
+  file nothing compares byte for byte. `../tests/vectors/credentials.json`
+  pins the difference: `tests/auth.test.ts` and `../tests/test_auth.py`
+  replay it, each SDK writing its own bytes (pip's in LF and in CRLF) and
+  reading the other's (npm reads pip's in both).
 
 ### Concurrency model (server.py port note)
 Python bounds a threadpool; Node is a single-threaded event loop, so the

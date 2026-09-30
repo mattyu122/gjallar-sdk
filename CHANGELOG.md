@@ -450,6 +450,34 @@ it finds. To add the evaluator to yours, write a fresh copy beside it with
 `gjallar init --framework <yours> --out gjallar_deploy.new.py` and move `ask`
 and the `eval_llm` line across. The Google ADK guide shows the ADK version.
 
+**Other users on your machine can no longer read your login token.** pip's
+`gjallar login` (and every silent token refresh) created the credentials
+directory readable by everyone (0755) and wrote the token into a file
+everyone could read (0644) until it was tightened a moment later; another
+user who opened the file in that moment kept it open and could read the
+token. npm already created both owner-only. Both SDKs also wrote a new token
+into a `.tmp` file that a crashed earlier save had left behind, so a reader
+already holding that leftover open saw the new token; both now always write
+into a new file. In both SDKs the directory, and any directory created above
+it, is now 0700, an existing one is tightened to 0700, and the token file is
+0600 from the moment it exists. A filesystem that refuses to change modes no
+longer makes pip's `gjallar login` fail after the server has issued the
+token: the refusal is logged at debug level, as npm already did. A
+credentials file saved by an earlier pip was already 0600; only its
+directory stays 0755 until your next login or refresh, and `chmod 700
+~/.config/gjallar` tightens it now.
+
+**The credentials file is documented as the same JSON, not the same bytes.**
+npm's `auth.ts` said the file `gjallar login` writes was byte-compatible with
+pip's; it is not. npm ends it with a newline and pip does not, pip's lines end
+in CRLF on Windows, `expires_at` carries six fraction digits (or none) from pip
+and always three from npm, and pip escapes a non-ASCII email where npm writes
+UTF-8. Each SDK reads the other's file, so a login from either still signs in
+the other, and nothing changes on disk or on the wire. The difference is now
+an accepted deviation of the port, and a shared test vector
+(`tests/vectors/credentials.json`) pins what each SDK writes and that each
+reads the other's, Windows line endings included.
+
 The templates change nothing on the wire. The blocks below do.
 
 **A body nested too deep for Python's JSON decoder is a 400, not a 500.**

@@ -1,9 +1,11 @@
 /**
  * SDK device-code authentication (RFC 8628).
  *
- * Port of the Python SDK's `auth.py`. The credentials file is byte-compatible
- * with the Python CLI's — same path, same JSON keys — so `gjallar login` from
- * either SDK authenticates the other.
+ * Port of the Python SDK's `auth.py`. The credentials file is interchangeable
+ * with the Python CLI's — same path, same JSON keys and values — so
+ * `gjallar login` from either SDK authenticates the other. The bytes differ
+ * (DESIGN.md, "Accepted deviations"); the repo's
+ * `tests/vectors/credentials.json` pins what each SDK writes and reads.
  *
  * Stored at `$XDG_CONFIG_HOME/gjallar/credentials.json` (defaults to
  * `~/.config/gjallar/credentials.json`). Directory mode 0700, file mode 0600 —
@@ -176,8 +178,9 @@ function parseIsoDate(raw: unknown): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-/** Python's `datetime.isoformat()` for an aware UTC datetime: `+00:00`, not
- * `Z`. Written that way so the Python CLI reads back what we wrote. */
+/** UTC with the offset Python's `datetime.isoformat()` writes: `+00:00`, not
+ * `Z`. The fraction is not Python's — always three digits here, six or none
+ * there; each SDK reads the other's (DESIGN.md, "Accepted deviations"). */
 function isoWithOffset(date: Date): string {
   return date.toISOString().replace(/Z$/, "+00:00");
 }
@@ -244,7 +247,8 @@ export function loadToken(): AuthToken | null {
  *
  * Atomic: write a sibling `.tmp`, chmod it, then rename over the target — a
  * crash mid-write can never leave a truncated or world-readable credentials
- * file in place.
+ * file in place. The `.tmp` is a new file, created 0600: a reader who opened
+ * a leftover `.tmp` while it was readable keeps the handle.
  */
 export function saveToken(token: AuthToken): void {
   const dir = credentialsDir();
@@ -262,9 +266,12 @@ export function saveToken(token: AuthToken): void {
     email: token.email,
   };
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-  // writeFileSync's `mode` applies only when it creates the file; a leftover
-  // tmp from a crashed run keeps its old mode without this.
+  // A crashed run may have left a .tmp that others can read and may hold
+  // open; the token goes into a new file ("wx"), never into that one. "wx"
+  // also refuses a symlink planted at the .tmp's name.
+  rmSync(tmp, { force: true });
+  writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  // writeFileSync's `mode` is masked by the umask; chmod makes it exactly 0600.
   chmodQuiet(tmp, 0o600);
   renameSync(tmp, path);
   chmodQuiet(path, 0o600);

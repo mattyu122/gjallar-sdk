@@ -35,3 +35,14 @@ step, plus the policy validation messages and the exact decline bytes. Both
 it, so the two SDKs cannot drift on any of them. Written by hand from the
 spec (`docs/superpowers/specs/2026-09-29-task-health-decline-design.md`), not
 produced by either implementation.
+
+## `credentials.json`
+
+The file `gjallar login` writes, which each SDK must read from the other. The
+two write the same JSON but not the same bytes — a trailing newline, CRLF from
+pip on Windows, the digits of `expires_at`'s fraction, and how a non-ASCII
+email is spelled (`typescript/DESIGN.md`, "Accepted deviations"). Each case is
+what the server sends, the exact bytes each SDK writes from it, and what each
+reads back from the other's. `tests/test_auth.py` and
+`typescript/tests/auth.test.ts` replay it. Written by hand from the two
+writers, and checked against the bytes each wrote on 2026-09-30.

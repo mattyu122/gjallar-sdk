@@ -1,8 +1,9 @@
 """SDK device-code authentication (RFC 8628).
 
 Stores token at ``$XDG_CONFIG_HOME/gjallar/credentials.json`` (defaults
-to ``~/.config/gjallar/credentials.json``). Mode 0600 — only the owner
-can read.
+to ``~/.config/gjallar/credentials.json``). Directory mode 0700, file mode
+0600 — only the owner can read it. It holds a bearer token; the modes are a
+security requirement, not a nicety.
 
 Public API:
   - device_login() -> AuthToken             — full interactive flow
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import platform
 import socket
@@ -35,6 +37,8 @@ DEFAULT_POLL_INTERVAL_S: Final = 2.0
 DEFAULT_DEVICE_TTL_S: Final = 600  # server gives 10 min
 REFRESH_LEAD_S: Final = 24 * 3600  # refresh if <1 day from expiry
 HTTP_TIMEOUT_S: Final = 10.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,36 @@ def _credentials_dir() -> Path:
 
 def _credentials_path() -> Path:
     return _credentials_dir() / "credentials.json"
+
+
+def _make_private_dirs(directory: Path) -> None:
+    """Create ``directory`` and any missing parent, each with mode 0700.
+
+    ``mkdir(parents=True, mode=...)`` gives the mode to the last directory
+    only; Node's recursive ``mkdirSync`` gives it to every directory it
+    creates, so the npm SDK makes even a missing ``~/.config`` 0700.
+    """
+    missing = []
+    for candidate in (directory, *directory.parents):
+        if candidate.is_dir():
+            break
+        missing.append(candidate)
+    for candidate in reversed(missing):
+        candidate.mkdir(mode=0o700, exist_ok=True)
+
+
+def _chmod_quietly(path: Path, mode: int) -> None:
+    """``chmod`` that no-ops where the platform has no POSIX modes.
+
+    Some filesystems refuse it. By then the server has issued the token, so
+    raising would lose it; the refusal is logged instead.
+    """
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(path, mode)
+    except OSError as exc:
+        logger.debug("could not chmod %s: %s: %s", path, type(exc).__name__, exc)
 
 
 def _api_base() -> str:
@@ -187,9 +221,20 @@ def load_token() -> AuthToken | None:
 
 
 def save_token(token: AuthToken) -> None:
-    """Persist token with mode 0600. Atomic write via .tmp + os.replace()."""
+    """Persist the token with directory mode 0700 and file mode 0600.
+
+    Atomic: write a sibling ``.tmp``, then ``os.replace()`` it over the
+    target. The ``.tmp`` is a new file, created 0600: a file written first and
+    tightened after is readable by every local user for a moment, and one who
+    opens it then keeps the handle — so does one who opened a leftover ``.tmp``.
+    """
+    directory = _credentials_dir()
     path = _credentials_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _make_private_dirs(directory)
+    # mkdir's mode is masked by the umask, and the directory may predate this
+    # call — chmod is what actually guarantees 0700.
+    _chmod_quietly(directory, 0o700)
+
     payload = {
         "access_token": token.access_token,
         "refresh_token": token.refresh_token,
@@ -198,9 +243,19 @@ def save_token(token: AuthToken) -> None:
         "email": token.email,
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2))
-    os.chmod(tmp, 0o600)
+    # A crashed run may have left a .tmp that others can read and may hold
+    # open; the token goes into a new file (O_EXCL), never into that one.
+    # O_EXCL also refuses a symlink planted at the .tmp's name.
+    tmp.unlink(missing_ok=True)
+    # O_BINARY (Windows only) leaves line endings to the text layer, as open()
+    # does; without it the C runtime would turn each CRLF into CR CR LF.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(tmp, flags, 0o600), "w") as f:
+        f.write(json.dumps(payload, indent=2))
+    # os.open's mode is masked by the umask; chmod makes it exactly 0600.
+    _chmod_quietly(tmp, 0o600)
     os.replace(tmp, path)
+    _chmod_quietly(path, 0o600)
 
 
 def delete_token() -> None:

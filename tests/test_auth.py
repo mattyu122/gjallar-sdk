@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import _pyio
+import io
 import json
+import logging
 import os
+import pathlib
 import stat
 from datetime import UTC, datetime, timedelta
 
@@ -29,6 +33,16 @@ def _no_real_browser(monkeypatch):
         lambda url, *a, **kw: opened.append(url) or True,
     )
     yield opened
+
+
+@pytest.fixture(autouse=True)
+def _no_env_token(monkeypatch):
+    """This file tests the credentials FILE; ``GJALLAR_API_TOKEN`` would shadow it.
+
+    ``load_token`` reads the env token first, so a developer who exports one
+    would see every file test here fail. Tests that want it set it themselves.
+    """
+    monkeypatch.delenv(auth.TOKEN_ENV, raising=False)
 
 
 def _make_token(*, expires_in_s: int = 30 * 24 * 3600) -> auth.AuthToken:
@@ -84,6 +98,171 @@ def test_save_token_mode_0600(tmp_path, monkeypatch):
     auth.save_token(_make_token())
     mode = stat.S_IMODE(os.stat(auth._credentials_path()).st_mode)
     assert mode == 0o600
+
+
+POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
+
+
+@pytest.fixture
+def usual_umask():
+    """Run under the umask most machines have, so a mode left to it shows."""
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def _tmp_path() -> pathlib.Path:
+    return pathlib.Path(f"{auth._credentials_path()}.tmp")
+
+
+def _leave_a_readable_tmp() -> None:
+    """What a crash of an older pip left behind: a .tmp every user can read."""
+    auth._credentials_dir().mkdir(parents=True, exist_ok=True)
+    _tmp_path().write_text("stale")
+    os.chmod(_tmp_path(), 0o644)
+
+
+@POSIX_ONLY
+def test_save_token_creates_every_missing_directory_owner_only(tmp_path, monkeypatch, usual_umask):
+    # Node's recursive mkdir gives its mode to every directory it creates, so
+    # the npm SDK makes even a missing $XDG_CONFIG_HOME 0700.
+    config = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    auth.save_token(_make_token())
+    assert _mode(config) == 0o700
+    assert _mode(auth._credentials_dir()) == 0o700
+
+
+@POSIX_ONLY
+def test_save_token_tightens_an_existing_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    auth._credentials_dir().mkdir()
+    os.chmod(auth._credentials_dir(), 0o755)
+    auth.save_token(_make_token())
+    assert _mode(auth._credentials_dir()) == 0o700
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("leftover", [False, True], ids=["fresh", "over-a-leftover-tmp"])
+def test_save_token_never_leaves_the_token_readable_by_others(
+    leftover, tmp_path, monkeypatch, usual_umask
+):
+    # A file written first and tightened after is 0644 for a moment, and a
+    # reader who opens it then keeps the handle. So record the .tmp's mode
+    # each time save_token touches it with the token inside: already 0600.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    if leftover:
+        _leave_a_readable_tmp()
+    token = _make_token()
+    seen: list[int] = []
+
+    def watching(real):
+        def call(*args, **kwargs):
+            if _tmp_path().exists() and token.access_token in _tmp_path().read_text():
+                seen.append(_mode(_tmp_path()))
+            return real(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "chmod", watching(os.chmod))
+    monkeypatch.setattr(os, "replace", watching(os.replace))
+    auth.save_token(token)
+    assert seen, "save_token no longer chmods or renames the .tmp"
+    assert set(seen) == {0o600}
+
+
+@POSIX_ONLY
+def test_save_token_tightens_a_leftover_tmp_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    _leave_a_readable_tmp()
+    auth.save_token(_make_token())
+    assert _mode(auth._credentials_path()) == 0o600
+    assert not _tmp_path().exists()
+
+
+@POSIX_ONLY
+def test_a_reader_holding_a_leftover_tmp_open_never_sees_the_token(tmp_path, monkeypatch):
+    # Tightening a file does not close a handle opened while it was readable,
+    # so the token must go into a new file, never into the leftover one.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    _leave_a_readable_tmp()
+    token = _make_token()
+    with open(_tmp_path(), encoding="utf-8") as held:
+        auth.save_token(token)
+        held.seek(0)
+        assert token.access_token not in held.read()
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("leftover", [False, True], ids=["fresh", "over-a-leftover-tmp"])
+def test_save_token_keeps_the_token_when_chmod_is_refused(
+    leftover, tmp_path, monkeypatch, usual_umask, caplog
+):
+    # Some filesystems refuse chmod. The server has already issued the token
+    # by now, so raising would lose it, and every retry the next one. The file
+    # is still 0600: it was created so, not tightened afterwards.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    if leftover:
+        _leave_a_readable_tmp()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("Operation not permitted")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    token = _make_token()
+    with caplog.at_level(logging.DEBUG, logger="gjallar.auth"):
+        auth.save_token(token)
+
+    assert auth.load_token() == token
+    assert _mode(auth._credentials_path()) == 0o600
+    assert "could not chmod" in caplog.text
+
+
+# The two SDKs write the same JSON but not the same bytes (typescript/DESIGN.md,
+# Accepted deviations). typescript/tests/auth.test.ts replays the same cases.
+CREDENTIALS = json.loads(
+    (pathlib.Path(__file__).parent / "vectors" / "credentials.json").read_text(encoding="utf-8")
+)["cases"]
+
+
+@pytest.mark.parametrize("linesep", ["\n", "\r\n"], ids=["lf", "windows"])
+@pytest.mark.parametrize("case", CREDENTIALS, ids=lambda c: c["name"])
+def test_save_token_writes_the_recorded_bytes(case, linesep, tmp_path, monkeypatch):
+    # Text mode ends each line in os.linesep. The C io fixes the line ending
+    # when CPython is built, so both are simulated with _pyio, which reads
+    # os.linesep when a file is opened.
+    monkeypatch.setattr(os, "linesep", linesep)
+    monkeypatch.setattr(io, "open", _pyio.open)
+    probe = tmp_path / "probe.txt"
+    probe.write_text("a\n", encoding="utf-8")
+    assert probe.read_bytes() == f"a{linesep}".encode(), "line endings are not simulated"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    auth.save_token(auth._token_from_response(case["server_sends"]))
+
+    expected = case["pip_writes"].replace("\n", linesep).encode("ascii")
+    assert auth._credentials_path().read_bytes() == expected
+
+
+@pytest.mark.parametrize("case", CREDENTIALS, ids=lambda c: c["name"])
+def test_load_token_reads_the_bytes_the_npm_sdk_writes(case, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = auth._credentials_path()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(case["npm_writes"].encode("utf-8"))
+
+    sent = case["server_sends"]
+    assert auth.load_token() == auth.AuthToken(
+        access_token=sent["access_token"],
+        refresh_token=sent["refresh_token"],
+        expires_at=datetime.fromisoformat(case["reads_back"]["expires_at"]),
+        account_id=sent["account_id"],
+        email=case["reads_back"]["email"],
+    )
 
 
 def test_load_token_returns_none_when_missing(tmp_path, monkeypatch):

@@ -7,7 +7,19 @@
  * `fetch` is always stubbed — nothing here touches the network or a browser.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +41,18 @@ import {
 import type { AuthToken, DeviceLoginOptions } from "../src/auth.js";
 import { cmdLogin, cmdLogout } from "../src/commands/login.js";
 import type { AuthPort } from "../src/commands/login.js";
+import { setGjallarLogLevel } from "../src/logger.js";
+
+// `chmodSync` and `renameSync` are the real ones unless a test watches or
+// refuses them, as pip's tests patch `os.chmod` and `os.replace`.
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    chmodSync: vi.fn(actual.chmodSync),
+    renameSync: vi.fn(actual.renameSync),
+  };
+});
 
 // This file tests the credentials FILE. The suite-wide setup signs every
 // test in via GJALLAR_API_TOKEN, which would shadow the file entirely.
@@ -59,6 +83,25 @@ const POSIX = process.platform !== "win32";
 const stripAnsi = (s: string): string => s.replace(/\u001b\[[0-9;]*m/g, "");
 
 const modeOf = (path: string): number => statSync(path).mode & 0o777;
+
+const tmpPath = (): string => `${credentialsPath()}.tmp`;
+
+/** What a crash of an older pip left behind: a .tmp every user can read. */
+function leaveAReadableTmp(): void {
+  mkdirSync(credentialsDir(), { recursive: true });
+  writeFileSync(tmpPath(), "stale");
+  chmodSync(tmpPath(), 0o644);
+}
+
+/** Run under the umask most machines have, so a mode left to it shows. */
+function withUsualUmask(fn: () => void): void {
+  const previous = process.umask(0o022);
+  try {
+    fn();
+  } finally {
+    process.umask(previous);
+  }
+}
 
 /** Minimal `Response` stand-in — `auth.ts` only reads `.status` / `.text()`. */
 const resp = (status: number, body: unknown = {}): Response =>
@@ -161,6 +204,28 @@ describe("apiBase", () => {
 
 // --- credential storage ------------------------------------------------------
 
+interface CredentialsCase {
+  readonly name: string;
+  readonly server_sends: {
+    readonly access_token: string;
+    readonly refresh_token: string;
+    readonly expires_at: string;
+    readonly account_id: string;
+    readonly email: string | null;
+  };
+  readonly pip_writes: string;
+  readonly npm_writes: string;
+  readonly reads_back: { readonly expires_at: string; readonly email: string | null };
+}
+
+// The two SDKs write the same JSON but not the same bytes (DESIGN.md, Accepted
+// deviations). ../tests/test_auth.py replays the same cases.
+const CREDENTIALS = (
+  JSON.parse(
+    readFileSync(new URL("../../tests/vectors/credentials.json", import.meta.url), "utf-8"),
+  ) as { cases: CredentialsCase[] }
+).cases;
+
 describe("credential storage", () => {
   it("puts credentials under $XDG_CONFIG_HOME/gjallar", () => {
     expect(credentialsDir()).toBe(join(configHome, "gjallar"));
@@ -185,14 +250,93 @@ describe("credential storage", () => {
     expect(modeOf(credentialsPath())).toBe(0o600);
   });
 
-  it.runIf(POSIX)("tightens a world-readable leftover tmp file", () => {
+  it.runIf(POSIX)("creates every missing directory 0700", () => {
+    // Node's recursive mkdir gives its mode to every directory it creates,
+    // and pip matches it, so even a missing $XDG_CONFIG_HOME is 0700.
+    const config = join(configHome, "config");
+    vi.stubEnv("XDG_CONFIG_HOME", config);
+    withUsualUmask(() => saveToken(aToken()));
+    expect(modeOf(config)).toBe(0o700);
+    expect(modeOf(credentialsDir())).toBe(0o700);
+  });
+
+  it.runIf(POSIX)("tightens an existing directory", () => {
     mkdirSync(credentialsDir(), { recursive: true });
-    const tmp = `${credentialsPath()}.tmp`;
-    writeFileSync(tmp, "stale");
-    chmodSync(tmp, 0o644);
+    chmodSync(credentialsDir(), 0o755);
+    saveToken(aToken());
+    expect(modeOf(credentialsDir())).toBe(0o700);
+  });
+
+  it.runIf(POSIX).each([
+    ["fresh", false],
+    ["over a leftover tmp", true],
+  ])("never leaves the token readable by others (%s)", async (_label, leftover) => {
+    // A file written first and tightened after is 0644 for a moment, and a
+    // reader who opens it then keeps the handle. So record the .tmp's mode
+    // each time saveToken touches it with the token inside: already 0600.
+    if (leftover) leaveAReadableTmp();
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const tmp = tmpPath();
+    const seen: number[] = [];
+    const watch = (): void => {
+      if (existsSync(tmp) && readFileSync(tmp, "utf-8").includes("at-secret-value")) {
+        seen.push(modeOf(tmp));
+      }
+    };
+    vi.mocked(chmodSync).mockImplementation((path, mode) => {
+      watch();
+      actual.chmodSync(path, mode);
+    });
+    vi.mocked(renameSync).mockImplementation((from, to) => {
+      watch();
+      actual.renameSync(from, to);
+    });
+    withUsualUmask(() => saveToken(aToken()));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set([0o600]));
+  });
+
+  it.runIf(POSIX)("a reader holding a leftover tmp open never sees the token", () => {
+    // Tightening a file does not close a handle opened while it was readable,
+    // so the token must go into a new file, never into the leftover one.
+    leaveAReadableTmp();
+    const held = openSync(tmpPath(), "r");
+    try {
+      saveToken(aToken());
+      expect(readFileSync(held, "utf-8")).not.toContain("at-secret-value");
+    } finally {
+      closeSync(held);
+    }
+  });
+
+  it.runIf(POSIX).each([
+    ["fresh", false],
+    ["over a leftover tmp", true],
+  ])("keeps the token when chmod is refused (%s)", (_label, leftover) => {
+    // Some filesystems refuse chmod. The server has already issued the token
+    // by now, so throwing would lose it, and every retry the next one. The
+    // file is still 0600: it was created so, not tightened afterwards.
+    if (leftover) leaveAReadableTmp();
+    vi.mocked(chmodSync).mockImplementation(() => {
+      throw Object.assign(new Error("EPERM: operation not permitted, chmod"), { code: "EPERM" });
+    });
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    setGjallarLogLevel("debug");
+    try {
+      withUsualUmask(() => saveToken(aToken()));
+    } finally {
+      setGjallarLogLevel("warning");
+    }
+    expect(loadToken()).toEqual(aToken());
+    expect(modeOf(credentialsPath())).toBe(0o600);
+    expect(debug.mock.calls.flat().join("\n")).toContain("could not chmod");
+  });
+
+  it.runIf(POSIX)("tightens a world-readable leftover tmp file", () => {
+    leaveAReadableTmp();
     saveToken(aToken());
     expect(modeOf(credentialsPath())).toBe(0o600);
-    expect(existsSync(tmp)).toBe(false);
+    expect(existsSync(tmpPath())).toBe(false);
   });
 
   it("round-trips through loadToken", () => {
@@ -221,6 +365,30 @@ describe("credential storage", () => {
     expect(loaded?.accountId).toBe("acct-py");
     expect(loaded?.email).toBeNull();
     expect(loaded?.expiresAt.toISOString()).toBe("2099-06-01T12:30:00.000Z");
+  });
+
+  describe.each(CREDENTIALS)("the file both SDKs share: $name", (c) => {
+    it("writes the recorded bytes", async () => {
+      // Through a refresh, so the server's reply takes the real parse.
+      stubFetch([resp(200, c.server_sends)]);
+      await refreshIfNeeded(aToken({ expiresAt: new Date(Date.now() + 60_000) }));
+      expect(readFileSync(credentialsPath(), "utf-8")).toBe(c.npm_writes);
+    });
+
+    it.each([
+      ["LF", "\n"],
+      ["Windows CRLF", "\r\n"],
+    ])("reads the bytes pip writes (%s)", (_label, eol) => {
+      mkdirSync(credentialsDir(), { recursive: true });
+      writeFileSync(credentialsPath(), c.pip_writes.replaceAll("\n", eol));
+      expect(loadToken()).toEqual({
+        accessToken: c.server_sends.access_token,
+        refreshToken: c.server_sends.refresh_token,
+        expiresAt: new Date(c.reads_back.expires_at),
+        accountId: c.server_sends.account_id,
+        email: c.reads_back.email,
+      });
+    });
   });
 
   it("returns null for absent / malformed / incomplete credentials", () => {
