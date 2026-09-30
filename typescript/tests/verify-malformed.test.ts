@@ -43,8 +43,9 @@ afterEach(() => {
 
 const BASE = "http://localhost:8000";
 
-// Nested far past what CPython's json.loads can decode (about 1,000 levels).
-const DEEP = "[".repeat(5000) + "]".repeat(5000);
+// Nested past what CPython's json.loads can decode: about 1,000 levels on
+// 3.11, 10,000 on 3.12 and 3.13. The Python suite's DEEP, the same input.
+const DEEP = "[".repeat(100_000) + "]".repeat(100_000);
 
 /** Printed lines, as stdout carries them. */
 const lines = (): string[] => written.join("").split("\n");
@@ -187,7 +188,9 @@ describe("a body CPython cannot decode", () => {
     const rc = await verify(agent({ card: DEEP, reply: DEEP, evaluation: DEEP, unknown: DEEP }));
     expect(lines()).toContain(line("FAIL", N_CARD, "(missing endpoints.invoke)"));
     expect(lines()).toContain(line("FAIL", N_REPLY, "response not JSON-RPC 2.0"));
-    expect(reported(N_EVAL)).toBe(true);
+    // JSON with no `error` member, so it passes here; pip and registration,
+    // which cannot decode it, fail it.
+    expect(lines()).toContain(line("PASS", N_EVAL));
     // Too deep to quote back, so the protocol check fails on the quoting.
     expect(lines().some((l) => l.startsWith(`  [FAIL] ${N_PROTO}`))).toBe(true);
     expect(rc).toBe(1);

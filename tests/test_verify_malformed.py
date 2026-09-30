@@ -34,8 +34,10 @@ from gjallar._verify_cmd import (
 
 BASE = "http://localhost:8000"
 
-# A body nested past what json.loads can decode (about 1,000 levels).
-DEEP = "[" * 5000 + "]" * 5000
+# A body nested past what json.loads can decode, a depth set by the Python:
+# about 1,000 levels on 3.11 (the recursion limit), 10,000 on 3.12 and 3.13
+# (CPython's C recursion limit). Anything between decodes on 3.12+.
+DEEP = "[" * 100_000 + "]" * 100_000
 
 
 class _Args:
