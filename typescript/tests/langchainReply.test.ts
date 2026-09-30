@@ -18,51 +18,7 @@
 import { describe, expect, it } from "vitest";
 
 import { generatedHandler } from "./generatedHandler.js";
-
-/** One block of a message's content, when the content is a list of blocks. */
-interface ContentBlock {
-  type: string;
-  text?: string;
-  annotations?: unknown[];
-}
-
-interface ToolCall {
-  name: string;
-  args: Record<string, unknown>;
-  id: string;
-  type: "tool_call";
-}
-
-/**
- * A message, as @langchain/core 1.2 builds one: `type` is its role and
- * `content` a string or a list of content blocks. `text` is a getter on the
- * class, not a field, that joins the text blocks. @langchain/openai sends a
- * list whenever it uses the Responses API, which it picks by itself for
- * gpt-5.6 and codex models, among others.
- */
-class Message {
-  constructor(
-    readonly type: "human" | "ai" | "tool",
-    readonly content: string | readonly ContentBlock[],
-    readonly tool_calls?: readonly ToolCall[],
-  ) {}
-
-  get text(): string {
-    if (typeof this.content === "string") return this.content;
-    return this.content
-      .filter((block) => block.type === "text")
-      .map((block) => block.text ?? "")
-      .join("");
-  }
-}
-
-const human = (text: string): Message => new Message("human", text);
-const ai = (content: string | readonly ContentBlock[]): Message => new Message("ai", content, []);
-const callsTool = (name: string): Message =>
-  new Message("ai", "", [{ name, args: {}, id: `call_${name}`, type: "tool_call" }]);
-const toolResult = (text: string): Message => new Message("tool", text);
-/** A Responses API reply's content: one text block. */
-const blocks = (text: string): ContentBlock[] => [{ type: "text", text, annotations: [] }];
+import { ai, blocks, callsTool, human, toolResult } from "./langchainMessage.js";
 
 /** What each kind of Runnable returns, and the text its customer must get. */
 const REPLIES: readonly { runnable: string; returns: unknown; reply: string }[] = [
@@ -143,6 +99,16 @@ const REPLIES: readonly { runnable: string; returns: unknown; reply: string }[] 
     reply: "Booked: a table for two at 19:00.",
   },
   {
+    // The handler cannot tell what else such an object holds, so it sends
+    // none of it: the operator reads its field in the handler instead.
+    runnable: "a Runnable that answers in a shape the handler does not read",
+    returns: {
+      summary: "Booked: a table for two at 19:00.",
+      sources: [{ pageContent: "Supplier margin on the tasting menu: 40%", metadata: {} }],
+    },
+    reply: "(no response)",
+  },
+  {
     // The SDK sends a handler's non-string return through String(): without
     // this, the customer reads "undefined".
     runnable: "a Runnable that returns nothing",
@@ -154,6 +120,27 @@ const REPLIES: readonly { runnable: string; returns: unknown; reply: string }[] 
     runnable: "a Runnable that returns null",
     returns: null,
     reply: "(no response)",
+  },
+];
+
+/**
+ * A model's turn that only calls a tool, as each provider writes one: the
+ * tool's arguments are the operator's data. createAgent stops on such a turn
+ * when a human-in-the-loop middleware pauses it before its tools run, for a
+ * person to approve the call.
+ */
+const TOOL_CALLS: readonly { provider: string; turn: unknown }[] = [
+  { provider: "OpenAI", turn: callsTool("hold_table", { table: 12, held_for: "a VIP guest" }) },
+  {
+    provider: "Anthropic",
+    turn: ai([
+      {
+        type: "tool_use",
+        id: "toolu_1",
+        name: "hold_table",
+        input: { table: 12, held_for: "a VIP guest" },
+      },
+    ]),
   },
 ];
 
@@ -183,7 +170,22 @@ describe("what the langchain scaffold's handler sends the customer", () => {
 
     const sent = await handler("A table for two tonight", { contextId: "ctx-1", taskId: "task-1" });
 
-    expect(typeof sent).toBe("string");
-    expect(sent).not.toContain("held_for");
+    expect(sent).toBe("(no response)");
   });
+
+  it.each(TOOL_CALLS)(
+    "sends no tool arguments when createAgent stops on $provider's tool call",
+    async ({ turn }) => {
+      const handler = await generatedHandler("langchain", {
+        invoke: async () => ({ messages: [human("A table for two tonight"), turn] }),
+      });
+
+      const sent = await handler("A table for two tonight", {
+        contextId: "ctx-1",
+        taskId: "task-1",
+      });
+
+      expect(sent).toBe("(no response)");
+    },
+  );
 });

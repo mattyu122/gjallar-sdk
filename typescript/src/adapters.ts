@@ -335,8 +335,11 @@ const LANGCHAIN: AdapterSpec = {
     "  // createRetrievalChain → `.answer`, without the documents it retrieved.",
     "  const out =",
     "    reply?.text ?? reply?.content ?? result?.output ?? result?.response ?? result?.answer;",
-    '  if (typeof out === "string" && out !== "") return out;',
-    '  return reply == null ? "(no response)" : JSON.stringify(reply);',
+    "  // With no text, as when the agent stops on a tool call for a person to",
+    "  // approve, or when your Runnable answers in a shape not read above, the",
+    '  // customer gets "(no response)", never the object: its tool arguments,',
+    "  // and whatever else it holds, are yours.",
+    '  return typeof out === "string" && out !== "" ? out : "(no response)";',
   ],
   ask: langchainAsk,
 };

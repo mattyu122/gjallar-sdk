@@ -398,10 +398,13 @@ it retrieved, and a message whose `.content` is a list of blocks, as
 @langchain/openai returns on the Responses API it picks by itself for gpt-5.6
 and codex models, went out serialized. The handler now takes the reply from the
 thread's last message, reads a message's text through `.text`, and reads
-`.response` and `.answer`; a reply with no text sends that one message, never
-the thread, and a Runnable that returns nothing or `null` sends
-"(no response)" where the customer used to read "undefined". The comment names
-`createAgent`'s input, `{ messages: [{ role: "user", content: message }] }`,
+`.response` and `.answer`, and sends none of LangChain's objects: a reply with
+no text, such as a `createAgent` turn that only calls a tool while a
+human-in-the-loop middleware waits for a person to approve it, sends
+"(no response)" rather than the message and the tool arguments it carries, as
+does a Runnable that answers in a shape the handler does not read, or returns
+nothing or `null` (where the customer used to read "undefined"). The comment
+names `createAgent`'s input, `{ messages: [{ role: "user", content: message }] }`,
 since a bare string makes it throw. A file generated earlier keeps the old
 handler; regenerate it with `--out` and move the handler across.
 
