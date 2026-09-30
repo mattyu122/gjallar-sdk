@@ -1,3 +1,84 @@
+# Integration — every parallel worktree into main (2026-09-30)
+
+Owner request: fold every gjallar-sdk / gjallar-api / gjallar-web worktree and
+`claude/*` branch into main, then remove them ("fully review and do"). Every
+worktree's uncommitted work was backed up outside the repos first
+(`~/gjallar-backups/worktree-consolidation-2026-09-30/`), each owning
+session's last message was read, overlapping worktrees were proven contained
+by a 3-way replay, and each commit passed the full gate (ruff check + format,
+pytest, tsc, vitest) before the next. Nothing pushed; 0.31.0 unpublished.
+
+- [x] 91a04da pip init / skill install keep a skill file that is not UTF-8 (interesting-keller; fast-forward)
+- [x] 08a678d cross_check.py ruff-formatted: main's lint gate was red from 68b9d00 (frosty-shaw; elastic-kare had left the fix to it)
+- [x] 32d2afd worst-replies cost check counts CPU time (goofy-wilson; replayed onto today's main)
+- [x] 3d8fd2e LF on every OS, a CRLF skill copy is ours (practical-shaw; its drafted "(b) + keep endings" option, the owner had not picked one; keller's Windows test dropped as superseded)
+- [x] c46ad22 init says the same things in npm as in pip (unruffled-perlman, which had already integrated unruffled-jepsen, objective-dewdney and amazing-bell; each proven contained by replay over it, residuals only its reviewed rewordings)
+- [x] 36f5135 npm langchain scaffold sends no object it found no text in (busy-clarke; the 0.31.0 sentence corrected in place)
+- [x] 0a58628 langgraph scaffold sends the reply's text in both SDKs (fervent-cori)
+- [x] 72fd510 an /a2a body nested too deep is a 400 bad_json (modest-swirles)
+- [x] a502f49 credentials dir 0700 / file 0600; the file's bytes an accepted deviation (nostalgic-perlman)
+- [x] a2c1b0f CI runs pytest on 3.11-3.14 in both pipelines; 3.13/3.14 supported (elated-darwin)
+- [x] 4a7da54 langchain / langgraph TypeScript entries compiled by the typecheck test (trusting-ellis)
+- [x] 46771ab Claude typecheck stand-in is a .ts file (wizardly-rosalind; mutation re-proven on the merged file)
+
+Already in main and removed without a commit: pensive-nash (its spec is
+byte-identical to ecf4038), elastic-kare (clean), init-eval-llm (it held only
+the 2026-09-29 record below, folded in here).
+
+## Review — integration (2026-09-30)
+
+Final tree: pytest 1472 passed on 3.11, 3.12, 3.13 and 3.14; ruff check and
+format clean; tsc clean; vitest 1349 passed; npm run build ok;
+typescript/scripts/cross_check.py OK against gjallar-api. CHANGELOG 0.31.0
+carries every operator-visible change; the test-only commits (32d2afd,
+4a7da54, 46771ab) add none.
+
+Open for the owner: practical-shaw was waiting on a choice between (a)
+document the difference, (b) both write LF, (b) + keep endings and (c) npm
+writes CRLF, and its drafted (b) + keep endings is what landed (revert 3d8fd2e
+to choose again). The serial-tasks design (ecf4038) still awaits its three
+decisions. The `card-profile` worktrees in all three repos belonged to the
+feat-035 session running during this integration and were not touched.
+
+# Integration — every parallel worktree into main (2026-09-29)
+
+Owner request: fold every gjallar-sdk / gjallar-api / gjallar-web worktree
+into main, then remove the worktrees and `claude/*` branches. Each worktree's
+uncommitted patch was proven in or out of main by replay, backed up to
+`.git/claude-worktree-backups-2026-09-29/`, integrated one per commit with the
+full gates in between, then removed. Nothing pushed; 0.31.0 unpublished.
+
+- [x] d4f8594 npm anthropic/openai scaffolds compile under tsc strict (magical-noether)
+- [x] d5e74c4 dead wrap-era helpers out of scaffold.ts (ecstatic-kare; header fixes applied)
+- [x] 254a139 CrewAI scaffold runs a copy of the crew per request (musing-wu)
+- [x] 97f988c npm .env.example runs a TS entry with tsx (clever-wright)
+- [x] 4f013a6 npm init writes the entry file atomically (trusting-lamport)
+- [x] 26dbcf3 skill + DESIGN.md describe .mjs/.mts; skill floor 0.31; package.json deviation recorded (elastic-austin)
+- [x] ae419ea pip import TODOs ask for what the handler uses (charming-snyder stopped at RED; GREEN written here)
+- [x] 7f5e986 task health: decline while tasks keep failing, in 0.31.0 not 0.32.0; security option A (documented in the glossary); BREAKING npm direct `session_id` -> `context_id` (compassionate-shtern)
+- [x] ae09a7d retired --framework keys reach their message in pip; argparse choices removed (happy-fermat, found the bug in main's retirement)
+- [x] 7fc341b npm langchain scaffold keeps memory per conversation (determined-knuth)
+- [x] 4c03626 every file init writes is written atomically (happy-lichterman; replaces the private init.ts helper)
+- [x] 81a6dcb Claude scaffold keeps each task's tools; refuses options that mix customers (goofy-brahmagupta)
+- [x] b418417 pip init reads and writes UTF-8 (zealous-curie)
+- [x] 0bee55c init reports every file it changes, and which write failed (mystifying-shirley; merged with the two above, raise-expecting tests now assert the report)
+- [x] ecf4038 design only: one conversation's tasks one at a time (pensive-nash; awaiting three owner decisions, worktree kept)
+- [x] b77e76e deep-JSON verify test deep enough on Python 3.12/3.13 (fervent-bun; proven failing before / passing after on 3.12)
+- [x] b6150d7 pip init --dry-run leaves no directory behind (keen-sammet; one mkdir, after the dry-run return, inside writing())
+- [x] gjallar-web bf7f8d3 agentPrompt.ts re-synced with the SDK skill
+- [x] 0428ea4 npm langchain scaffold sends the reply, not the serialized thread (trusting-allen; plus a null guard written here)
+- [x] 68b9d00 + gjallar-api 779a855 A2A 1.0 method names and wire shapes, legacy dialect kept (feat-034, the "Dots vs Gjallar" session; cross_check 18/18, api 6192 passed)
+- [x] goofy-wilson (evaluation cost test under load) — landed 2026-09-30 as 32d2afd, below
+
+## Review — integration (2026-09-29)
+
+Already in main and removed without a commit: busy-clarke, peaceful-hamilton,
+vigorous-kilby, heuristic-rhodes (+ its `rebased` scratch), interesting-mayer.
+Open for the owner: whether task health belongs in 0.31.0 (merged there) and
+security option A; the three decisions in the serial-tasks design (ecf4038,
+not built). gjallar-web's agentPrompt.ts is re-synced (bf7f8d3): deploy the
+site only after the SDK release it describes.
+
 # Self-evaluation never waits for a task (follow-up to 0.31.0; version set at integration)
 
 Owner request 2026-09-29: an `async def` eval_llm ran on the one worker loop —
