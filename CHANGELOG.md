@@ -450,7 +450,29 @@ it finds. To add the evaluator to yours, write a fresh copy beside it with
 `gjallar init --framework <yours> --out gjallar_deploy.new.py` and move `ask`
 and the `eval_llm` line across. The Google ADK guide shows the ADK version.
 
-The templates change nothing on the wire. The three blocks below do.
+The templates change nothing on the wire. The blocks below do.
+
+**A body nested too deep for Python's JSON decoder is a 400, not a 500.**
+CPython's `json.loads` gives up on nesting at a depth that depends on its
+version (through the handler: 970 levels on 3.11, 9,993 on 3.12, about 116,000
+on 3.14) and raises `RecursionError`, which `/a2a` did not catch: such a body,
+well under the 1 MiB cap, got `500 Internal Server Error`. It now gets the
+documented `400 {"error": "invalid JSON body", "reason": "bad_json"}`, as
+undecodable text does. The TypeScript server read such bodies at any depth
+(a deeply nested object even reached the handler), so it now refuses a body
+nested past 1,000 levels with the same 400. The nesting is counted before
+parsing, which also keeps a deep body from holding Node's one thread for as
+long as a second; the count costs about a microsecond on a typical request.
+Where the two still differ (from 1,000 levels up to a 3.12+ Python's
+limit, and from 971 to 1,000 levels on 3.11) is in `typescript/DESIGN.md`'s
+accepted deviations; no envelope the network sends nests past a few levels.
+
+**A model's `ask_for_detail` call nested too deep is skipped, not fatal.** The
+same `RecursionError`, raised by the tool call's arguments, got past the "skip a
+malformed call" rule and failed the task in the Python package; it is now
+malformed like any undecodable call. The TypeScript package skipped it
+already, but only after parsing it at any depth; it now refuses one nested past
+1,000 levels as not JSON, as it does the `/a2a` body.
 
 **Both SDKs speak A2A 1.0's method names, and an official A2A client can
 now read an SDK agent.** A2A 1.0 renamed the JSON-RPC methods to

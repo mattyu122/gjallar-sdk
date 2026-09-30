@@ -27,6 +27,7 @@ import { RecentTasksFailed } from "./harness/taskHealth.js";
 import { Callback, runWithCallback } from "./history.js";
 import { parseAnswers, runWithNeedRecording } from "./needs.js";
 import type { NeedInput } from "./needs.js";
+import { parseJsonWithinDepth } from "./pyjson.js";
 import { directReplyBody, taskReplyResult } from "./replyShapes.js";
 import { logger, setGjallarLogLevel } from "./logger.js";
 import type { GjallarLogLevel } from "./logger.js";
@@ -416,9 +417,11 @@ async function handleA2a(
     return;
   }
 
+  // Nested past MAX_DECODE_DEPTH is refused like undecodable text, where
+  // Python's json.loads gives up (DESIGN.md, accepted deviations).
   let body: unknown;
   try {
-    body = read.raw.length > 0 ? JSON.parse(read.raw.toString("utf-8")) : {};
+    body = read.raw.length > 0 ? parseJsonWithinDepth(read.raw.toString("utf-8")) : {};
   } catch {
     sendJson(res, 400, { error: "invalid JSON body", reason: "bad_json" });
     return;

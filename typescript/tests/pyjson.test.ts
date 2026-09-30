@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { JsonTooDeep, MAX_DECODE_DEPTH, pyJsonDumps, pyRawDecode } from "../src/pyjson.js";
+import { JsonTooDeep, MAX_DECODE_DEPTH, parseJsonWithinDepth, pyJsonDumps, pyRawDecode } from "../src/pyjson.js";
 
 describe("pyJsonDumps — CPython json.dumps parity", () => {
   it("uses ', ' and ': ' separators (not compact)", () => {
@@ -96,5 +96,35 @@ describe("pyRawDecode — CPython raw_decode parity", () => {
 
     expect(pyRawDecode(deepest, 0)?.end).toBe(deepest.length);
     expect(() => pyRawDecode("[".repeat(MAX_DECODE_DEPTH + 1), 0)).toThrow(JsonTooDeep);
+  });
+});
+
+describe("parseJsonWithinDepth — JSON.parse with pyRawDecode's depth cap", () => {
+  const nested = (depth: number): string => "[".repeat(depth) + "]".repeat(depth);
+
+  it("reads up to MAX_DECODE_DEPTH levels and throws JsonTooDeep one past it", () => {
+    expect(parseJsonWithinDepth(nested(MAX_DECODE_DEPTH))).toBeInstanceOf(Array);
+    expect(() => parseJsonWithinDepth(nested(MAX_DECODE_DEPTH + 1))).toThrow(JsonTooDeep);
+    const deepObject = '{"a":'.repeat(MAX_DECODE_DEPTH + 1) + "1" + "}".repeat(MAX_DECODE_DEPTH + 1);
+    expect(() => parseJsonWithinDepth(deepObject)).toThrow(JsonTooDeep);
+  });
+
+  it("measures depth, not count: siblings do not add up", () => {
+    expect(parseJsonWithinDepth("[" + "[],".repeat(5_000) + "[]]")).toHaveLength(5_001);
+  });
+
+  it("does not count brackets inside strings, escaped quotes included", () => {
+    const brackets = "[".repeat(MAX_DECODE_DEPTH + 1);
+    expect(parseJsonWithinDepth(JSON.stringify({ text: brackets }))).toEqual({ text: brackets });
+    expect(parseJsonWithinDepth(JSON.stringify({ text: `\\"${brackets}` }))).toEqual({ text: `\\"${brackets}` });
+  });
+
+  it("counts brackets after a string that ends in an escaped backslash", () => {
+    // `["\\", [[…]]]`: the string holds one backslash; its closing quote is real.
+    expect(() => parseJsonWithinDepth('["\\\\",' + nested(MAX_DECODE_DEPTH) + "]")).toThrow(JsonTooDeep);
+  });
+
+  it("throws JSON.parse's SyntaxError for text that is not JSON", () => {
+    expect(() => parseJsonWithinDepth("{not json")).toThrow(SyntaxError);
   });
 });

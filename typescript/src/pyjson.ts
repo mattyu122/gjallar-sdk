@@ -90,6 +90,59 @@ export class JsonTooDeep extends RangeError {
 }
 
 /**
+ * `JSON.parse(text)`, but throws `JsonTooDeep` past `MAX_DECODE_DEPTH`, as
+ * `pyRawDecode` does. `JSON.parse` has no depth limit, where CPython's
+ * `json.loads` raises `RecursionError` at a version-dependent depth; the
+ * nesting is counted first, so a deep body is refused before the parse spends
+ * time building it.
+ */
+export function parseJsonWithinDepth(text: string): unknown {
+  if (nestsPastDecodeDepth(text)) throw new JsonTooDeep();
+  return JSON.parse(text) as unknown;
+}
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const OPEN_BRACKET = 0x5b;
+const CLOSE_BRACKET = 0x5d;
+const OPEN_BRACE = 0x7b;
+const CLOSE_BRACE = 0x7d;
+
+/** Whether `text` opens a container deeper than `MAX_DECODE_DEPTH`, counting
+ * only brackets outside strings. Text that is not JSON gets an answer too;
+ * `JSON.parse` refuses it either way. */
+function nestsPastDecodeDepth(text: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === QUOTE) {
+      i = closingQuote(text, i + 1);
+    } else if (c === OPEN_BRACKET || c === OPEN_BRACE) {
+      if (++depth > MAX_DECODE_DEPTH) return true;
+    } else if (c === CLOSE_BRACKET || c === CLOSE_BRACE) {
+      depth--;
+    }
+  }
+  return false;
+}
+
+/** Index of the quote closing the string whose contents begin at `start`, or
+ * `text.length` if none does. `indexOf` jumps the contents, where a loop over
+ * each character made a long message ten times slower to check than to parse. */
+function closingQuote(text: string, start: number): number {
+  let quote = text.indexOf('"', start);
+  while (quote !== -1 && isEscaped(text, quote, start)) quote = text.indexOf('"', quote + 1);
+  return quote === -1 ? text.length : quote;
+}
+
+/** Whether an odd run of backslashes, inside the string, sits right before `index`. */
+function isEscaped(text: string, index: number, start: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= start && text.charCodeAt(i) === BACKSLASH; i--) backslashes++;
+  return backslashes % 2 === 1;
+}
+
+/**
  * The JSON value that starts exactly at `start` and the index just past it,
  * or null where CPython's `raw_decode` raises `ValueError`. Text after the
  * value is not an error, so a caller can try every `{` in a model's reply as

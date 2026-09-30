@@ -700,6 +700,50 @@ def test_body_too_large_returns_413_before_parse():
     assert resp.json()["reason"] == "body_too_large"
 
 
+def test_undecodable_body_returns_400_bad_json():
+    resp = _client(_build_test_agent()).post(
+        "/a2a", content=b"{not json", headers={"content-type": "application/json"}
+    )
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "invalid JSON body", "reason": "bad_json"}
+
+
+def test_non_object_body_returns_400_bad_json():
+    resp = _client(_build_test_agent()).post("/a2a", json=[1, 2, 3])
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "JSON body must be an object", "reason": "bad_json"}
+
+
+# Deeper than any CPython's json decoder goes: near 1,000 levels on 3.11,
+# 10,000 on 3.12 and 3.13, and on 3.14 as deep as the C stack allows (about
+# 116,000 on the main thread). Past it json.loads raises RecursionError, which
+# is not a ValueError, and the agent used to answer 500.
+_PAST_EVERY_DECODER = 1_000_000
+
+
+@pytest.mark.parametrize(
+    ("opener", "innermost", "closer"),
+    [("[", "", "]"), ('{"a":', "1", "}")],
+    ids=["array", "object"],
+)
+def test_body_nested_past_the_decoders_limit_returns_400_bad_json(opener, innermost, closer):
+    from gjallar import build_agent
+    from gjallar.harness import HarnessConfig
+
+    body = (opener * _PAST_EVERY_DECODER + innermost + closer * _PAST_EVERY_DECODER).encode()
+    agent = build_agent(
+        name="B",
+        capabilities=["x"],
+        handler=lambda m: "ok",
+        # Raised so the body reaches the decoder instead of the 413 cap.
+        harness=HarnessConfig(signature_mode="open", max_body_bytes=len(body)),
+    )
+    client = TestClient(agent.create_app(), raise_server_exceptions=False)
+    resp = client.post("/a2a", content=body, headers={"content-type": "application/json"})
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "invalid JSON body", "reason": "bad_json"}
+
+
 # ---------------------------------------------------------------------------
 # Part parsing — the A2A discriminator, and what happens when there is no text
 # ---------------------------------------------------------------------------

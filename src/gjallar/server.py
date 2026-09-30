@@ -347,7 +347,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 )
         try:
             body = json.loads(raw) if raw else {}
-        except (ValueError, TypeError):
+        # RecursionError: nested past the decoder's limit, which depends on the
+        # CPython version (near 1,000 levels on 3.11); the body cap admits it.
+        except (ValueError, TypeError, RecursionError):
             return JSONResponse(
                 {"error": "invalid JSON body", "reason": "bad_json"}, status_code=400
             )

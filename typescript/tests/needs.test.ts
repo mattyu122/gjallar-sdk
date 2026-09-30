@@ -218,7 +218,7 @@ describe("on the wire", () => {
 
 // -- zero config: the tool defined once, and the text protocol --------------
 
-import { INSTRUCTION_BLOCK, needInputFromToolCall, parseMarked, withInstruction } from "../src/needs.js";
+import { INSTRUCTION_BLOCK, needInputFromToolCall, needsFromToolCalls, parseMarked, withInstruction } from "../src/needs.js";
 import { buildAgent } from "../src/simple.js";
 import { needInputToolSpec, recallTool } from "../src/toolFormats.js";
 
@@ -232,6 +232,15 @@ describe("the tool defined once", () => {
     for (const bad of ["not json", "[]", { field: "Bad", question: "?" }, { field: "city" }]) {
       expect(() => needInputFromToolCall(bad)).toThrow();
     }
+  });
+
+  it("a call nested past the decoder's limit is skipped", () => {
+    // Past the depth Python's json.loads gives up at, it is not JSON in either
+    // package: a malformed call, and the good one still counts.
+    const deep = "[".repeat(1_000_000) + "]".repeat(1_000_000);
+    expect(() => needInputFromToolCall(deep)).toThrow(/arguments are not JSON/);
+    const asked = needsFromToolCalls([deep, '{"field": "city", "question": "Which city?"}']);
+    expect(asked?.needs.map((n) => n.field)).toEqual(["city"]);
   });
 
   it("the tool spec in every envelope, and the recall tool untouched", () => {

@@ -41,7 +41,7 @@ this document has a bug (fix it).
 | `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
-| `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations) |
+| `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations), and `parseJsonWithinDepth` (`JSON.parse` with the same 1000-level cap, counted before parsing; reads the `/a2a` body and a model's `ask_for_detail` arguments) |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
@@ -205,7 +205,7 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8 2026-09-30)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8 and `/a2a` body depth 2026-09-30)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -303,6 +303,27 @@ These are intentional and do not affect conformant Gjallar traffic:
     0.30.0 pip stopped with a traceback on these, on a reply or card of the
     wrong JSON type, and silently dropped the card check for a `null` card;
     it now reports each as npm always did.)
+
+- **An `/a2a` body nested past 1,000 levels is refused here; pip refuses at
+  its Python's depth.** Both answer a body nested deeper than they read with
+  `400 {"error": "invalid JSON body", "reason": "bad_json"}`, the answer to
+  undecodable text. pip's limit is CPython's `json` decoder, which raises
+  `RecursionError` at a depth that depends on the version: through the
+  handler, the deepest body decoded is 970 levels on 3.11 (its limit counts
+  the frames already on the stack), 9,993 on 3.12 and about 116,000 on 3.14,
+  whose limit is the C stack. `JSON.parse` has no limit, so this port counts
+  the nesting first (`parseJsonWithinDepth`, with `pyRawDecode`'s cap) and
+  refuses before parsing, which also keeps a deep body from holding Node's
+  one thread: parsing the deepest body under the 1 MiB cap took from 0.06 s
+  to over a second. The count costs about a microsecond on a typical
+  envelope and a few milliseconds on a 1 MiB one, less than its parse. A
+  model's `ask_for_detail` arguments are read the same way, so a call nested
+  past 1,000 levels is "not JSON" and skipped in both. What remains: between
+  1,000 levels and a 3.12+ pip's limit, pip reads the body and npm refuses
+  it; from 971 to 1,000 levels, pip on 3.11 refuses it and npm reads it. No
+  envelope the network builds nests past a few levels. (pip used to answer
+  every such body 500, and npm read it at any depth, running the handler on
+  an object.)
 
 - **`init` adds missing lines to an existing `.gitignore`, and warns when it
   cannot read one; pip's never reads one.** npm's `init` appends whichever

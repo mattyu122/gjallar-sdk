@@ -296,7 +296,9 @@ def need_input_from_tool_call(arguments: Any) -> NeedInput:
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
-        except ValueError as exc:
+        # RecursionError: nested past the decoder's limit, which depends on the
+        # CPython version; it is as malformed as undecodable text.
+        except (ValueError, RecursionError) as exc:
             raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments are not JSON ({exc})") from None
     if not isinstance(arguments, dict):
         raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments must be an object")

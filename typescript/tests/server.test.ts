@@ -633,6 +633,34 @@ describe("harness guards wired into /a2a", () => {
       expect(r.json["request_id"]).toBeTruthy();
     });
   });
+
+  // Deeper than any CPython's json decoder goes (near 1,000 levels on 3.11,
+  // 10,000 on 3.12 and 3.13, stack-bound on 3.14), where the Python SDK
+  // answers `invalid JSON body`. JSON.parse has no such limit.
+  const PAST_EVERY_DECODER = 1_000_000;
+
+  it.each([
+    ["array", "[", "", "]"],
+    ["object", '{"a":', "1", "}"],
+  ])("refuses %s bodies nested past the decoder's limit with 400 bad_json", async (_shape, opener, innermost, closer) => {
+    const body = opener.repeat(PAST_EVERY_DECODER) + innermost + closer.repeat(PAST_EVERY_DECODER);
+    const agent = buildAgent({
+      name: "B",
+      capabilities: ["x"],
+      handler: () => "ok",
+      // Raised so the body reaches the parser instead of the 413 cap.
+      harness: new HarnessConfig({ signatureMode: "open", maxBodyBytes: Buffer.byteLength(body) }),
+    });
+    await withServer(agent, async (base) => {
+      const resp = await fetch(`${base}/a2a`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      expect(resp.status).toBe(400);
+      expect(await resp.json()).toEqual({ error: "invalid JSON body", reason: "bad_json" });
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

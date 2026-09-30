@@ -26,6 +26,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Answer } from "./models.js";
+import { parseJsonWithinDepth } from "./pyjson.js";
 
 export const MAX_NEEDS = 5;
 export const MAX_QUESTION_CHARS = 200;
@@ -270,7 +271,7 @@ export function needInputFromToolCall(args: unknown): NeedInput {
   let parsed: unknown = args;
   if (typeof args === "string") {
     try {
-      parsed = JSON.parse(args);
+      parsed = parseJsonWithinDepth(args);
     } catch (e) {
       throw new Error(`${NEED_INPUT_TOOL_NAME}: arguments are not JSON (${e instanceof Error ? e.message : String(e)})`);
     }

@@ -276,6 +276,18 @@ class TestTheToolDefinedOnce:
             with pytest.raises(ValueError):
                 need_input_from_tool_call(bad)
 
+    def test_a_call_nested_past_the_decoders_limit_is_skipped(self):
+        # json.loads raises RecursionError past its depth limit (near 1,000
+        # levels on 3.11, stack-bound on 3.14); it must still be the ValueError
+        # of a malformed call, or one bad call fails the whole task.
+        from gjallar.needs import need_input_from_tool_call, needs_from_tool_calls
+
+        deep = "[" * 1_000_000 + "]" * 1_000_000
+        with pytest.raises(ValueError, match="arguments are not JSON"):
+            need_input_from_tool_call(deep)
+        asked = needs_from_tool_calls([deep, '{"field": "city", "question": "Which city?"}'])
+        assert [n.field for n in asked.needs] == ["city"]
+
     def test_the_tool_spec_in_every_envelope(self):
         from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA, NEED_INPUT_TOOL_NAME
         from gjallar.tool_formats import need_input_tool_spec, recall_tool
