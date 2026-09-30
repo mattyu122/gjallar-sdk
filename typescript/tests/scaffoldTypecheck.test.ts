@@ -78,6 +78,9 @@ const RUNNABLE = (name: string) => `export declare const ${name}: {
  * signature, so under `typeof yours === "function"` an export typed `Options`
  * narrows to `never` unless the file widens it first, and only the `"sdk"`
  * member of the MCP server union has an `instance`.
+ *
+ * Written as a `.ts` file, not a `.d.ts`: `skipLibCheck` skips declaration
+ * files, where a misspelt type name is `any` and lets every call through.
  */
 const CLAUDE_AGENT_SDK_TYPES = `
 export type McpServerConfig =
@@ -141,7 +144,7 @@ const TSCONFIG = {
     noEmit: true,
     paths: {
       "gjallar-sdk": [join(PACKAGE_ROOT, "src", "index.ts")],
-      "@anthropic-ai/claude-agent-sdk": ["./claude-agent-sdk.d.ts"],
+      "@anthropic-ai/claude-agent-sdk": ["./claude-agent-sdk.ts"],
       langchain: ["./langchain.ts"],
     },
   },
@@ -196,7 +199,7 @@ describe("the TypeScript entry file gjallar init writes", () => {
         writeFileSync(join(project, framework, `${ADAPTER_BASENAME}.ts`), entry);
         writeFileSync(join(project, framework, "YOUR_MODULE.ts"), RUNNABLE(operatorExport(framework, entry)));
       }
-      writeFileSync(join(project, "claude-agent-sdk.d.ts"), CLAUDE_AGENT_SDK_TYPES);
+      writeFileSync(join(project, "claude-agent-sdk.ts"), CLAUDE_AGENT_SDK_TYPES);
       const claude = renderAdapter("claude-agent-sdk", RENDER);
       const exported = operatorExport("Claude", claude);
       for (const [form, operatorOptions] of Object.entries(CLAUDE_OPTION_FORMS)) {
