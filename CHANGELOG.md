@@ -333,6 +333,26 @@ can separate them; the generated comment now says so. A file generated earlier
 keeps the old handler: add `ctx` as its second parameter and pass the config
 as `invoke`'s second argument. pip has no plain LangChain template.
 
+**npm: the `langchain` scaffold sends the customer the reply, not LangChain's
+objects.** Its handler read a message's `.content`, an AgentExecutor's
+`.output` or an LLMChain's `.text`, and sent anything else as
+`JSON.stringify(result)`. langchain v1's `createAgent` answers with its state,
+so every customer received the serialized thread — earlier turns, tool calls
+and tool results — and with a checkpointer a little more every turn (a
+one-line answer arrived in 2.9 KB on the first turn and 5.6 KB on the second,
+against about 210 bytes now). A `ConversationChain` answer went out as
+`{"response":"…"}`, a `createRetrievalChain` answer went out with the documents
+it retrieved, and a message whose `.content` is a list of blocks, as
+@langchain/openai returns on the Responses API it picks by itself for gpt-5.6
+and codex models, went out serialized. The handler now takes the reply from the
+thread's last message, reads a message's text through `.text`, and reads
+`.response` and `.answer`; a reply with no text sends that one message, never
+the thread, and a Runnable that returns nothing or `null` sends
+"(no response)" where the customer used to read "undefined". The comment names
+`createAgent`'s input, `{ messages: [{ role: "user", content: message }] }`,
+since a bare string makes it throw. A file generated earlier keeps the old
+handler; regenerate it with `--out` and move the handler across.
+
 **Every pip scaffold's import TODO asks for what its handler uses.** Three
 did not. `custom` wrote a live `from YOUR_MODULE import …` although its
 handler echoes until the operator writes one, so the untouched file stopped

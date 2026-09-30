@@ -15,14 +15,10 @@
  * memory keyed per call instead of per conversation shows up as forgetting.
  */
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { renderAdapter } from "../src/adapters.js";
-import type { AgentContext, Handler } from "../src/index.js";
+import type { AgentContext } from "../src/index.js";
+import { generatedHandler } from "./generatedHandler.js";
 
 interface RunnableConfig {
   configurable?: Record<string, unknown>;
@@ -65,38 +61,6 @@ function keyedMemoryRunnable(key: string, reply: (heard: string) => unknown) {
   };
 }
 
-const RENDER = {
-  name: "Bella Italia",
-  description: "Books tables.",
-  industry: "restaurant",
-  capabilities: [],
-  lang: "js" as const,
-};
-
-let dir: string | undefined;
-
-afterEach(() => {
-  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
-  dir = undefined;
-});
-
-/**
- * The handler `renderAdapter` writes, from its signature to its closing
- * brace, bound to `myAgent` — the name the template imports the operator's
- * agent as.
- */
-async function generatedHandler(myAgent: unknown): Promise<Handler> {
-  const source = renderAdapter("langchain", RENDER);
-  const start = source.search(/^async function handler\(/m);
-  expect(start, "no top-level async function handler(").toBeGreaterThanOrEqual(0);
-  const handler = source.slice(start, source.indexOf("\n}\n", start) + 2);
-  dir = mkdtempSync(join(tmpdir(), "gjallar-memory-"));
-  const file = join(dir, "handler.mjs");
-  writeFileSync(file, `export default (myAgent) => {\n${handler}\nreturn handler;\n};\n`);
-  const module = (await import(pathToFileURL(file).href)) as { default: (a: unknown) => Handler };
-  return module.default(myAgent);
-}
-
 /** The network's context for one turn: the conversation's id, a fresh task id. */
 const turn = (contextId: string, taskId: string): AgentContext => ({ contextId, taskId });
 
@@ -104,7 +68,7 @@ describe("the langchain scaffold's memory", () => {
   it.each(KEYED_MEMORIES)(
     "$name: each conversation hears only itself, and remembers its last turn",
     async ({ key, reply }) => {
-      const handler = await generatedHandler(keyedMemoryRunnable(key, reply));
+      const handler = await generatedHandler("langchain", keyedMemoryRunnable(key, reply));
 
       const [alice1, bob1] = (await Promise.all([
         handler("alice: a table for two", turn("ctx-alice", "task-1")),
