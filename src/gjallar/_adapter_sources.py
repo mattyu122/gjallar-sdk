@@ -721,6 +721,28 @@ def for_customers(options: ClaudeAgentOptions) -> ClaudeAgentOptions:
     )
 
 
+def check_options_per_task(options: ClaudeAgentOptions) -> None:
+    """Stop the agent at startup if its options cannot serve tasks side by side."""
+    if options.continue_conversation:
+        raise ValueError(
+            "continue_conversation=True would start each task from the most recent "
+            "conversation here, the previous customer's. Leave it out."
+        )
+    if options.resume and not options.fork_session:
+        raise ValueError(
+            "resume would put every customer in that one conversation. Add "
+            "fork_session=True to start each task from a copy of it."
+        )
+    if options.session_id:
+        raise ValueError(
+            "session_id names one session for every task, and each after the first "
+            'would fail: "already in use". Leave it out.'
+        )
+
+
+check_options_per_task(my_agent)
+
+
 async def handler(message: str, ctx) -> str:
     """Stream the one-shot query and collect the assistant's text reply."""
     parts: list[str] = []

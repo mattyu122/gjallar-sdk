@@ -39,6 +39,10 @@ class _Options:
     """``ClaudeAgentOptions``: the fields these tests read, with its defaults."""
 
     system_prompt: str | None = None
+    continue_conversation: bool = False
+    resume: str | None = None
+    fork_session: bool = False
+    session_id: str | None = None
     verbatim_prompts: bool = False
     setting_sources: list[str] | None = None
 

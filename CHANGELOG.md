@@ -134,6 +134,28 @@ compares package names as pip does, so `claude_agent_sdk==0.2.160` no longer
 gets a second line appended. A `gjallar_deploy.py` generated earlier still
 has all of this: guide 07 says what to change.
 
+**The Claude Agent SDK scaffold keeps each task's tools when tasks overlap,
+and refuses options that would mix customers.** Every task ran on the one
+options object the entry file imports. In npm an in-process MCP server from
+`createSdkMcpServer()` serves one query at a time, and
+`@anthropic-ai/claude-agent-sdk` drops it from an overlapping query with only a
+debug-level log: on 0.3.285 one of five simultaneous tasks used its tool and
+four answered without it. `myAgent` may now be a function (optionally `async`)
+that builds the options, called for every task; create the server inside it.
+At startup the file builds the options twice and refuses to start when both
+builds share an in-process server or an `abortController`, since aborting a
+shared one failed every task in flight and every later one. Both packages also
+refuse, at startup, options that mix customers: `continue` /
+`continue_conversation` (each task started from the previous customer's
+conversation), `resume` without `forkSession` / `fork_session` (every customer
+added to one conversation) and a fixed `sessionId` / `session_id` (each task
+after the first failed, "already in use"); `resume` with a fork is allowed.
+pip's `claude-agent-sdk` (0.2.162) runs an in-process server per query, so
+five of five kept their tools and pip takes no function (`typescript/DESIGN.md`).
+A file generated earlier keeps the old handler: guide 07 says what to copy,
+and why an older npm file must not be pointed at a function before its handler
+changes — it would run every task with none of the operator's options.
+
 **npm `gjallar init` writes `.mts` into a CommonJS TypeScript project.** A
 TypeScript project with `"type": "commonjs"` or no `type` got
 `gjallar_deploy.ts`, which `tsc` rejects (TS1470, TS1309 — `import.meta` and

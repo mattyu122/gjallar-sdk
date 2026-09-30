@@ -52,6 +52,17 @@ as does a Claude Code CLI older than 2.1.248 named by
 `pathToClaudeCodeExecutable`. A file generated before this has no
 `forCustomers()`, and `init` does not overwrite it: add one by hand.
 
+Tasks run side by side on those options. An in-process MCP server from
+`createSdkMcpServer()` serves one query at a time, so if yours hold one, an
+`abortController` or a `sessionId`, export a function that builds them and
+point the import at it: every task then gets its own. The file refuses to start
+with any of those shared by every task, with `continue`, and with `resume`
+without `forkSession`. A file generated before this has no `optionsForTask()`
+and passes `forCustomers(myAgent)`: pointed at a function, it runs every task
+with none of your options in JavaScript. Copy `optionsForTask()`,
+`checkOptionsPerTask()` and the line that calls it from a freshly generated
+file, and change the handler to `forCustomers(await optionsForTask(myAgent))`.
+
 **By hand.** `serve()` is the shorthand for the same two endpoints. It stays a
 public API; no scaffold writes it.
 

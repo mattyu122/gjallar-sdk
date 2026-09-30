@@ -324,6 +324,26 @@ These are intentional and do not affect conformant Gjallar traffic:
   and so ignores the option. A CLI the operator names (`cli_path` /
   `pathToClaudeCodeExecutable`) is theirs to keep current in both; guide 07
   says so.
+- **Claude Agent SDK scaffold: only npm takes a function for its options, and
+  only npm refuses an in-process MCP server or an abort controller shared by
+  every task.** Both SDKs run up to 64 tasks at once by default, on the
+  options the operator imports. `@anthropic-ai/claude-agent-sdk` connects an
+  in-process server (`createSdkMcpServer()`) to one query at a time and drops
+  it, with a debug-level log, from any query that overlaps: on 0.3.285 against
+  a mock, one of five overlapping tasks used its tool and four were offered
+  none of the server's tools.
+  Aborting a shared `abortController` failed every task in flight and every
+  later one. So `myAgent` may be a function that builds the options for each
+  task, and the file refuses to start when two builds share either.
+  `claude-agent-sdk` (0.2.162) runs each query's in-process server on a
+  session of its own (five of five overlapping tasks used the tool, in four
+  runs) and `ClaudeAgentOptions` has no abort controller, so pip neither
+  refuses a shared server nor takes a function. Both refuse, at startup,
+  `continue_conversation` / `continue` (each task would start from the
+  previous customer's conversation), `resume` without `fork_session` /
+  `forkSession` (every customer in one conversation) and a `session_id` /
+  `sessionId` every task would share (each after the first fails, "already in
+  use"); npm accepts a `sessionId` its function makes anew for each task.
 
 - **`init` leaves the framework's packages out of `package.json`.** pip's
   `init` appends them to an existing `requirements.txt` (`_ensure_requirement`

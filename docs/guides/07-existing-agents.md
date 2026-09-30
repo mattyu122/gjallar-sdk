@@ -275,6 +275,62 @@ permission mode. Anything the agent can reach, a customer can ask it to use.
 `strict_mcp_config` / `strictMcpConfig` narrows MCP servers to the ones in
 your code, dropping your project's `.mcp.json` as well.
 
+### Claude Agent SDK: tasks run side by side on your options
+
+Gjallar runs up to 64 tasks at once by default
+(`GJALLAR_HANDLER_CONCURRENCY`), and each one gets the options your import
+names. Most options are configuration and are shared safely. These are not;
+where the table says refused, the generated file stops at startup with an
+error naming the option rather than serve customers with it:
+
+| In your options (pip / npm) | What sharing it does | pip | npm |
+|---|---|---|---|
+| an in-process MCP server: `create_sdk_mcp_server()` / `createSdkMcpServer()` | in npm, a task that overlaps another runs without that server's tools, and only a debug-level log says so; pip runs a session of it per query | allowed | refused unless built per task |
+| `abortController` (npm only) | aborting it fails every task in flight, and every task after | — | refused unless built per task |
+| `continue_conversation=True` / `continue: true` | each task starts from the most recent conversation: the previous customer's | refused | refused |
+| `resume` without `fork_session=True` / `forkSession: true` | every customer is added to that one conversation | refused | refused |
+| `session_id` / `sessionId` | every task after the first fails: "already in use" | refused | refused unless built per task |
+
+`resume` with `fork_session=True` / `forkSession: true` stays allowed: each
+task starts from its own copy of the session you resume, so every customer
+sees what you put in it and nothing of each other's.
+
+**npm: build the options per task.** Export a function that returns your
+options, and point the import at it. The handler calls it for every task, so
+each gets its own server, controller and session id. It may be `async`.
+
+```ts
+// src/agent.ts
+import { createSdkMcpServer, type Options } from "@anthropic-ai/claude-agent-sdk";
+import { findTable } from "./tools.js";
+
+export function makeOptions(): Options {
+  return {
+    systemPrompt: "You book tables for Bella Italia.",
+    mcpServers: { bookings: createSdkMcpServer({ name: "bookings", tools: [findTable] }) },
+  };
+}
+```
+
+```ts
+// gjallar_deploy.ts
+import { makeOptions as myAgent } from "./src/agent.js";
+```
+
+The file checks by building your options twice when it starts and comparing
+the two, so a function that hands back one server made outside it is refused
+as well, and your function runs twice before the first task. Two builds cannot
+show a pool your function hands out in turn: create what one query keeps to
+itself inside the function, on every call.
+
+**No `check_options_per_task()` / `checkOptionsPerTask()` in your generated
+file?** It predates this. Copy the function and the line that calls it from a
+freshly generated file. In npm, before you point the import at a function,
+also copy `optionsForTask()` and change the handler's `forCustomers(myAgent)`
+to `forCustomers(await optionsForTask(myAgent))`: the older handler runs a
+function export with none of your options in JavaScript, and does not compile
+in TypeScript.
+
 ---
 
 ## 4 — Declare actions
