@@ -88,6 +88,10 @@ def _detect_existing_project(path: Path) -> str | None:
     the bytes that might not decode. The locale's encoding crashed init here,
     before it wrote anything, on a file it could not decode.
     """
+    if not path.exists():
+        # A --force-new or new --dir target that does not exist yet: ``init``
+        # creates it only when it writes the first file.
+        return None
     pyproject = path / "pyproject.toml"
     if pyproject.exists():
         try:
@@ -410,8 +414,6 @@ def _init(args: argparse.Namespace) -> int:
     name = args.name or _prompt("Name", "My Agent")
 
     target = _resolve_target(args, name)
-    with writing(target):
-        target.mkdir(parents=True, exist_ok=True)
     existing = _detect_existing_project(target)
     if existing:
         print(f"  existing Python project detected: {existing} — adding the")
@@ -449,6 +451,10 @@ def _init(args: argparse.Namespace) -> int:
         print("  --dry-run: nothing written. Re-run without --dry-run.\n")
         return 0
 
+    # Created at the first write, not when the target is resolved: a dry run,
+    # or a run that stops at a prompt, must leave no directory behind.
+    with writing(target):
+        target.mkdir(parents=True, exist_ok=True)
     _write_entry_file(entry_path, rendered, force=getattr(args, "force", False))
 
     _write_project_files(

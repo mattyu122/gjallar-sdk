@@ -224,6 +224,14 @@ holds the API key, unignored; that is now a warning. `gjallar skill install`
 reports the same way. pip stops on a `requirements.txt` it cannot read where
 npm warns and goes on for `package.json`; `typescript/DESIGN.md` records it.
 
+**pip's `gjallar init --dry-run` creates nothing.** It made the target
+directory as soon as it had worked out where it was, before checking
+`--dry-run`, so every dry run with `--force-new` or a new `--dir` left an empty
+folder behind, as did a run that stopped at a prompt (exit 130). The directory
+is now created just before the first file is written, and the existing-project
+check reads a directory that is not there yet as no project rather than
+crashing. npm already worked this way; new tests pin it in both packages.
+
 **pip's `gjallar init` reads and writes UTF-8, as npm's always did.** It used
 the machine's default encoding for every file. On a Western Windows code page
 the em dash every generated entry file contains became a byte Python refuses
