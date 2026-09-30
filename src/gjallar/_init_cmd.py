@@ -47,6 +47,7 @@ from gjallar._init_templates import (
     env_example,
 )
 from gjallar._skill_cmd import SKILL_DIRS, SKILL_NAME, describe, install_skill
+from gjallar._term import _warn
 from gjallar.adapters import (
     ADAPTER_TEMPLATES,
     CHOOSE_ONLY_FRAMEWORKS,
@@ -79,11 +80,16 @@ def _detect_existing_project(path: Path) -> str | None:
       - ``pyproject.toml`` with a ``[project]`` table or ``dependencies``
       - a top-level ``.py`` file (outside dotted/pycache dirs)
       - a non-empty ``requirements.txt``
+
+    Both files are read as UTF-8, replacing what does not decode: that is
+    pyproject.toml's encoding by the TOML spec, and neither answer depends on
+    the bytes that might not decode. The locale's encoding crashed init here,
+    before it wrote anything, on a file it could not decode.
     """
     pyproject = path / "pyproject.toml"
     if pyproject.exists():
         try:
-            content = pyproject.read_text()
+            content = pyproject.read_text(encoding="utf-8", errors="replace")
         except OSError:
             content = ""
         if "[project]" in content or "dependencies" in content:
@@ -96,7 +102,7 @@ def _detect_existing_project(path: Path) -> str | None:
     reqs = path / "requirements.txt"
     if reqs.exists():
         try:
-            if reqs.read_text().strip():
+            if reqs.read_text(encoding="utf-8", errors="replace").strip():
                 return "non-empty requirements.txt"
         except OSError:
             pass
@@ -185,11 +191,13 @@ def _write_if_absent(path: Path, content: str) -> bool:
 
     With one swap, like every write here: a file cut short would exist, so
     every later run would keep it and none would repair it.
+    UTF-8, which is what Docker, python-dotenv, git and pip read these files
+    as first, whatever the machine's locale.
     """
     if path.exists():
         print(f"  kept   {path}  (already present, left untouched)")
         return False
-    _atomic_write(path, content)
+    _atomic_write(path, content, encoding="utf-8")
     print(f"  wrote  {path}")
     return True
 
@@ -224,6 +232,10 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
     Never clobbers by default: this command runs inside repositories that
     already have an agent, and the entry file is the piece the operator edits.
     ``--force`` is the explicit override.
+
+    Always UTF-8, which is how Python reads source (PEP 3120): the templates
+    and the operator's metadata are not all ASCII, and a Windows code page
+    would write them as bytes Python rejects, or fail to write them at all.
     """
     if entry_path.exists() and not force:
         print(f"  kept   {entry_path}  (already present, left untouched)")
@@ -232,7 +244,7 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
     # Honour a nested --out (e.g. --out deploy/gjallar_deploy.py).
     entry_path.parent.mkdir(parents=True, exist_ok=True)
     existed = entry_path.exists()
-    _atomic_write(entry_path, rendered)
+    _atomic_write(entry_path, rendered, encoding="utf-8")
     print(f"  {'wrote ' if not existed else 'replaced'} {entry_path}")
 
 
@@ -247,7 +259,8 @@ def _write_project_files(
 
     requirements.txt is the one file that is edited rather than skipped
     when present: ``gjallar`` and the framework's extra deps are appended
-    if absent. The Dockerfile names ``entry_file`` — the name comes from
+    if absent. One that is not UTF-8 is left as it is, and the operator is
+    told what to add. The Dockerfile names ``entry_file`` — the name comes from
     the adapter registry, never a literal — so it always runs the file
     that was actually written.
 
@@ -260,9 +273,18 @@ def _write_project_files(
 
     requirements = target / "requirements.txt"
     _write_if_absent(requirements, f"gjallar>={__version__}\n")
-    _ensure_requirement("gjallar", root=target)
-    for dep in extra_deps:
-        _ensure_requirement(dep, root=target)
+    packages = ["gjallar", *extra_deps]
+    try:
+        for pkg in packages:
+            _ensure_requirement(pkg, root=target)
+    except UnicodeDecodeError:
+        # Raised by the first read, before anything was written.
+        print(
+            _warn(
+                f"{requirements} is not UTF-8, so init left it as it is. "
+                f"Add any of these it lacks: {', '.join(packages)}"
+            )
+        )
 
     # Ship a Dockerfile (universal HTTPS-host artifact — works on Render,
     # Railway, Fly, Cloud Run, App Runner, Heroku, k8s, your own VPS).

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import codecs
 import json
 import os
 import sys
@@ -1158,6 +1159,157 @@ def test_cmd_init_force_keeps_old_entry_when_write_dies(tmp_path, monkeypatch, c
         cli.cmd_init(_init_args(force=True))
     assert entry.read_text() == "# mine\n"
     assert "replaced gjallar_deploy.py" not in capsys.readouterr().out
+
+
+def _run_in_legacy_locale(cwd, *argv: str):
+    """Run ``python *argv`` with a non-UTF-8 default text encoding.
+
+    ``LC_ALL=C`` makes it ASCII on Linux and macOS once UTF-8 mode and C-locale
+    coercion, which would each turn it back into UTF-8, are off. Windows
+    ignores ``LC_ALL`` and keeps its ANSI code page. Only a new interpreter
+    can do this: patching ``locale`` in-process changes what ``locale``
+    reports, not what ``open()`` defaults to. Output stays UTF-8 so that
+    printing is not what fails.
+    """
+    import os
+    import subprocess
+
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONIOENCODING": "utf-8",
+        "GJALLAR_NO_UPDATE_CHECK": "1",
+    }
+    return subprocess.run(
+        [sys.executable, *argv],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+@pytest.fixture(scope="module")
+def legacy_locale(tmp_path_factory):
+    """``_run_in_legacy_locale``, or a skip where the default stays UTF-8
+    anyway (a Windows box set to "Use Unicode UTF-8"), since a pass there
+    would prove nothing."""
+    probe = _run_in_legacy_locale(
+        tmp_path_factory.mktemp("probe"), "-c", "import locale; print(locale.getencoding())"
+    )
+    if probe.stdout.strip().lower().replace("-", "") in {"utf8", "cp65001"}:
+        pytest.skip("this platform keeps a UTF-8 default under LC_ALL=C")
+    return _run_in_legacy_locale
+
+
+def test_cmd_init_entry_file_is_utf8_whatever_the_locale(tmp_path, legacy_locale):
+    """Python reads a source file as UTF-8 (PEP 3120), so the entry file has to
+    be UTF-8 on every machine init runs on. Every template carries an em dash
+    and ``--name`` and friends carry the operator's own text. Written in the
+    locale's encoding, Windows cp1252 turned the dash into byte 0x97, which
+    ``python gjallar_deploy.py`` refuses, and a code page with no dash at all
+    (cp932, or ASCII here) made init itself crash. npm writes UTF-8 always
+    (typescript/tests/init.test.ts)."""
+    result = legacy_locale(
+        tmp_path, "-m", "gjallar", "init", "--framework", "anthropic", "--name", "Probe"
+    )
+
+    assert result.returncode == 0, result.stderr
+    raw = (tmp_path / "gjallar_deploy.py").read_bytes()
+    assert "—".encode() in raw
+    compile(raw, "gjallar_deploy.py", "exec")
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "reason"),
+    [
+        (
+            "pyproject.toml",
+            '[project]\nname = "x"\nauthors = [{name = "服部"}]\ndependencies = []\n',
+            "pyproject.toml with dependencies",
+        ),
+        ("requirements.txt", "# 客服 deps\nrequests\n", "non-empty requirements.txt"),
+    ],
+)
+def test_cmd_init_reads_an_existing_project_whatever_the_locale(
+    tmp_path, legacy_locale, filename, content, reason
+):
+    """init looks at the project before it writes anything, so a file it
+    could not decode crashed it with nothing written, on the files of any
+    project whose author or comments are not ASCII. pyproject.toml is UTF-8 by
+    the TOML spec. Neither read needs more than whether the file names
+    dependencies or has content, which any encoding answers. npm reads
+    package.json as UTF-8."""
+    (tmp_path / filename).write_bytes(content.encode())
+
+    result = legacy_locale(
+        tmp_path, "-m", "gjallar", "init", "--framework", "custom", "--name", "Probe", "--dry-run"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert f"existing Python project detected: {reason}" in result.stdout
+
+
+def test_cmd_init_appends_to_a_utf8_requirements_txt_whatever_the_locale(tmp_path, legacy_locale):
+    """pip reads requirements.txt as UTF-8 before anything else, and so does
+    init now: a UTF-8 comment the locale could not decode crashed it."""
+    (tmp_path / "requirements.txt").write_bytes("# 客服 deps\nrequests\n".encode())
+
+    result = legacy_locale(
+        tmp_path, "-m", "gjallar", "init", "--framework", "bedrock", "--name", "Probe"
+    )
+
+    assert result.returncode == 0, result.stderr
+    text = (tmp_path / "requirements.txt").read_bytes().decode("utf-8")
+    assert text.splitlines() == ["# 客服 deps", "requests", "gjallar", "boto3"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # Windows PowerShell 5.1 saves ``pip freeze > requirements.txt`` so.
+        codecs.BOM_UTF16_LE + "requests==2.32.3\r\n".encode("utf-16-le"),
+        "# café deps\nrequests\n".encode("cp1252"),
+    ],
+    ids=["utf-16", "cp1252"],
+)
+def test_cmd_init_leaves_a_requirements_txt_that_is_not_utf8_as_it_is(
+    tmp_path, monkeypatch, capsys, raw
+):
+    """Rewriting a file init cannot decode corrupts it: ASCII appended to a
+    UTF-16 file is a file pip can no longer read. So init leaves it alone and
+    says once what to add, and scaffolds the rest."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_bytes(raw)
+
+    assert cli.cmd_init(_init_args(framework="bedrock")) == 0
+
+    assert (tmp_path / "requirements.txt").read_bytes() == raw
+    out = _strip_ansi(capsys.readouterr().out)
+    assert out.count("requirements.txt is not UTF-8") == 1
+    assert "Add any of these it lacks: gjallar, boto3" in out
+    assert (tmp_path / "gjallar_deploy.py").exists()
+
+
+def test_write_if_absent_writes_utf8_whatever_the_locale(tmp_path, legacy_locale):
+    """The Dockerfile, .env.example and .gitignore templates are ASCII, but the
+    Dockerfile's CMD names the entry file, and ``--out`` can name it anything.
+    Docker, python-dotenv and git read UTF-8; npm writes it."""
+    result = legacy_locale(
+        tmp_path,
+        "-c",
+        r"from pathlib import Path; from gjallar._init_cmd import _write_if_absent; "
+        r"from gjallar._init_templates import dockerfile; "
+        r"_write_if_absent(Path('Dockerfile'), dockerfile('服.py'))",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "服.py".encode() in (tmp_path / "Dockerfile").read_bytes()
 
 
 def test_cmd_init_respects_custom_out_path(tmp_path, monkeypatch):

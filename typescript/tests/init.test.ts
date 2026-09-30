@@ -697,11 +697,43 @@ describe("rewriting a file the operator has", () => {
   );
 });
 
+// --- encoding ----------------------------------------------------------------
+
+describe("the entry file's encoding", () => {
+  it("is UTF-8 whatever the platform's code page", async () => {
+    // writeFileSync encodes a string as UTF-8 on every platform. pip has to
+    // ask for UTF-8 explicitly, or a Windows code page writes the operator's
+    // text as bytes Python rejects; this pins that npm is never handed another
+    // encoding. pip: test_cmd_init_entry_file_is_utf8_whatever_the_locale.
+    const name = "Café — 客服";
+    expect(await cmdInit(args({ name, framework: "custom" }))).toBe(0);
+    const raw = readFileSync(join(tmp, ENTRY));
+    expect(raw.includes(Buffer.from(name, "utf8"))).toBe(true);
+    expect(() => new TextDecoder("utf-8", { fatal: true }).decode(raw)).not.toThrow();
+  });
+
+  it("carries a non-ASCII --out into the Dockerfile as UTF-8", async () => {
+    // The Dockerfile's CMD names the entry file; Docker reads it as UTF-8.
+    // pip: test_write_if_absent_writes_utf8_whatever_the_locale.
+    expect(await cmdInit(args({ name: "X", framework: "custom", out: "服.js" }))).toBe(0);
+    expect(readFileSync(join(tmp, "Dockerfile")).includes(Buffer.from("服.js", "utf8"))).toBe(true);
+  });
+});
+
 // --- existing-project detection ----------------------------------------------
 
 describe("detectExistingProject", () => {
   it("flags a package.json that names a package or declares deps", () => {
     writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "app" }));
+    expect(detectExistingProject(tmp)).toBe("package.json with dependencies");
+  });
+
+  it("flags a package.json whose bytes are not all UTF-8", () => {
+    // Read as UTF-8 with bad bytes replaced, as pip reads pyproject.toml and
+    // requirements.txt: neither answer depends on them, and a strict decode
+    // would stop init before it wrote anything. pip:
+    // test_cmd_init_reads_an_existing_project_whatever_the_locale.
+    writeFileSync(join(tmp, "package.json"), Buffer.from('{"name":"app","author":"José"}', "latin1"));
     expect(detectExistingProject(tmp)).toBe("package.json with dependencies");
   });
 

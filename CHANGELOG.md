@@ -209,6 +209,21 @@ executable bit it used to drop and refuses a read-only file, as npm always
 did. What a rename cannot keep: other hard links to the file keep the old
 text, and a file owned by someone else becomes owned by whoever ran `init`.
 
+**pip's `gjallar init` reads and writes UTF-8, as npm's always did.** It used
+the machine's default encoding for every file. On a Western Windows code page
+the em dash every generated entry file contains became a byte Python refuses
+to load (`python gjallar_deploy.py` stopped with a SyntaxError); on a Japanese
+one `init` crashed outright, and it also crashed before writing anything on a
+`pyproject.toml` holding non-ASCII text. Everything `init` writes is now
+UTF-8, which Docker, python-dotenv, git and pip read first, and existing files
+are read as UTF-8. A `requirements.txt` that is not UTF-8 — `pip freeze >`
+in Windows PowerShell 5.1 saves UTF-16 — used to be silently corrupted by the
+appended line, leaving a file pip could not read; it is now left byte for
+byte as it was, with a warning naming the packages to add. The new tests run
+a fresh Python whose default encoding really is ASCII: patching
+`locale.getencoding` does not change what `open()` uses, so a test built that
+way passed against the broken code.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the

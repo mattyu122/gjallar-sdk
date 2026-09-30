@@ -508,17 +508,21 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
 
     The file is the operator's and this runs without ``--force``, so the new
     text goes in with one swap: a kill or a full disk leaves what they had.
+    UTF-8, as pip reads the file first. Anything else raises
+    ``UnicodeDecodeError`` with the file left as it is: text appended to a file
+    in another encoding, such as the UTF-16 Windows PowerShell 5.1 saves,
+    makes it one pip can no longer read.
     """
     req = root / "requirements.txt"
     if not req.exists():
         return
-    existing = req.read_text()
+    existing = req.read_text(encoding="utf-8")
     # Match by project name, whatever the pin or spelling: pip reads
     # "claude_agent_sdk==0.2.160" and "claude-agent-sdk>=0.2.158" as one package.
     if _requirement_name(pkg) in {_requirement_name(line) for line in existing.splitlines()}:
         return
     trailing_nl = "" if existing.endswith("\n") else "\n"
-    _atomic_write(req, existing + trailing_nl + f"{pkg}\n")
+    _atomic_write(req, existing + trailing_nl + f"{pkg}\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

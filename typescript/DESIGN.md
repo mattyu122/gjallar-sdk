@@ -347,7 +347,8 @@ These are intentional and do not affect conformant Gjallar traffic:
 
 - **`init` leaves the framework's packages out of `package.json`.** pip's
   `init` appends them to an existing `requirements.txt` (`_ensure_requirement`
-  in `cli.py`); npm's adds only `gjallar-sdk`, whose range it knows, and
+  in `cli.py`), or names them when the file is not UTF-8 and leaves it as it
+  is; npm's adds only `gjallar-sdk`, whose range it knows, and
   prints the install command for the rest (`installCommand` in
   `commands/scaffold.ts`). A `package.json` entry needs a semver range, and
   `init` would have to invent one for someone else's package; a
