@@ -285,16 +285,24 @@ These are intentional and do not affect conformant Gjallar traffic:
     Python's `repr()`, escapes included; which characters are printable follows
     the JS engine's Unicode tables rather than CPython's.
   - A body nested deeper than CPython's `json` can decode — about 1,000
-    levels on 3.11, 10,000 on 3.12 and 3.13 — is not JSON to pip, which fails
+    levels on 3.11, 10,000 on 3.12 and 3.13, and on 3.14 whatever the C
+    stack holds (about 47,000 on Linux, 116,000 on macOS, both measured on
+    arm64) — is not JSON to pip, which fails
     each check it answers as "invalid JSON" or "non-JSON response".
     `JSON.parse` reads it, so here the card and the reply fail on their shape
     instead, and the protocol check fails quoting the body back, since
     `pyReprJson` recurses. The self-evaluation check passes here, the body
     being JSON with no `error` member; pip fails it, and so does
-    registration, whose CPython (3.12) cannot decode it either. Between the
-    two limits pip's report depends on its Python: 3.11 fails each check as
-    not JSON, 3.12 and 3.13 read the body as JSON, as npm and registration
-    do. No agent sends one.
+    registration, whose CPython (3.12) cannot decode it either. Below the
+    highest limit pip's report depends on its Python: a body 5,000 levels
+    deep is not JSON to 3.11 and is JSON to 3.12 and up, as to npm and
+    registration; one 30,000 deep is JSON to 3.14 alone. No agent sends one.
+  - A reply too deep to quote back fails the check that quotes it, in both,
+    and the line names the runtime's own error: `RecursionError: …` in pip,
+    `RangeError: Maximum call stack size exceeded` here. A body sent as text
+    reaches it in pip only on 3.14 on macOS, whose `json` reads bodies
+    (about 116,000 levels) deeper than `repr()` and `str()` follow (about
+    70,000); on every other Python both give up at the same depth.
   - A URL no request can be sent to fails every check that calls the agent,
     in both, each named by its client: httpx raises `InvalidURL` for a port
     that is not a number or an unbalanced `[` and accepts `:99999` only to

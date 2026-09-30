@@ -10,6 +10,12 @@ name: CI
 # `ruff check` and `ruff format --check` run here and in .gitlab-ci.yml
 # (`python:lint`). The pin lives in pyproject.toml only — bump it there and
 # both pipelines follow. The API repo still carries the old debt.
+#
+# Tests run on every CPython requires-python admits, because the versions are
+# not interchangeable: json.loads stops at ~1,000 nesting levels on 3.11,
+# ~10,000 on 3.12 and 3.13, and at the C stack on 3.14, and a test once passed
+# on the 3.11 dev venv and failed here on 3.12. Keep this matrix, the one in
+# .gitlab-ci.yml (`python:test`) and pyproject.toml's classifiers the same.
 
 on:
   push:
@@ -17,12 +23,34 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    name: Python SDK (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Format check
+        run: ruff format --check .
+
   sdk-python:
-    name: Python SDK (pytest)
+    name: Python SDK (pytest, ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
+      # Which versions fail is the finding, so one failing cancels none.
+      fail-fast: false
       matrix:
-        python-version: ["3.12"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
 
@@ -33,12 +61,6 @@ jobs:
 
       - name: Install dependencies
         run: pip install -e ".[dev]"
-
-      - name: Lint
-        run: ruff check .
-
-      - name: Format check
-        run: ruff format --check .
 
       - name: Tests
         run: python -m pytest -x -q

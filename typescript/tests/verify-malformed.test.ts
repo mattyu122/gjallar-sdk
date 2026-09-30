@@ -44,8 +44,10 @@ afterEach(() => {
 const BASE = "http://localhost:8000";
 
 // Nested past what CPython's json.loads can decode: about 1,000 levels on
-// 3.11, 10,000 on 3.12 and 3.13. The Python suite's DEEP, the same input.
-const DEEP = "[".repeat(100_000) + "]".repeat(100_000);
+// 3.11, 10,000 on 3.12 and 3.13, and on 3.14 whatever the C stack holds —
+// about 47,000 on Linux, 116,000 on macOS. The Python suite's DEEP, the same
+// input.
+const DEEP = "[".repeat(1_000_000) + "]".repeat(1_000_000);
 
 /** Printed lines, as stdout carries them. */
 const lines = (): string[] => written.join("").split("\n");
@@ -201,6 +203,24 @@ describe("a body CPython cannot decode", () => {
     const rc = await verify(agent({ card: deepInvoke }));
     expect(lines()).toContain(line("FAIL", N_ORIGIN, `card_url=${BASE} invoke=://`));
     expect(reported(N_GATE)).toBe(true);
+    expect(rc).toBe(1);
+  });
+});
+
+describe("a reply too deep to quote back", () => {
+  it("is a FAIL of its check, named by the runtime's error (pip: RecursionError)", async () => {
+    const nested = "[".repeat(200_000) + "]".repeat(200_000);
+    const rc = await verify(
+      agent({
+        reply: `{"jsonrpc": "2.0", "id": "verify-msg", "error": {"code": ${nested}}}`,
+        unknown: nested,
+      }),
+    );
+    const overflow = "RangeError: Maximum call stack size exceeded";
+    expect(lines()).toContain(line("FAIL", N_REPLY, overflow));
+    expect(lines()).toContain(line("FAIL", N_PROTO, overflow));
+    // The checks after them still ran.
+    expect(lines()).toContain(line("PASS", N_HTTPS, "skipped — localhost"));
     expect(rc).toBe(1);
   });
 });

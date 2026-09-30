@@ -570,6 +570,22 @@ release that carries the same change (feat-034); until then it sends
 it an agent still on 0.30 answers `SendMessage` with `-32601` and gets the
 legacy retry.
 
+**pip supports Python 3.13 and 3.14, and CI tests every version it
+installs on.** The Python tests ran on 3.12 alone, on GitHub only; GitLab,
+where merge requests land, ran none. Both now run them on 3.11, 3.12, 3.13
+and 3.14, and the package lists 3.13 and 3.14. The versions differ where it
+matters here: json.loads gives up at about 1,000 nesting levels on 3.11,
+10,000 on 3.12 and 3.13, and on 3.14 wherever the C stack runs out (about
+47,000 levels on Linux, 116,000 on macOS). On macOS 3.14 that is deeper than
+`repr()` can follow, so `gjallar verify` read a reply nested 100,000 deep
+and then stopped with a traceback while quoting it back. Such a reply is now
+a FAIL of the check that quotes it, and the checks after it run, as npm's
+verify already did; each names its runtime's error (`RecursionError`,
+`RangeError`). Two tests were fixed on the way: the nested-body one now uses
+a million levels and each Python's own wording, and the locale one passes
+its non-ASCII filename as an escape, since Linux reads a C-locale command
+line as ASCII and the test had failed on every Linux machine.
+
 ## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
 
 Before Gjallar routes a task it asks each candidate agent "can you do this?" —

@@ -1398,12 +1398,15 @@ def test_write_if_absent_writes_utf8_whatever_the_locale(tmp_path, legacy_locale
     """The Dockerfile, .env.example and .gitignore templates are ASCII, but the
     Dockerfile's CMD names the entry file, and ``--out`` can name it anything.
     Docker, python-dotenv and git read UTF-8; npm writes it."""
+    # The name travels as an escape the child decodes: Linux reads a command
+    # line in this locale as ASCII, so a literal 服 arrives as surrogates and
+    # the child stops before it runs a line.
     result = legacy_locale(
         tmp_path,
         "-c",
         r"from pathlib import Path; from gjallar._init_cmd import _write_if_absent; "
         r"from gjallar._init_templates import dockerfile; "
-        r"_write_if_absent(Path('Dockerfile'), dockerfile('服.py'))",
+        r"_write_if_absent(Path('Dockerfile'), dockerfile('\u670d.py'))",
     )
 
     assert result.returncode == 0, result.stderr

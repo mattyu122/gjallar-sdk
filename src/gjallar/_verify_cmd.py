@@ -461,9 +461,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not _ensure_login("gjallar verify"):
         return 1
 
-    # What a call that got no HTTP response raises: a transport failure, or a
-    # URL httpx cannot build a request from (InvalidURL is not an HTTPError).
-    no_response = (httpx.HTTPError, httpx.InvalidURL)
+    # What fails one check and lets the next run, as npm's catch around each
+    # probe does. A call that got no HTTP response raises a transport failure,
+    # or InvalidURL for a URL httpx cannot build a request from (it is not an
+    # HTTPError). A reply nested too deep to quote back raises RecursionError:
+    # from 3.14 json.loads is bounded by the C stack, and on macOS it reads
+    # bodies (about 116,000 levels) deeper than repr() and str() can follow
+    # (about 70,000).
+    fails_the_check = (httpx.HTTPError, httpx.InvalidURL, RecursionError)
 
     base = args.url.rstrip("/")
     print(f"\n  gjallar verify · {base}")
@@ -531,7 +536,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                         emit("WARN", N_CARD, f"({elapsed:.1f}s)")
                     else:
                         emit("PASS", N_CARD, f"({elapsed:.1f}s)")
-    except no_response as exc:
+    except fails_the_check as exc:
         emit("FAIL", N_CARD, f"{type(exc).__name__}: {exc}")
 
     # --- 2. a real message --------------------------------------------------
@@ -589,7 +594,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                             "answered with an empty reply — the endpoint is "
                             "up but returned no text",
                         )
-    except no_response as exc:
+    except fails_the_check as exc:
         emit("FAIL", N_REPLY, f"{type(exc).__name__}: {exc}")
 
     # --- 3. registration's self-evaluation call ----------------------------
@@ -608,7 +613,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         _note_html_404(r)
         eval_status, eval_detail = self_evaluation_verdict(r)
         emit(eval_status, N_EVAL, eval_detail)
-    except no_response as exc:
+    except fails_the_check as exc:
         emit("FAIL", N_EVAL, f"{type(exc).__name__}: {exc}")
 
     # --- 4. unknown method must return -32601 -----------------------------
@@ -646,7 +651,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                     emit("PASS", N_PROTO, "")
                 else:
                     emit("FAIL", N_PROTO, f"got {body!r}")
-    except no_response as exc:
+    except fails_the_check as exc:
         emit("FAIL", N_PROTO, f"{type(exc).__name__}: {exc}")
 
     # --- 5. HTTPS + origin -------------------------------------------------

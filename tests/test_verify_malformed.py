@@ -13,6 +13,7 @@ npm CLI prints it for the same input (``typescript/tests/cli.test.ts``).
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -36,8 +37,15 @@ BASE = "http://localhost:8000"
 
 # A body nested past what json.loads can decode, a depth set by the Python:
 # about 1,000 levels on 3.11 (the recursion limit), 10,000 on 3.12 and 3.13
-# (CPython's C recursion limit). Anything between decodes on 3.12+.
-DEEP = "[" * 100_000 + "]" * 100_000
+# (CPython's C recursion limit), and on 3.14 whatever the C stack holds —
+# about 47,000 on Linux, 116,000 on macOS. A million is past every default
+# stack; 100,000 decoded on macOS 3.14.
+DEEP = "[" * 1_000_000 + "]" * 1_000_000
+
+# How json.loads words that refusal: a count until 3.13, the stack from 3.14.
+TOO_DEEP = (
+    "Stack overflow (used " if sys.version_info >= (3, 14) else "maximum recursion depth exceeded"
+)
 
 
 class _Args:
@@ -227,12 +235,65 @@ def test_a_body_nested_past_the_parsers_limit_is_a_fail_of_each_check(capsys):
     # json.loads raises RecursionError, not ValueError, past its nesting limit.
     rc, lines = _verify(_agent(card=DEEP, reply=DEEP, evaluation=DEEP, unknown=DEEP), capsys)
     for name, reason in (
-        (N_CARD, "invalid JSON: maximum recursion depth exceeded"),
-        (N_REPLY, "non-JSON response: maximum recursion depth exceeded"),
-        (N_EVAL, "non-JSON response: maximum recursion depth exceeded"),
-        (N_PROTO, "non-JSON response: maximum recursion depth exceeded"),
+        (N_CARD, f"invalid JSON: {TOO_DEEP}"),
+        (N_REPLY, f"non-JSON response: {TOO_DEEP}"),
+        (N_EVAL, f"non-JSON response: {TOO_DEEP}"),
+        (N_PROTO, f"non-JSON response: {TOO_DEEP}"),
     ):
         assert any(f"[FAIL] {name}" in line and reason in line for line in lines), name
+    assert rc == 1
+
+
+# --- a reply too deep to quote back -------------------------------------------
+
+
+class _Decoded(httpx.Response):
+    """A 200 whose JSON is ``value``, however deep, handed over already decoded.
+
+    Only on 3.14, on macOS, does json.loads read a body deeper than repr() can
+    quote (about 116,000 levels against 70,000), so a body sent as text reaches
+    the quoting there alone; handed over decoded, it does on every Python.
+    """
+
+    def __init__(self, value: object):
+        super().__init__(200, content=b"{}", headers={"content-type": "application/json"})
+        self._value = value
+
+    def json(self, **kwargs):
+        return self._value
+
+
+def _nested(depth: int) -> list:
+    """A list ``depth`` levels deep, built without recursion."""
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_a_reply_too_deep_to_quote_back_is_a_fail_of_its_check(capsys):
+    # repr() and str() give up on it on every Python, as npm's pyStr and
+    # pyReprJson do (typescript/tests/verify-malformed.test.ts).
+    deep = _nested(200_000)
+    decoded = {
+        "verify-msg": {"jsonrpc": "2.0", "id": "verify-msg", "error": {"code": deep}},
+        "verify-unk": deep,
+    }
+    conformant = _agent()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/.well-known/gjallar.json":
+            rpc_id = json.loads(request.content).get("id")
+            if rpc_id in decoded:
+                return _Decoded(decoded[rpc_id])
+        return conformant(request)
+
+    rc, lines = _verify(handler, capsys)
+    for name in (N_REPLY, N_PROTO):
+        head = _line("FAIL", name, "RecursionError: ")
+        assert any(line.startswith(head) for line in lines), name
+    # The checks after them still ran.
+    assert _line("PASS", N_HTTPS, "skipped — localhost") in lines
     assert rc == 1
 
 
