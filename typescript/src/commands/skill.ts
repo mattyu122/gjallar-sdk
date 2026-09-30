@@ -22,11 +22,12 @@
  *   <pkg>/dist/commands/skill.js (published)     → ../../skills/…
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { atomicWrite } from "../atomic-write.js";
 import { print } from "../cli-shared.js";
 
 export const SKILL_NAME = "gjallar-agent";
@@ -79,16 +80,18 @@ export function skillPath(root: string, target: SkillTarget): string {
   return join(root, SKILL_DIRS[target], SKILL_NAME, SKILL_FILENAME);
 }
 
+/** Both writes go in with one rename: a copy cut short inside its first line
+ * would no longer start with `OURS`, so no later run would refresh it. */
 function writeOne(path: string, text: string): SkillWrite {
   if (existsSync(path)) {
     const existing = readFileSync(path, "utf8");
     if (!existing.startsWith(OURS)) return { path, outcome: "kept" };
     if (existing === text) return { path, outcome: "unchanged" };
-    writeFileSync(path, text);
+    atomicWrite(path, text);
     return { path, outcome: "updated" };
   }
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text);
+  atomicWrite(path, text);
   return { path, outcome: "wrote" };
 }
 

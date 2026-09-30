@@ -27,6 +27,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
+from gjallar._atomic_write import _atomic_write
+
 SKILL_NAME = "gjallar-agent"
 SKILL_FILENAME = "SKILL.md"
 
@@ -91,16 +93,18 @@ def install_skill(
 
 
 def _write_one(path: Path, text: str) -> SkillWrite:
+    """Both writes go in with one swap: a copy cut short inside its first line
+    would no longer start with ``_OURS``, so no later run would refresh it."""
     if path.exists():
         existing = path.read_text(encoding="utf-8")
         if not existing.startswith(_OURS):
             return SkillWrite(path, "kept")
         if existing == text:
             return SkillWrite(path, "unchanged")
-        path.write_text(text, encoding="utf-8")
+        _atomic_write(path, text, encoding="utf-8")
         return SkillWrite(path, "updated")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    _atomic_write(path, text, encoding="utf-8")
     return SkillWrite(path, "wrote")
 
 

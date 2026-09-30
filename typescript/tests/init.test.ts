@@ -17,20 +17,26 @@
 
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PROVIDER_ALIASES, cmdInit, detectExistingProject, looksEmpty } from "../src/commands/init.js";
 import type { InitArgs, PromptFn } from "../src/commands/init.js";
+import { skillPath } from "../src/commands/skill.js";
 import {
   SDK_DEPENDENCY_RANGE,
   dockerfile,
@@ -41,9 +47,9 @@ import {
   slugify,
 } from "../src/templates.js";
 
-// `renameSync` is the real one for every test. The --force block makes it fail
-// for the entry file alone, the way pip's
-// test_atomic_write_no_partial_file_on_interrupt makes `os.replace` fail.
+// `renameSync` is the real one unless a test makes it fail for one file, the
+// way pip's test_atomic_write_no_partial_file_on_interrupt makes `os.replace`
+// fail (see `failRenameOnto`).
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, renameSync: vi.fn(actual.renameSync) };
@@ -84,6 +90,19 @@ const args = (overrides: Partial<InitArgs> = {}): InitArgs => ({
   prompt: noPrompt,
   ...overrides,
 });
+
+/**
+ * Make the rename onto any file called `name` fail, as a kill or a full disk
+ * would stop it; every other rename goes through. pip's `_fail_replace_onto`
+ * does the same (tests/test_cli.py).
+ */
+async function failRenameOnto(name: string): Promise<void> {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  vi.mocked(renameSync).mockImplementation((from, to) => {
+    if (basename(String(to)) === name) throw new Error("simulated kill");
+    actual.renameSync(from, to);
+  });
+}
 
 // --- slug --------------------------------------------------------------------
 
@@ -504,19 +523,178 @@ describe("--force", () => {
     // Killed, or out of disk, before the new file lands: the operator must
     // still have the agent they had. Only the rename onto the entry file
     // fails, so an earlier write failing cannot make this pass.
-    const entry = join(tmp, ENTRY);
-    writeFileSync(entry, "// mine\n");
-    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-    vi.mocked(renameSync).mockImplementation((from, to) => {
-      if (to === entry) throw new Error("simulated kill");
-      actual.renameSync(from, to);
-    });
+    writeFileSync(join(tmp, ENTRY), "// mine\n");
+    await failRenameOnto(ENTRY);
     await expect(cmdInit(args({ name: "X", framework: "custom", force: true }))).rejects.toThrow(
       "simulated kill",
     );
     expect(read(ENTRY)).toBe("// mine\n");
     expect(stdout()).not.toContain(`replaced ${ENTRY}`);
   });
+});
+
+// --- a write that dies before it lands ----------------------------------------
+
+describe("a write that dies before it lands", () => {
+  // init rewrites package.json and .gitignore in place without --force, so
+  // each goes in with one rename: stopped before it, the operator still has
+  // exactly what they had. pip locks the same for requirements.txt
+  // (tests/test_cli.py).
+  const run = (): Promise<number> => cmdInit(args({ name: "X", framework: "custom" }));
+
+  it("leaves the operator's package.json exactly as it was", async () => {
+    const original = JSON.stringify({ name: "mine", version: "2.0.0" });
+    writeFileSync(join(tmp, "package.json"), original);
+    await failRenameOnto("package.json");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(read("package.json")).toBe(original);
+  });
+
+  it("leaves no package.json rather than part of a new one", async () => {
+    await failRenameOnto("package.json");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(existsSync(join(tmp, "package.json"))).toBe(false);
+  });
+
+  it("leaves no Dockerfile rather than part of a new one", async () => {
+    // A Dockerfile cut short would be kept by every later run ("already
+    // present, left untouched"), so re-running would never repair it. With
+    // none there, the next run writes one.
+    await failRenameOnto("Dockerfile");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(existsSync(join(tmp, "Dockerfile"))).toBe(false);
+  });
+
+  it("leaves the operator's .gitignore exactly as it was", async () => {
+    writeFileSync(join(tmp, ".gitignore"), "dist/\n");
+    await failRenameOnto(".gitignore");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(read(".gitignore")).toBe("dist/\n");
+  });
+
+  it("leaves no .tmp behind in the operator's project", async () => {
+    // Nothing of ours to find, delete, or commit by mistake. (A kill can
+    // still leave one; the next rewrite replaces it.)
+    writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "mine" }));
+    await failRenameOnto("package.json");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(readdirSync(tmp, { recursive: true }).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.each([
+    ["refreshing an older copy", "---\nname: gjallar-agent\ndescription: an older copy\n---\n"],
+    ["writing the first copy", null],
+  ])("leaves the skill as it was when %s", async (_when, before) => {
+    // The skill is instructions a coding agent follows, and a copy cut short
+    // inside its first line no longer reads as ours, so no later run would
+    // refresh it. What was there (an older copy, or nothing) is what is left.
+    const skill = skillPath(tmp, "claude");
+    if (before !== null) {
+      mkdirSync(dirname(skill), { recursive: true });
+      writeFileSync(skill, before);
+    }
+    await failRenameOnto("SKILL.md");
+    await expect(run()).rejects.toThrow("simulated kill");
+    expect(existsSync(skill) ? readFileSync(skill, "utf8") : null).toBe(before);
+  });
+});
+
+// --- rewriting a file the operator has ----------------------------------------
+
+describe("rewriting a file the operator has", () => {
+  // The rename replaces a whole file, so on its own it would drop what a plain
+  // write kept. pip locks the same for requirements.txt (tests/test_cli.py).
+  const run = (): Promise<number> => cmdInit(args({ name: "X", framework: "custom" }));
+
+  it("writes through a symlinked package.json and keeps the link", async () => {
+    // Renaming onto the link itself would turn it into a regular file and
+    // leave the manifest it points at without the dependency.
+    mkdirSync(join(tmp, "config"));
+    writeFileSync(join(tmp, "config", "package.json"), JSON.stringify({ name: "mine" }));
+    symlinkSync(join("config", "package.json"), join(tmp, "package.json"));
+    expect(await run()).toBe(0);
+    expect(lstatSync(join(tmp, "package.json")).isSymbolicLink()).toBe(true);
+    expect(read("config", "package.json")).toContain("gjallar-sdk");
+  });
+
+  it("writes through a link to an entry file that is not there yet", async () => {
+    // `gjallar_deploy.js -> agent/deploy.js` before agent/deploy.js exists: a
+    // plain write creates agent/deploy.js and keeps the link, so the rename
+    // must too, not put a regular file where the link was.
+    mkdirSync(join(tmp, "agent"));
+    symlinkSync(join("agent", "deploy.js"), join(tmp, ENTRY));
+    expect(await run()).toBe(0);
+    expect(lstatSync(join(tmp, ENTRY)).isSymbolicLink()).toBe(true);
+    expect(read("agent", "deploy.js")).toContain("defineAgent");
+  });
+
+  it("fails on a link loop as a plain write does", async () => {
+    // `gjallar_deploy.js -> loop -> gjallar_deploy.js`: a plain write fails
+    // with ELOOP and leaves both links alone. pip locks the same
+    // (tests/test_cli.py).
+    symlinkSync("loop", join(tmp, ENTRY));
+    symlinkSync(ENTRY, join(tmp, "loop"));
+    await expect(run()).rejects.toThrow("ELOOP");
+    expect(lstatSync(join(tmp, ENTRY)).isSymbolicLink()).toBe(true);
+  });
+
+  it("keeps package.json's permission bits", async () => {
+    // A renamed-in file gets the umask's mode, not the operator's, so theirs
+    // is copied across. 0o750 carries execute bits a freshly created file
+    // never has: only the copy can explain it surviving.
+    const path = join(tmp, "package.json");
+    writeFileSync(path, JSON.stringify({ name: "mine" }));
+    chmodSync(path, 0o750);
+    expect(await run()).toBe(0);
+    expect(read("package.json")).toContain("gjallar-sdk");
+    expect(statSync(path).mode & 0o777).toBe(0o750);
+  });
+
+  it("--force keeps the entry file's permission bits", async () => {
+    // --force replaces the entry file's text, not its mode: an operator who
+    // made it executable keeps the bit.
+    const path = join(tmp, ENTRY);
+    writeFileSync(path, "// mine\n");
+    chmodSync(path, 0o750);
+    expect(await cmdInit(args({ name: "X", framework: "custom", force: true }))).toBe(0);
+    expect(read(ENTRY)).not.toBe("// mine\n");
+    expect(statSync(path).mode & 0o777).toBe(0o750);
+  });
+
+  // Root writes read-only files anyway.
+  it.skipIf(process.getuid?.() === 0)(
+    "refuses a package.json the operator made read-only",
+    async () => {
+      // A plain write refuses it, and the rename must not route around that:
+      // renaming over a file needs only the directory's permission, not the
+      // file's. So the file stays exactly as it was.
+      const path = join(tmp, "package.json");
+      const original = JSON.stringify({ name: "mine" });
+      writeFileSync(path, original);
+      chmodSync(path, 0o444);
+      // The error a plain write gets: the file is opened for writing first.
+      await expect(run()).rejects.toThrow("EACCES: permission denied, open");
+      expect(read("package.json")).toBe(original);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "refuses an immutable package.json with a plain write's error",
+    async () => {
+      // `chflags uchg` keeps writable mode bits, yet a plain write fails with
+      // EPERM, not EACCES. pip locks the same (tests/test_cli.py).
+      const path = join(tmp, "package.json");
+      const original = JSON.stringify({ name: "mine" });
+      writeFileSync(path, original);
+      execFileSync("chflags", ["uchg", path]);
+      try {
+        await expect(run()).rejects.toThrow("EPERM: operation not permitted, open");
+        expect(read("package.json")).toBe(original);
+      } finally {
+        execFileSync("chflags", ["nouchg", path]);
+      }
+    },
+  );
 });
 
 // --- existing-project detection ----------------------------------------------

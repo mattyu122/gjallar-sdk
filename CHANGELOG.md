@@ -167,6 +167,26 @@ tests in both packages drive `init` itself and fail only the entry file's
 rename; pip's old test covered the helper alone and stayed green with `init`
 writing in place.
 
+**`gjallar init` no longer leaves any file half-written.** Inside an existing
+project `init` edits files it did not create: it appends `gjallar` to
+`requirements.txt` (npm: merges `gjallar-sdk` into `package.json` and adds
+whichever of `node_modules/` and `.env` `.gitignore` lacks), and it refreshes
+the gjallar-agent skill it wrote on an earlier run. Each was a plain write,
+which empties the file before filling it again, so a full disk or a killed
+process in between left the manifest truncated without `--force` ever being
+asked. Every file `init` and `gjallar skill install` write now goes through
+one helper per package (`_atomic_write.py`, `atomic-write.ts`): a `.tmp`
+beside it, renamed over it in one step, removed on failure. That covers the
+files `init` only creates too: a Dockerfile cut short used to be kept by every
+later run ("already present, left untouched"); now the next run writes it.
+Otherwise it behaves as a plain write: a symlinked manifest stays a link and
+its target gets the change, a rewritten file keeps its permission bits, and a
+read-only or immutable file is refused with the error a plain write gets
+rather than replaced. For pip's `--force` on an entry file this keeps an
+executable bit it used to drop and refuses a read-only file, as npm always
+did. What a rename cannot keep: other hard links to the file keep the old
+text, and a file owned by someone else becomes owned by whoever ran `init`.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the

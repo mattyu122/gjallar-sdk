@@ -37,6 +37,7 @@ import argparse
 from pathlib import Path
 
 from gjallar import __version__
+from gjallar._atomic_write import _atomic_write
 from gjallar._init_templates import (
     FRAMEWORK_ENV_KEYS,
     GITIGNORE,
@@ -180,11 +181,15 @@ def _resolve_target(args: argparse.Namespace, name: str) -> Path:
 
 
 def _write_if_absent(path: Path, content: str) -> bool:
-    """Write ``content`` to ``path`` unless it exists. True if written."""
+    """Write ``content`` to ``path`` unless it exists. True if written.
+
+    With one swap, like every write here: a file cut short would exist, so
+    every later run would keep it and none would repair it.
+    """
     if path.exists():
         print(f"  kept   {path}  (already present, left untouched)")
         return False
-    path.write_text(content)
+    _atomic_write(path, content)
     print(f"  wrote  {path}")
     return True
 
@@ -220,8 +225,6 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
     already have an agent, and the entry file is the piece the operator edits.
     ``--force`` is the explicit override.
     """
-    from gjallar.cli import _atomic_write
-
     if entry_path.exists() and not force:
         print(f"  kept   {entry_path}  (already present, left untouched)")
         print("         pass --force to overwrite it, or --out to write elsewhere.")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -1201,6 +1202,197 @@ def test_scaffold_creates_requirements_when_absent(tmp_path, monkeypatch):
     assert "gjallar" in reqs.read_text()
 
 
+def _fail_replace_onto(monkeypatch, name: str) -> None:
+    """Make the swap onto any file called ``name`` fail, as a kill or a full
+    disk would stop it; every other ``os.replace`` goes through. npm's
+    ``failRenameOnto`` does the same (typescript/tests/init.test.ts)."""
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if os.path.basename(dst) == name:
+            raise InterruptedError("simulated kill")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("os.replace", replace)
+
+
+def test_cmd_init_keeps_requirements_whole_when_the_rewrite_dies(tmp_path, monkeypatch):
+    """Adding gjallar to an existing requirements.txt rewrites the operator's
+    file without --force, so the new text goes in with one swap: stopped
+    before it, the file is exactly what they had, never a truncated copy. npm
+    locks the same for package.json (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    req = tmp_path / "requirements.txt"
+    req.write_text("httpx>=0.27\n")
+    _fail_replace_onto(monkeypatch, "requirements.txt")
+    with pytest.raises(InterruptedError):
+        cli.cmd_init(_init_args())
+    assert req.read_text() == "httpx>=0.27\n"
+
+
+def test_cmd_init_leaves_no_tmp_file_when_a_rewrite_dies(tmp_path, monkeypatch):
+    """A rewrite stopped before its swap takes its ``.tmp`` with it: nothing
+    of ours is left in the operator's project to find, delete, or commit by
+    mistake. (A kill can still leave one; the next rewrite replaces it.)"""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text("httpx>=0.27\n")
+    _fail_replace_onto(monkeypatch, "requirements.txt")
+    with pytest.raises(InterruptedError):
+        cli.cmd_init(_init_args())
+    assert list(tmp_path.rglob("*.tmp")) == []
+
+
+def test_cmd_init_writes_a_new_dockerfile_whole_or_not_at_all(tmp_path, monkeypatch):
+    """A Dockerfile cut short would be kept by every later run ("already
+    present, left untouched"), so re-running would never repair it. Stopped
+    before its swap, there is no Dockerfile, and the next run writes one.
+    npm locks the same (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    _fail_replace_onto(monkeypatch, "Dockerfile")
+    with pytest.raises(InterruptedError):
+        cli.cmd_init(_init_args())
+    assert not (tmp_path / "Dockerfile").exists()
+
+
+def test_cmd_init_writes_through_a_symlinked_requirements(tmp_path, monkeypatch):
+    """Some projects link ``requirements.txt`` to ``requirements/base.txt``.
+    The swap lands on the file the link points at, as a plain write did, so
+    the link stays a link and base.txt gets gjallar. Swapping onto the link
+    itself would turn it into a regular file and leave base.txt without.
+    npm locks the same for package.json (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements").mkdir()
+    base = tmp_path / "requirements" / "base.txt"
+    base.write_text("httpx>=0.27\n")
+    req = tmp_path / "requirements.txt"
+    req.symlink_to("requirements/base.txt")
+    assert cli.cmd_init(_init_args()) == 0
+    assert req.is_symlink()
+    assert "gjallar" in base.read_text()
+
+
+def test_cmd_init_writes_through_a_link_to_an_entry_file_not_there_yet(tmp_path, monkeypatch):
+    """``gjallar_deploy.py -> agent/deploy.py`` before agent/deploy.py exists:
+    a plain write creates agent/deploy.py and keeps the link, so the swap
+    must too, not put a regular file where the link was. npm locks the same
+    (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "agent").mkdir()
+    entry = tmp_path / "gjallar_deploy.py"
+    entry.symlink_to("agent/deploy.py")
+    assert cli.cmd_init(_init_args()) == 0
+    assert entry.is_symlink()
+    assert "define_agent" in (tmp_path / "agent" / "deploy.py").read_text()
+
+
+def test_cmd_init_fails_on_a_link_loop_as_a_plain_write_does(tmp_path, monkeypatch):
+    """``gjallar_deploy.py -> loop -> gjallar_deploy.py``: a plain write fails
+    with ELOOP and leaves both links alone, so the swap must too — as an
+    OSError, not the RuntimeError ``Path.resolve()`` raises on 3.11/3.12 (and
+    3.13's ``resolve()`` raises nothing, which would replace the link). npm
+    locks the same (typescript/tests/init.test.ts)."""
+    import errno
+
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "gjallar_deploy.py"
+    entry.symlink_to("loop")
+    (tmp_path / "loop").symlink_to("gjallar_deploy.py")
+    with pytest.raises(OSError) as failed:
+        cli.cmd_init(_init_args())
+    assert failed.value.errno == errno.ELOOP
+    assert entry.is_symlink()
+
+
+def test_cmd_init_keeps_the_permission_bits_of_requirements(tmp_path, monkeypatch):
+    """The swap puts a new file where the operator's was, and a new file gets
+    the umask's mode, not theirs, so theirs is copied across. 0o750 carries
+    execute bits a freshly created file never has: only the copy can explain
+    it surviving. npm locks the same (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    req = tmp_path / "requirements.txt"
+    req.write_text("httpx>=0.27\n")
+    req.chmod(0o750)
+    assert cli.cmd_init(_init_args()) == 0
+    assert "gjallar" in req.read_text()
+    assert req.stat().st_mode & 0o777 == 0o750
+
+
+def test_cmd_init_force_keeps_the_permission_bits_of_the_entry_file(tmp_path, monkeypatch):
+    """--force replaces the entry file's text, not its mode: an operator who
+    made it executable keeps the bit."""
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "gjallar_deploy.py"
+    entry.write_text("# mine\n")
+    entry.chmod(0o750)
+    assert cli.cmd_init(_init_args(force=True)) == 0
+    assert entry.read_text() != "# mine\n"
+    assert entry.stat().st_mode & 0o777 == 0o750
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: -1)() == 0, reason="root writes read-only files anyway"
+)
+def test_cmd_init_refuses_a_read_only_requirements(tmp_path, monkeypatch):
+    """A plain write refuses a file the operator made read-only, and the swap
+    must not route around that: renaming over a file needs only the
+    directory's permission, not the file's. So the file stays exactly as it
+    was. npm locks the same (typescript/tests/init.test.ts)."""
+    monkeypatch.chdir(tmp_path)
+    req = tmp_path / "requirements.txt"
+    req.write_text("httpx>=0.27\n")
+    req.chmod(0o444)
+    with pytest.raises(PermissionError):
+        cli.cmd_init(_init_args())
+    assert req.read_text() == "httpx>=0.27\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "chflags"), reason="needs BSD file flags (macOS)")
+def test_cmd_init_refuses_an_immutable_requirements_with_a_plain_writes_error(
+    tmp_path, monkeypatch
+):
+    """An immutable file (``chflags uchg``) keeps writable mode bits, yet a
+    plain write to it fails with EPERM, not EACCES. The refusal is the one a
+    plain write gets because the file is opened for writing first, not a
+    reason the helper names itself. npm locks the same."""
+    import errno
+    import stat
+
+    monkeypatch.chdir(tmp_path)
+    req = tmp_path / "requirements.txt"
+    req.write_text("httpx>=0.27\n")
+    os.chflags(req, stat.UF_IMMUTABLE)
+    try:
+        with pytest.raises(PermissionError) as refused:
+            cli.cmd_init(_init_args())
+        assert refused.value.errno == errno.EPERM
+        assert req.read_text() == "httpx>=0.27\n"
+    finally:
+        os.chflags(req, 0)
+
+
+@pytest.mark.parametrize(
+    "before",
+    ["---\nname: gjallar-agent\ndescription: an older copy\n---\n", None],
+    ids=["refreshing-an-older-copy", "writing-the-first-copy"],
+)
+def test_cmd_init_leaves_the_skill_as_it_was_when_its_write_dies(tmp_path, monkeypatch, before):
+    """The skill is instructions a coding agent follows, and a copy cut short
+    inside its first line no longer reads as ours, so no later run would
+    refresh it. Stopped before the swap, what was there (an older copy, or
+    nothing) is what is left. npm locks the same (typescript/tests/init.test.ts)."""
+    from gjallar._skill_cmd import skill_path
+
+    monkeypatch.chdir(tmp_path)
+    skill = skill_path(tmp_path, "claude")
+    if before is not None:
+        skill.parent.mkdir(parents=True)
+        skill.write_text(before, encoding="utf-8")
+    _fail_replace_onto(monkeypatch, "SKILL.md")
+    with pytest.raises(InterruptedError):
+        cli.cmd_init(_init_args())
+    assert (skill.read_text(encoding="utf-8") if skill.exists() else None) == before
+
+
 # ---------------------------------------------------------------------------
 # dev
 # ---------------------------------------------------------------------------
@@ -1687,7 +1879,7 @@ def test_cmd_logout_says_the_env_var_is_still_set(tmp_path, monkeypatch, capsys)
 
 
 def test_atomic_write_no_partial_file_on_interrupt(tmp_path, monkeypatch):
-    from gjallar.cli import _atomic_write
+    from gjallar._atomic_write import _atomic_write
 
     target = tmp_path / "test.py"
     target.write_text("ORIGINAL")

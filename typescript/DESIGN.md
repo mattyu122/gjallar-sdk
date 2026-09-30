@@ -47,6 +47,7 @@ this document has a bug (fix it).
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too |
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts` |
+| `atomic-write.ts` | `_atomic_write.py` | `atomicWrite(path, content)` — the write behind every file `init` and `skill` write: the entry file, the project files around it (the `package.json` merge and `.gitignore` append among them; pip's `requirements.txt` append) and the skill. A sibling `.tmp` is renamed over the target, so a kill or a full disk leaves the old file or the new one, never part of one. Otherwise it does what a plain write does: it writes through a symlink, even one to a file not created yet (the link stays a link), and fails with `ELOOP` on a link loop; keeps an existing file's permission bits; and opens an existing file for writing first, so it is refused with a plain write's own error (`EACCES` read-only, `EPERM` immutable) where the rename alone, which needs only the directory's permission, would replace it. It removes the `.tmp` when the write or the rename fails. Both SDKs resolve links the same way (`_real_path` / `realPath`: lstat, stat, one hop at a time), not with `Path.resolve()` or `realpath`, which disagree with each other and across Python versions on dangling links and loops. Python's takes an `encoding` (the skill passes UTF-8); Node's always writes UTF-8 |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `cli.py` (`_validate_framework_flag`, `_auto_detect_framework`), `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`. (0.31.0) Where the handler runs tools, the file also carries `ask(system, prompt)` — one plain call on the framework's own model client — wired as `evalLlm: evalLlmFrom(ask, actions)`; Python's templates do the same for theirs, and neither SDK gives one to a standalone brain or to `custom`. Every npm `ask` is async with an abort deadline on the whole call. Python's are too, except where the client is synchronous (Gemini for ADK, boto3 for Bedrock): those stay plain functions, which Python runs on the request's own thread, clear of the worker loop and thread pool its async task handlers share. Node has one event loop, so there is no such thread to keep them on |
 | `retired-frameworks.ts` | `_retired_frameworks.py` | the `--framework` keys `init` no longer accepts, and why: `openai-assistants` (OpenAI shut the Assistants API down on 2026-08-26), plus the refusal and warning for projects that still call it (`findAssistantsApiCalls` in `project-detection.ts`) |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
@@ -146,7 +147,7 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   `harness/signature.py` including the exact `reason` strings
   (`missing_proof`, `issuer_unresolved`, `public_url_required`, replay, etc.).
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks 2026-09-29)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks and init's `.gitignore` 2026-09-29)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -239,6 +240,16 @@ These are intentional and do not affect conformant Gjallar traffic:
     0.30.0 pip stopped with a traceback on these, on a reply or card of the
     wrong JSON type, and silently dropped the card check for a `null` card;
     it now reports each as npm always did.)
+
+- **`init` adds missing lines to an existing `.gitignore`; pip's leaves one
+  alone.** npm's `init` appends whichever of `node_modules/` and `.env` an
+  operator's `.gitignore` lacks (`mergeGitignore`); pip's writes its
+  `.gitignore` only where there is none. The port has pinned the
+  `node_modules/` entry as a Node-specific contract since it shipped
+  (`tests/init.test.ts`): a Node project that does not ignore it commits its
+  whole dependency tree on the first `git add .`. The append rewrites the
+  operator's file without `--force`, so it goes in through `atomicWrite`, as
+  the `package.json` merge and pip's `requirements.txt` append do.
 
 - **`AgentContext.answers` is optional here, a defaulted field in Python.**
   Both read as "no answers" on a first send and carry the same

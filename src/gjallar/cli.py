@@ -43,6 +43,7 @@ from pathlib import Path
 from gjallar import __version__
 from gjallar import telemetry as _telemetry
 from gjallar._api_base import _api_base as _resolve_api_base
+from gjallar._atomic_write import _atomic_write
 from gjallar._retired_frameworks import (
     RETIRED_FRAMEWORKS,
     assistants_api_error,
@@ -166,18 +167,6 @@ def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> s
             },
         )
     return value or default
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    """Write ``content`` to ``path`` atomically via .tmp + ``os.replace()``.
-
-    On POSIX, ``os.replace()`` is atomic. On Windows it's atomic on the same
-    volume. If the process is killed mid-write, only the .tmp file is left
-    behind — the real target is never partially overwritten.
-    """
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content)
-    os.replace(tmp, path)
 
 
 # Per-framework adapter-template fallback blocks + import-line renderer
@@ -516,6 +505,9 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     typically uses Poetry, pipenv, uv, or pyproject.toml and we should not
     guess which. (``init`` creates the file first and then calls this, so the
     append logic lives in one place.)
+
+    The file is the operator's and this runs without ``--force``, so the new
+    text goes in with one swap: a kill or a full disk leaves what they had.
     """
     req = root / "requirements.txt"
     if not req.exists():
@@ -526,7 +518,7 @@ def _ensure_requirement(pkg: str, *, root: Path = Path(".")) -> None:
     if _requirement_name(pkg) in {_requirement_name(line) for line in existing.splitlines()}:
         return
     trailing_nl = "" if existing.endswith("\n") else "\n"
-    req.write_text(existing + trailing_nl + f"{pkg}\n")
+    _atomic_write(req, existing + trailing_nl + f"{pkg}\n")
 
 
 def main(argv: list[str] | None = None) -> int:

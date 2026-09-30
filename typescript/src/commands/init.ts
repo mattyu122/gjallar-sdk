@@ -29,13 +29,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
-  renameSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { dirname, extname, join, resolve } from "node:path";
 
+import { atomicWrite } from "../atomic-write.js";
 import {
   ADAPTER_BASENAME,
   ADAPTER_TEMPLATES,
@@ -335,24 +334,14 @@ type WriteOutcome = "written" | "skipped" | "updated";
  * Ours can hold the operator's own files — an existing project, a re-run —
  * and clobbering their `README.md` (or, worse, their entry file) there is
  * not a scaffolding step, it's data loss.
+ *
+ * With one rename, like every write here: a file cut short would exist, so
+ * every later run would keep it and none would repair it.
  */
 function writeIfAbsent(path: string, content: string): WriteOutcome {
   if (existsSync(path)) return "skipped";
-  writeFileSync(path, content);
+  atomicWrite(path, content);
   return "written";
-}
-
-/**
- * Write `content` to `path` through a sibling `.tmp` and a rename, as pip's
- * `_atomic_write` does. The rename swaps the whole file in one step, so a kill
- * or a full disk mid-write leaves what was there before — the operator's entry
- * file, or none, which the next run writes — never a truncated one. A failed
- * write leaves the `.tmp` behind, as pip's does.
- */
-function atomicWrite(path: string, content: string): void {
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, content);
-  renameSync(tmp, path);
 }
 
 /**
@@ -361,6 +350,9 @@ function atomicWrite(path: string, content: string): void {
  * A fresh manifest declares `"type": "module"`, so the entry it names is the
  * `--out` path or the ESM extension for the project's language — the same
  * file `emitScaffold` writes once the manifest exists.
+ *
+ * Both writes go in with one rename (`atomicWrite`): a kill or a full disk
+ * leaves the operator's manifest as it was, or none, never part of one.
  */
 function emitPackageJson(
   target: string,
@@ -370,7 +362,7 @@ function emitPackageJson(
   const { lang } = inspectProject(target);
   if (!existsSync(path)) {
     const entryFile = opts.out ?? `${ADAPTER_BASENAME}${adapterExtension(lang, "esm")}`;
-    writeFileSync(
+    atomicWrite(
       path,
       packageJson({ slug: opts.slug, description: opts.description, entryFile, lang }),
     );
@@ -385,13 +377,17 @@ function emitPackageJson(
   }
   const merged = mergePackageJson(existing, lang);
   if (merged.content !== null) {
-    writeFileSync(path, merged.content);
+    atomicWrite(path, merged.content);
     return { outcome: "updated", warnings: merged.warnings };
   }
   return { outcome: "skipped", warnings: merged.warnings };
 }
 
-/** Create `.gitignore`, or append only the entries it is missing. */
+/**
+ * Create `.gitignore`, or append only the entries it is missing — with one
+ * rename (`atomicWrite`), so a kill or a full disk mid-append cannot cut off
+ * the operator's own entries (their `.env` line among them).
+ */
 function emitGitignore(path: string): WriteOutcome {
   let existing: string | null = null;
   if (existsSync(path)) {
@@ -403,7 +399,7 @@ function emitGitignore(path: string): WriteOutcome {
   }
   const next = mergeGitignore(existing);
   if (next === null) return "skipped";
-  writeFileSync(path, next);
+  atomicWrite(path, next);
   return existing === null ? "written" : "updated";
 }
 
