@@ -63,16 +63,21 @@ def main() -> int:
 
     svc = CredentialService()  # ephemeral key, this check only
 
-    def attempt(dialect: str, message: str, *, signed: bool = True,
-                meta: dict | None = None) -> a2a_outbound.Attempt:
+    def attempt(
+        dialect: str, message: str, *, signed: bool = True, meta: dict | None = None
+    ) -> a2a_outbound.Attempt:
         """One send, built and signed exactly as gjallar-api builds it."""
+
         def sign(task_id: str | None, message_id: str | None) -> dict | None:
             if not signed:
                 return None
             return svc.sign_invocation_for_message(
-                endpoint_url=PUBLIC_URL, message=message,
-                task_id=task_id, message_id=message_id,
+                endpoint_url=PUBLIC_URL,
+                message=message,
+                task_id=task_id,
+                message_id=message_id,
             )
+
         return a2a_outbound.build_attempt(
             dialect,
             message=message,
@@ -157,7 +162,8 @@ def main() -> int:
             task = a2a_wire.unwrap_send_result(result)
             check(
                 "Task carries no legacy taskId member",
-                "taskId" not in task, repr(sorted(task))[:200],
+                "taskId" not in task,
+                repr(sorted(task))[:200],
             )
             text = a2a_wire.result_text(result) or ""
             check("contextId parsed", "ctx=ctx-cross" in text, text[:200])
@@ -209,7 +215,9 @@ def main() -> int:
         # ── 3. self-eval routing ──────────────────────────────────────────
         print("self-eval routing")
         eval_attempt = attempt(
-            a2a_outbound.DIALECT_1_0, "<<<eval prompt>>>", meta={"intent": "self_evaluate"},
+            a2a_outbound.DIALECT_1_0,
+            "<<<eval prompt>>>",
+            meta={"intent": "self_evaluate"},
         )
         re_ = httpx.post(f"{base}/a2a", json=eval_attempt.body, timeout=10)
         eval_text = (
