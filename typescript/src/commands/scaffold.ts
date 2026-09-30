@@ -181,7 +181,7 @@ export function resolveFramework(
   if (detected.length === 1) {
     const only = detected[0] as FrameworkId;
     print(`  detected: ${only}`);
-    print(`  (override with: gjallar init --framework <${FRAMEWORK_CHOICES}>)`);
+    print(`  (override with: gjallar init --framework ${[...SUPPORTED_FRAMEWORKS].sort().join("|")})`);
     return only;
   }
   if (detected.length > 1) {

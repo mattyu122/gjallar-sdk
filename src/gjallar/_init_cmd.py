@@ -149,6 +149,19 @@ def _resolve_explicit_framework(args: argparse.Namespace) -> str | int | None:
     return None
 
 
+def _print_no_input_hint(framework: str) -> None:
+    """What to pass instead, once a prompt has no answer to read: stdin at
+    its end (a script, CI) or ^C. ``framework`` is the one the operator
+    already chose, else the default.
+
+    Mirrors TypeScript's ``printNoInputHint``.
+    """
+    print()
+    print("  could not read an answer — pass the values as flags:")
+    print(f'    gjallar init --name "My Agent" --framework {framework}')
+    print()
+
+
 def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
     """Pick the template ``init`` writes, or return an exit code.
 
@@ -171,6 +184,7 @@ def _resolve_init_framework(args: argparse.Namespace, root: Path) -> str | int:
     choice = _prompt(
         f"Framework ({'/'.join(sorted(CHOOSE_ONLY_FRAMEWORKS))})",
         DEFAULT_INIT_FRAMEWORK,
+        on_no_input=lambda: _print_no_input_hint(DEFAULT_INIT_FRAMEWORK),
     )
     return _validate_framework_flag(choice)
 
@@ -254,6 +268,31 @@ def _write_entry_file(entry_path: Path, rendered: str, *, force: bool) -> None:
         entry_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(entry_path, rendered, encoding="utf-8")
     print(f"  {'wrote ' if not existed else 'replaced'} {entry_path}")
+
+
+def _print_dry_run(target: Path, entry_path: Path, rendered: str, *, force: bool) -> None:
+    """What a real run would write, without writing it.
+
+    The entry file is kept when it is there and ``--force`` is not, as
+    ``_write_entry_file`` keeps it. Its size is in bytes, as it is written:
+    UTF-8, and the templates are not all ASCII, so a count of characters
+    falls short of the file.
+
+    Mirrors TypeScript's ``printDryRun``.
+    """
+    if entry_path.exists() and not force:
+        print(
+            f"  --dry-run: would keep {entry_path} (already present; pass --force to overwrite it)"
+        )
+    else:
+        verb = "overwrite" if entry_path.exists() else "write"
+        size = len(rendered.encode("utf-8"))
+        print(f"  --dry-run: would {verb} {entry_path} ({size} bytes)")
+    print(
+        f"  --dry-run: would write the {SKILL_NAME} skill under "
+        f"{target / SKILL_DIRS['claude']} and {target / SKILL_DIRS['codex']}"
+    )
+    print("  --dry-run: nothing written. Re-run without --dry-run.\n")
 
 
 def _write_requirements(target: Path, extra_deps: list[str]) -> None:
@@ -411,9 +450,19 @@ def _init(args: argparse.Namespace) -> int:
     explicit = _resolve_explicit_framework(args)
     if isinstance(explicit, int):
         return explicit
-    name = args.name or _prompt("Name", "My Agent")
+    name = args.name or _prompt(
+        "Name",
+        "My Agent",
+        on_no_input=lambda: _print_no_input_hint(explicit or DEFAULT_INIT_FRAMEWORK),
+    )
 
     target = _resolve_target(args, name)
+    # Refused before detection looks inside it and before the framework prompt:
+    # no run can scaffold into a file, so a dry run must not report that one
+    # would. Only the name is asked first, as --force-new names the target.
+    if target.exists() and not target.is_dir():
+        print(f"  error: {target} exists and is not a directory.")
+        return 1
     existing = _detect_existing_project(target)
     if existing:
         print(f"  existing Python project detected: {existing} — adding the")
@@ -442,13 +491,7 @@ def _init(args: argparse.Namespace) -> int:
     )
 
     if getattr(args, "dry_run", False):
-        verb = "overwrite" if entry_path.exists() else "write"
-        print(f"  --dry-run: would {verb} {entry_path} ({len(rendered)} bytes)")
-        print(
-            f"  --dry-run: would write the {SKILL_NAME} skill under "
-            f"{target / SKILL_DIRS['claude']} and {target / SKILL_DIRS['codex']}"
-        )
-        print("  --dry-run: nothing written. Re-run without --dry-run.\n")
+        _print_dry_run(target, entry_path, rendered, force=getattr(args, "force", False))
         return 0
 
     # Created at the first write, not when the target is resolved: a dry run,

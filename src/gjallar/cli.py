@@ -38,6 +38,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from gjallar import __version__
@@ -120,8 +121,18 @@ from gjallar._verify_cmd import (  # noqa: E402
 )
 
 
-def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> str:
+def _prompt(
+    msg: str,
+    default: str = "",
+    *,
+    prompt_name: str | None = None,
+    on_no_input: Callable[[], None] | None = None,
+) -> str:
     """Interactive prompt with optional telemetry instrumentation.
+
+    The answer is one line of stdin, from a terminal or a pipe. When there is
+    none to read (end of input, or ^C), ``on_no_input`` runs on the line
+    after the prompt and the process exits 130.
 
     When ``prompt_name`` is provided, fires the three scaffolding-prompt
     events the API's allowlist declares (app/models/sdk_telemetry.py). Their
@@ -145,6 +156,8 @@ def _prompt(msg: str, default: str = "", *, prompt_name: str | None = None) -> s
         value = input(f"  {msg}{suffix}: ").strip()
     except (EOFError, KeyboardInterrupt):
         print()
+        if on_no_input is not None:
+            on_no_input()
         if prompt_name:
             _telemetry.post_event(
                 "wrap_aborted",
@@ -597,9 +610,12 @@ def main(argv: list[str] | None = None) -> int:
             metavar="{" + ",".join(sorted(SUPPORTED_FRAMEWORKS)) + "}",
             help=f"which template to write (default: auto-detect, else '{DEFAULT_INIT_FRAMEWORK}')",
         )
+        # No ``choices=`` either: argparse compares case-sensitively and
+        # answers with its own usage error, before init's own line (which
+        # names the aliases and the framework keys) could run.
         p.add_argument(
             "--provider",
-            choices=sorted(PROVIDER_ALIASES),
+            metavar="{" + ",".join(sorted(PROVIDER_ALIASES)) + "}",
             help="deprecated alias for --framework (claude -> anthropic); "
             "removed in the next release",
         )

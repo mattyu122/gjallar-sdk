@@ -99,7 +99,7 @@ describe("what gjallar init writes", () => {
     expect(
       await cmdInit({ ...METADATA, framework, cwd: freshDir, prompt: noPrompt }),
     ).toBe(0);
-    expect(await cmdInit({ ...METADATA, framework, cwd: existingDir, yes: true })).toBe(0);
+    expect(await cmdInit({ ...METADATA, framework, cwd: existingDir, prompt: noPrompt })).toBe(0);
 
     const fromFresh = readFileSync(join(freshDir, ENTRY), "utf8");
     const fromExisting = readFileSync(join(existingDir, ENTRY), "utf8");
@@ -119,7 +119,7 @@ describe("what gjallar init writes", () => {
       expect(
         await cmdInit({ ...MINIMAL_METADATA, framework, cwd: freshDir, prompt: noPrompt }),
       ).toBe(0);
-      expect(await cmdInit({ ...MINIMAL_METADATA, framework, cwd: existingDir, yes: true })).toBe(0);
+      expect(await cmdInit({ ...MINIMAL_METADATA, framework, cwd: existingDir, prompt: noPrompt })).toBe(0);
 
       const fromFresh = readFileSync(join(freshDir, ENTRY), "utf8");
       const fromExisting = readFileSync(join(existingDir, ENTRY), "utf8");
@@ -135,7 +135,7 @@ describe("what gjallar init writes", () => {
     const freshDir = scratch("gjallar-fresh-");
     const existingDir = existingProject();
     await cmdInit({ ...METADATA, framework: "custom", cwd: freshDir, prompt: noPrompt });
-    await cmdInit({ ...METADATA, framework: "custom", cwd: existingDir, yes: true });
+    await cmdInit({ ...METADATA, framework: "custom", cwd: existingDir, prompt: noPrompt });
 
     const projectFiles = ["Dockerfile", "package.json", ".env.example", ".gitignore"];
     for (const file of projectFiles) {

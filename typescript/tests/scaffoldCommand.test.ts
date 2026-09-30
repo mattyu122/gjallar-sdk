@@ -500,7 +500,6 @@ describe("cmdInit", () => {
   // cmdInit asks for a Name when no --name is given; cmdWrap used to derive
   // one from package.json. Supply it so these stay non-interactive.
   const base = {
-    yes: true as const,
     name: "Bella Italia",
     prompt: async (_q: string, d: string) => d,
   };
@@ -757,7 +756,7 @@ describe("cmdInit", () => {
     expect(rc).toBe(0);
     // Only Name and Framework are asked for; description and capabilities
     // are left as TODOs for the operator (or their coding agent) to fill in.
-    expect(asked).toEqual(["Name", "Framework (anthropic/openai/custom)"]);
+    expect(asked).toEqual(["Name", "Framework (anthropic/custom/openai)"]);
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain('name: "Prompted Agent"');
     // Description and capabilities are no longer prompted for, so they stay
@@ -782,7 +781,7 @@ describe("cmdInit", () => {
     });
     // Every metadata flag was supplied, so nothing about metadata is asked.
     // --framework was not, and nothing is detected here, so that one is.
-    expect(asked).toEqual(["Framework (anthropic/openai/custom)"]);
+    expect(asked).toEqual(["Framework (anthropic/custom/openai)"]);
     const written = readFileSync(join(root, "gjallar_deploy.js"), "utf8");
     expect(written).toContain('name: "Flagged"');
     expect(written).toContain('industry: "logistics"');
@@ -795,7 +794,6 @@ describe("cmdInit", () => {
 
 describe("retired frameworks", () => {
   const base = {
-    yes: true as const,
     name: "Probe",
     prompt: async (_q: string, d: string) => d,
   };

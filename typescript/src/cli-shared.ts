@@ -6,6 +6,8 @@
  * these are the same helpers, just importable.
  */
 
+import { parse, sep } from "node:path";
+
 // Threshold table:
 //   card fetch:     <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
 //   send:           no time threshold (variable by handler), only shape FAIL
@@ -151,6 +153,23 @@ export function shellQuote(s: string): string {
   if (s === "") return "''";
   if (/^[\w@%+=:,./-]+$/.test(s)) return s;
   return `'${s.replace(/'/g, `'"'"'`)}'`;
+}
+
+/**
+ * `p` as Python's pathlib prints it, so a path the operator typed is named
+ * the same in both SDKs: repeated separators and `.` parts dropped, no
+ * trailing separator, `.` for nothing left. `..` stays, as pathlib never
+ * resolves it (Node's `normalize` would), and POSIX keeps exactly two
+ * leading slashes, as pathlib does.
+ */
+export function pathlibForm(p: string): string {
+  const { root } = parse(p);
+  const lead = sep === "/" && /^\/\/(?!\/)/.test(p) ? "//" : root.replace(/[\\/]/g, sep);
+  const parts = p
+    .slice(root.length)
+    .split(sep === "/" ? "/" : /[\\/]/)
+    .filter((part) => part !== "" && part !== ".");
+  return lead + parts.join(sep) || ".";
 }
 
 export function stripTrailingSlashes(url: string): string {

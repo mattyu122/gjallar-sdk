@@ -112,7 +112,8 @@ function parseOptions(
       opts[name] = v;
       continue;
     }
-    throw new UsageError(`unrecognized argument: ${name}`);
+    // argparse's word, which is plural even for one.
+    throw new UsageError(`unrecognized arguments: ${name}`);
   }
   const max = spec.maxPositionals ?? 0;
   if (positionals.length > max) {
@@ -176,7 +177,7 @@ export async function main(argv: readonly string[]): Promise<number> {
       // separate originally because it uploaded the operator's source to a
       // hosted analyzer, and that is gone.
       const { opts } = parseOptions(rest, {
-        booleans: ["--force-new", "--force", "--dry-run", "--yes"],
+        booleans: ["--force-new", "--force", "--dry-run"],
         values: [
           "--name", "--description", "--capabilities", "--industry",
           "--framework", "--provider", "--dir", "--out",

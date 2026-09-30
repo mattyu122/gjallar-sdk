@@ -46,12 +46,14 @@ this document has a bug (fix it).
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too. `installSkill` takes an `onWrite` callback (pip: `on_write`), so each file's line prints as soon as it lands. Line endings are not compared when it decides whether a file is its own and unchanged — pip reads it as text, Node turns `\r\n` and a lone `\r` into `\n` first — because git checks the skill out with CRLF on Windows (`core.autocrlf`, Git for Windows' default), whichever SDK wrote it |
-| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts`. An existing file `init` adds to says `updated <file>` (npm: `package.json`, `.gitignore`; pip: `requirements.txt`). The lines it adds to a `.gitignore` (npm) or `requirements.txt` (pip) end as the file's own lines do, CRLF or LF, so they are the only lines that change |
+| `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts`. An existing file `init` adds to says `updated <file>` (npm: `package.json`, `.gitignore`; pip: `requirements.txt`). One that is not UTF-8 is read strictly (npm: `readUtf8`, a fatal `TextDecoder` that keeps a BOM; pip: `read_text(encoding="utf-8")`), then kept byte for byte, with one warning naming what to add: a lenient read turns each byte it cannot decode into U+FFFD, and writing that back rewrites the operator's text. The lines it adds to a `.gitignore` (npm) or `requirements.txt` (pip) end as the file's own lines do, CRLF or LF, so they are the only lines that change |
 | `atomic-write.ts` | `_atomic_write.py` | `atomicWrite(path, content)` — the write behind every file `init` and `skill` write: the entry file, the project files around it (the `package.json` merge and `.gitignore` append among them; pip's `requirements.txt` append) and the skill. A sibling `.tmp` is renamed over the target, so a kill or a full disk leaves the old file or the new one, never part of one. Otherwise it does what a plain write does: it writes through a symlink, even one to a file not created yet (the link stays a link), and fails with `ELOOP` on a link loop; keeps an existing file's permission bits; and opens an existing file for writing first, so it is refused with a plain write's own error (`EACCES` read-only, `EPERM` immutable) where the rename alone, which needs only the directory's permission, would replace it. It removes the `.tmp` when the write or the rename fails. Both SDKs resolve links the same way (`_real_path` / `realPath`: lstat, stat, one hop at a time), not with `Path.resolve()` or `realpath`, which disagree with each other and across Python versions on dangling links and loops. Python's takes an `encoding` (the skill passes UTF-8); Node's always writes UTF-8. Both write the text as given: Python's passes `newline="\n"`, without which text mode writes each `\n` as `\r\n` on Windows, so either SDK writes the same bytes on every platform |
 | `write-failure.ts` | `_write_failure.py` | `writing(shown, write)` ties a system error to the file being written — a write that fails after the open (`ENOSPC`, `EFBIG`) names none — and throws `WriteFailed`; `init` and `skill install` catch it and print `error: could not write <file>: <reason>` under the lines of the files already written, then exit 1 |
 | `commands/scaffold.ts`, `project-detection.ts`, `adapters.ts` | `cli.py` (`_validate_framework_flag`, `_auto_detect_framework`), `project_detection.py`, `adapters.py`, `_adapter_blocks.py` | detects the framework from `package.json` and emits `gjallar_deploy.<ext>` on `defineAgent()`. (0.31.0) Where the handler runs tools, the file also carries `ask(system, prompt)` — one plain call on the framework's own model client — wired as `evalLlm: evalLlmFrom(ask, actions)`; Python's templates do the same for theirs, and neither SDK gives one to a standalone brain or to `custom`. Every npm `ask` is async with an abort deadline on the whole call. Python's are too, except where the client is synchronous (Gemini for ADK, boto3 for Bedrock): those stay plain functions, which Python runs on the request's own thread, clear of the worker loop and thread pool its async task handlers share. Node has one event loop, so there is no such thread to keep them on |
 | `retired-frameworks.ts` | `_retired_frameworks.py` | the `--framework` keys `init` no longer accepts, and why: `openai-assistants` (OpenAI shut the Assistants API down on 2026-08-26), plus the refusal and warning for projects that still call it (`findAssistantsApiCalls` in `project-detection.ts`) |
 | `auth.ts`, `commands/login.ts` | `auth.py` | `gjallar login` / `logout` — device-code flow; credentials at `$XDG_CONFIG_HOME/gjallar/credentials.json`, dir `0700` / file `0600` |
+| `term.ts` | `_term.py` | `ok` / `warn` / `err` lines (green ✓, yellow ⚠, red ✗), in colour only when stdout is a terminal, `NO_COLOR` is unset and `TERM` is not `dumb`; `login` and `init` print through them |
+| `cli-shared.ts` (`pathlibForm`) | `pathlib` | a path the operator typed, printed as pathlib prints it (`--dir ./x//y/` is `x/y`; `..` is kept, as pathlib never resolves it), so `init` names its target and every file in it as pip does |
 | `index.ts` | `__init__.py` | re-export the public surface; `VERSION`, the same number as Python's `__version__` (checked by `../tests/test_version_parity.py`) |
 
 **CLI parity: all 6 Python commands are implemented** (login, logout, init,
@@ -203,7 +205,7 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8 2026-09-30)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -307,8 +309,9 @@ These are intentional and do not affect conformant Gjallar traffic:
   of `node_modules/` and `.env` an operator's `.gitignore` lacks
   (`mergeGitignore`) and says `updated .gitignore`. A Node project that does
   not ignore `node_modules/` commits its whole dependency tree on the first
-  `git add .`. A `.gitignore` it cannot read gets neither entry, and that is
-  a warning, as an unreadable `package.json` is: `.env`, which holds the
+  `git add .`. A `.gitignore` it cannot read, or one that is not UTF-8 (left
+  byte for byte, as pip leaves such a `requirements.txt`), gets neither entry,
+  and that is a warning, as it is for `package.json`: `.env`, which holds the
   API key, is then not ignored. pip's `init` writes its `.gitignore` only
   where there is none, so it has no such line and nothing to warn about.
   The append rewrites the operator's file without `--force`, so it goes in
@@ -427,9 +430,8 @@ These are intentional and do not affect conformant Gjallar traffic:
 
 - **A failed write's reason is in each runtime's words.** Both print
   `error: could not write <file>: <reason>` and the same line after it,
-  naming the file as their other lines do: pip prefixes a `--dir` target
-  (`x/Dockerfile`), npm names it within the target (`Dockerfile`); the skill
-  is named within the target in both. The reason is Python's `strerror`;
+  naming the file as their other lines do: with the target directory
+  (`x/Dockerfile`), and the skill within the target. The reason is Python's `strerror`;
   npm takes libuv's words from Node's message and capitalises them, which
   gives the same text for most failures `init` meets (`No space left on
   device`, `Permission denied`, `Operation not permitted`, `Not a directory`,
@@ -443,6 +445,38 @@ These are intentional and do not affect conformant Gjallar traffic:
   with this line (`could not write requirements.txt: Permission denied`,
   exit 1), where npm warns about a `package.json` it cannot read and carries
   on without merging it.
+
+- **`init` writes `package.json` first; pip writes the entry file first.**
+  The entry file's extension follows the manifest's `"type"`, so npm's
+  `package.json` line comes before the entry file's, where pip's
+  `requirements.txt` line comes after it. The rest follow in the same order
+  in both: Dockerfile, `.env.example`, `.gitignore`, the skill.
+  `tests/initMessages.test.ts` pins the lines the two print alike.
+
+- **`init` takes a slightly different set of flags.** pip's `--system` (the
+  system prompt for its provider templates) has no npm counterpart: npm's
+  provider templates carry that prompt as a `SYSTEM` TODO in the entry file,
+  and npm refuses the flag as unrecognised (exit 2). pip accepts and ignores a
+  hidden `--no-llm`, kept for the scripts told to pass it while it turned off
+  the hosted analyzer (removed in 0.19.0); npm never had it and refuses it.
+  A usage error is laid out by argparse in pip (the usage, then
+  `gjallar init: error: ...`) and by `cli.ts` in npm (`gjallar: error: ...`,
+  then the usage), exit 2 in both; argparse names every unrecognized
+  argument, `cli.ts` the first.
+
+- **npm explains a Python framework key; pip calls a JavaScript one
+  unknown.** `gjallar init --framework crewai` on npm says it is a Python
+  framework and gives both ways forward (`pip install gjallar`, or a
+  JavaScript framework); pip answers `--framework mastra` with
+  `unknown framework 'mastra'` and its own keys.
+
+- **On Windows, a UNC `--dir` with nothing under its share is named as Node
+  parses it.** `pathlibForm` prints drive paths, `\\?\` paths and
+  `\\server\share\folder` as pathlib does, but not `\\server\share` (pathlib
+  adds a trailing `\`) or `\\server` with no share (pathlib prints `\server`
+  before Python 3.12 and `\\server` from 3.12). Only the name `init` prints
+  differs, not the directory it writes; Python disagrees with itself on the
+  second, and no CI runs on Windows.
 
 - **Task health counts every thrown value but `HarnessReject`.** Python also
   leaves out a `BaseException` that is not an `Exception` —

@@ -909,7 +909,7 @@ describe("main", () => {
   it("exits 2 on an unknown command or option", async () => {
     expect(await main(["frobnicate"])).toBe(2);
     expect(await main(["verify", "http://x", "--bogus"])).toBe(2);
-    expect(stderr()).toContain("unrecognized argument: --bogus");
+    expect(stderr()).toContain("unrecognized arguments: --bogus");
   });
 });
 

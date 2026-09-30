@@ -273,6 +273,32 @@ or `.gitignore` (npm) now end as that file's own lines do: pip used to change
 the line endings of every line in it, to CRLF on Windows and to LF elsewhere.
 Nothing on the wire changes.
 
+**`gjallar init` says the same things in npm as in pip.** The npm CLI printed
+several of init's lines in its own words. It named files without their target
+directory, and it silently dropped `--provider` when `--framework` was also
+given. It answered a bad `--framework` only after asking for the name, could
+not read answers piped to its prompts, and accepted a `--yes` that did nothing.
+Every one of those lines is now pip's, and `--yes` is refused, as pip refuses
+it. In both SDKs a prompt with nothing to read prints the flags that would have
+answered it and exits 130; a dry run names the entry file it would write, with
+its size in bytes (a count of characters before, short by two bytes for each
+em dash), and says `would keep` rather than `would overwrite` for an entry file
+a run without `--force` keeps; every run says when it is adding to an existing
+project; and a target that is a file is refused before anything is written,
+where pip used to crash and npm's dry run said it would scaffold into it. pip's
+`--provider` now accepts any case, and for an unknown value names both the
+aliases and the framework keys instead of argparse's usage error.
+
+**npm's `gjallar init` no longer rewrites a `.gitignore` or `package.json` it
+cannot decode.** Node's `"utf8"` read turns every byte it cannot decode into
+U+FFFD, and `init` wrote that text back when it appended to `.gitignore` or
+merged into `package.json`: a Latin-1 `# café` came back as `# caf\uFFFD`, and a
+UTF-16 file saved by Windows PowerShell 5.1 lost its byte-order mark and had
+ASCII lines glued onto it. Both are now read strictly as UTF-8, as pip reads
+the `requirements.txt` it adds to; one that is not UTF-8 is left byte for byte
+as it was, reported as `kept`, with one warning naming what to add. A UTF-8
+file that starts with a byte-order mark keeps it.
+
 **The npm anthropic and openai entry files compile under `strict`.** Both read
 their API key into a `const` and throw when it is missing, but the handler is
 a hoisted `function`, and TypeScript does not carry that narrowing into it: the

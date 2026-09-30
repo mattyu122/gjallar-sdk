@@ -586,6 +586,32 @@ def test_cmd_init_in_an_existing_project_adds_alongside_instead_of_refusing(
     assert (tmp_path / "existing.py").read_text() == "# my agent\n"
 
 
+@pytest.mark.parametrize(
+    ("target_dir", "force_new"),
+    [pytest.param("proj", False, id="dir"), pytest.param(None, True, id="force-new")],
+)
+def test_cmd_init_announces_an_existing_project_whatever_names_the_target(
+    tmp_path, monkeypatch, capsys, target_dir, force_new
+):
+    """``--dir`` and ``--force-new`` can name a directory that already holds
+    code, and init says so there too, as it does for the current directory.
+    npm's init used to look only at the current directory."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "app.py").write_text("# my agent\n")
+    args = _args(
+        name="Proj",
+        description="Y",
+        capabilities="",
+        framework="custom",
+        dir=target_dir,
+        force_new=force_new,
+    )
+    assert cli.cmd_init(args) == 0
+    out = capsys.readouterr().out
+    assert "  existing Python project detected: Python source (app.py) — adding the\n" in out
+
+
 # ---------------------------------------------------------------------------
 # init TODO-placeholder behavior (0.7.0a4)
 # ---------------------------------------------------------------------------

@@ -32,6 +32,7 @@ import {
 } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PROVIDER_ALIASES, cmdInit, detectExistingProject, looksEmpty } from "../src/commands/init.js";
@@ -233,7 +234,6 @@ describe("cmdInit scaffold shape", () => {
     expect(entry).toContain("async function handler(message, ctx)");
     expect(entry).toContain("TODO: replace with your agent invocation");
     expect(entry).not.toContain("API_KEY");
-    expect(stdout()).toContain(`${ENTRY} ships an echo handler`);
   });
 
   it("accepts any framework from the adapter table", async () => {
@@ -294,14 +294,6 @@ describe("--provider (deprecated)", () => {
     expect(await cmdInit(args({ name: "X", provider: "bogus", dir: "x" }))).toBe(1);
     expect(stdout()).toContain("unknown provider");
     expect(existsSync(join(tmp, "x"))).toBe(false);
-  });
-
-  it("is outranked by an explicit --framework, silently", async () => {
-    expect(
-      await cmdInit(args({ name: "X", provider: "claude", framework: "custom", dir: "x" })),
-    ).toBe(0);
-    expect(read("x", ENTRY)).not.toContain("API_KEY");
-    expect(stdout()).not.toContain("deprecated");
   });
 
   it("covers exactly the old provider choices", () => {
@@ -412,6 +404,39 @@ describe("package.json", () => {
     expect(merged.warnings.join(" ")).toContain("not valid JSON");
   });
 
+  // Read as the .gitignore is (below): Node's "utf8" decoding would write a
+  // Latin-1 "José" back as "Jos�". npm reads package.json as UTF-8 too,
+  // so the warning says to re-save it first. pip leaves a requirements.txt
+  // that is not UTF-8 the same way (tests/test_cli.py).
+  const notUtf8Manifest = [
+    ["Latin-1", Buffer.from('{"name":"app","type":"module","author":"José"}', "latin1")],
+    [
+      "UTF-16 with a BOM",
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('{"name":"app"}', "utf16le")]),
+    ],
+  ] as const;
+
+  it.each(notUtf8Manifest)("leaves a %s one byte-identical and writes the rest", async (_, bytes) => {
+    writeFileSync(join(tmp, "package.json"), bytes);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(readFileSync(join(tmp, "package.json")).equals(bytes)).toBe(true);
+    expect(stdout()).toContain("  kept   package.json  (already present, left untouched)\n");
+    expect(readdirSync(tmp).some((file) => file.startsWith("gjallar_deploy."))).toBe(true);
+    for (const file of [".gitignore", "Dockerfile", ".env.example"]) {
+      expect(existsSync(join(tmp, file))).toBe(true);
+    }
+  });
+
+  it.each(notUtf8Manifest)("says once what to add to a %s one", async (_, bytes) => {
+    writeFileSync(join(tmp, "package.json"), bytes);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdoutLines.filter((line) => line.startsWith("  ⚠ "))).toEqual([
+      "  ⚠ package.json is not UTF-8, so init left it as it is — npm reads it as " +
+        `UTF-8 too: re-save it as UTF-8, then add "gjallar-sdk": "${SDK_DEPENDENCY_RANGE}" ` +
+        "to its dependencies.\n",
+    ]);
+  });
+
   it("merges rather than overwrites when scaffolding into --dir .", async () => {
     writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "keepme" }));
     expect(await cmdInit(args({ name: "X", framework: "custom", dir: "." }))).toBe(0);
@@ -453,8 +478,51 @@ describe(".gitignore", () => {
     // (DESIGN.md, Accepted deviations).
     mkdirSync(join(tmp, ".gitignore"));
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
-    expect(stdout()).toContain("  warning: could not read .gitignore (EISDIR");
+    // Right under the file it is about, as pip prints its warnings.
+    expect(stdout()).toContain(
+      "  kept   .gitignore  (already present, left untouched)\n  ⚠ could not read .gitignore (EISDIR",
+    );
     expect(stdout()).toContain("add node_modules/ and .env to it by hand, so .env stays out of git.");
+  });
+
+  // Node's "utf8" decoding swaps every byte it cannot read for U+FFFD, so
+  // writing the text back would rewrite the operator's own lines, and ASCII
+  // appended to UTF-16 (as Windows PowerShell 5.1 saves a file) is garbage.
+  // pip never reads a .gitignore, but leaves the requirements.txt it adds to
+  // the same way when that is not UTF-8 (tests/test_cli.py).
+  const notUtf8 = [
+    ["Latin-1", Buffer.from("# café\ndist/\n", "latin1")],
+    ["UTF-16 with a BOM", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("dist/\n", "utf16le")])],
+  ] as const;
+
+  it.each(notUtf8)("leaves a %s one byte-identical and writes the rest", async (_, bytes) => {
+    writeFileSync(join(tmp, ".gitignore"), bytes);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(readFileSync(join(tmp, ".gitignore")).equals(bytes)).toBe(true);
+    expect(stdout()).toContain("  kept   .gitignore  (already present, left untouched)\n");
+    for (const file of [ENTRY, "package.json", "Dockerfile", ".env.example"]) {
+      expect(existsSync(join(tmp, file))).toBe(true);
+    }
+  });
+
+  it.each(notUtf8)("says once what to add to a %s one", async (_, bytes) => {
+    writeFileSync(join(tmp, ".gitignore"), bytes);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(stdoutLines.filter((line) => line.startsWith("  ⚠ "))).toEqual([
+      "  ⚠ .gitignore is not UTF-8, so init left it as it is — " +
+        "add node_modules/ and .env to it by hand, so .env stays out of git.\n",
+    ]);
+  });
+
+  it("keeps the byte-order mark of a UTF-8 one it appends to", async () => {
+    // A strict TextDecoder drops a leading BOM unless told to keep it, and
+    // the append must change nothing before the end of the file.
+    const bytes = Buffer.from("﻿# café\ndist/\n", "utf8");
+    writeFileSync(join(tmp, ".gitignore"), bytes);
+    expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
+    expect(readFileSync(join(tmp, ".gitignore"))).toEqual(
+      Buffer.concat([bytes, Buffer.from("node_modules/\n.env\n", "utf8")]),
+    );
   });
 });
 
@@ -496,7 +564,7 @@ describe("reporting", () => {
     // The package.json that marks the project is the one init merges into.
     writeFileSync(join(tmp, "package.json"), JSON.stringify({ name: "keepme" }));
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
-    expect(stdout()).toContain("detected existing Node project");
+    expect(stdout()).toContain("existing Node project detected");
     expect(stdout()).not.toContain("Existing files are kept.");
     expect(stdout()).toContain(
       "  Gjallar files next to it. Each line below says what happened to one file.\n",
@@ -527,6 +595,20 @@ describe("a failed write", () => {
       "  every file listed above is in place; running the same command again writes the rest.\n",
     );
     expect(stdout()).not.toContain("next:");
+  });
+
+  it("is named within the target path", async () => {
+    // pip: tests/test_init_messages.py.
+    const dockerfile = join(tmp, "x", "Dockerfile");
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(writeFileSync).mockImplementation((file, data, options) => {
+      if (String(file).startsWith(dockerfile)) {
+        throw systemError("ENOSPC", "no space left on device", "write");
+      }
+      actual.writeFileSync(file, data, options);
+    });
+    expect(await cmdInit(args({ name: "X", framework: "custom", dir: "x" }))).toBe(1);
+    expect(stdout()).toContain("  error: could not write x/Dockerfile: No space left on device\n");
   });
 });
 
@@ -583,8 +665,7 @@ describe("target directory rules", () => {
     writeFileSync(join(tmp, ENTRY), "// mine\n");
     expect(await cmdInit(args({ name: "X", framework: "custom", dir: "." }))).toBe(0);
     expect(read(ENTRY)).toBe("// mine\n");
-    expect(stdout()).toContain("kept existing");
-    expect(stdout()).toContain(ENTRY);
+    expect(stdout()).toContain(`  kept   ${ENTRY}  (already present, left untouched)\n`);
   });
 
   it("is idempotent: a second run changes nothing and exits 0", async () => {
@@ -596,7 +677,7 @@ describe("target directory rules", () => {
     stdoutLines = [];
     expect(await run()).toBe(0);
     expect(files.map((f) => read(f))).toEqual(before);
-    expect(stdout()).toContain("kept existing");
+    expect(stdout()).not.toMatch(/^ {2}(wrote|updated) /m);
   });
 });
 
@@ -866,7 +947,11 @@ describe("detectExistingProject", () => {
     // code and the missing project files are filled in around it.
     writeFileSync(join(tmp, "index.js"), "console.log(1);\n");
     expect(await cmdInit(args({ name: "X", framework: "custom" }))).toBe(0);
-    expect(stdout()).toContain("detected existing Node project (JavaScript source (index.js))");
+    // pip's shape: tests/test_cli.py
+    // test_cmd_init_in_an_existing_project_adds_alongside_instead_of_refusing.
+    expect(stdout()).toContain(
+      "  existing Node project detected: JavaScript source (index.js) — adding the\n",
+    );
     expect(stdout()).toContain("Each line below says what happened to one file.");
     expect(existsSync(join(tmp, "x"))).toBe(false);
     expect(read("index.js")).toBe("console.log(1);\n");
@@ -874,6 +959,21 @@ describe("detectExistingProject", () => {
     expect(existsSync(join(tmp, ENTRY))).toBe(true);
     expect((JSON.parse(read("package.json")) as Record<string, unknown>)["type"]).toBe("module");
     expect(existsSync(join(tmp, "Dockerfile"))).toBe(true);
+  });
+
+  it.each([
+    { label: "--dir", flags: { dir: "proj" } },
+    { label: "--force-new", flags: { forceNew: true } },
+  ] as const)("announces an existing project that $label names", async ({ flags }) => {
+    // It looked only at the current directory, where pip looks at whichever
+    // directory init writes into. pip:
+    // test_cmd_init_announces_an_existing_project_whatever_names_the_target.
+    mkdirSync(join(tmp, "proj"));
+    writeFileSync(join(tmp, "proj", "index.js"), "console.log(1);\n");
+    expect(await cmdInit(args({ name: "Proj", framework: "custom", ...flags }))).toBe(0);
+    expect(stdout()).toContain(
+      "  existing Node project detected: JavaScript source (index.js) — adding the\n",
+    );
   });
 
   it("detects the project's framework instead of asking", async () => {
@@ -975,24 +1075,17 @@ describe("metadata", () => {
       return defaultValue;
     };
     expect(await cmdInit(args({ prompt, dir: "any-agent" }))).toBe(0);
-    expect(asked).toEqual(["Name", "Framework (anthropic/openai/custom)"]);
+    expect(asked).toEqual(["Name", "Framework (anthropic/custom/openai)"]);
     const entry = read("any-agent", ENTRY);
     expect(entry).toContain('name: "My Agent"');
     expect(entry).toContain("ANTHROPIC_API_KEY");
   });
 
-  it("accepts a deprecated provider name at the framework prompt", async () => {
-    const prompt: PromptFn = async (message, defaultValue) =>
-      message.startsWith("Framework") ? "claude" : defaultValue;
-    expect(await cmdInit(args({ prompt, dir: "x" }))).toBe(0);
-    expect(read("x", ENTRY)).toContain("ANTHROPIC_API_KEY");
-  });
-
-  it("exits 130 with scripting guidance when there is no TTY", async () => {
-    // vitest runs with a non-TTY stdin, so the default prompt path applies.
-    const code = await cmdInit({ cwd: tmp, dir: "x" });
+  it("exits 130 with scripting guidance when no answer can be read", async () => {
+    // The default prompt, reading an input that has ended.
+    const code = await cmdInit({ cwd: tmp, dir: "x", input: Readable.from([]) });
     expect(code).toBe(130);
-    expect(stdout()).toContain("no interactive terminal");
+    expect(stdout()).toContain("could not read an answer");
     expect(stdout()).toContain("--name");
     expect(stdout()).toContain("--framework");
     expect(existsSync(join(tmp, "x"))).toBe(false);

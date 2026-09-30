@@ -31,19 +31,25 @@ import {
   readdirSync,
   statSync,
 } from "node:fs";
-import { createInterface } from "node:readline/promises";
+import { createInterface } from "node:readline";
+import type { Interface } from "node:readline";
 import { dirname, extname, join, resolve } from "node:path";
 
 import { atomicWrite } from "../atomic-write.js";
 import {
   ADAPTER_BASENAME,
   ADAPTER_TEMPLATES,
+  CHOOSE_ONLY_FRAMEWORKS,
   SUPPORTED_FRAMEWORKS,
   renderAdapter,
 } from "../adapters.js";
 import type { FrameworkId } from "../adapters.js";
+import { pathlibForm } from "../cli-shared.js";
+import { warn } from "../term.js";
 import {
   GITIGNORE_ENTRIES,
+  SDK_DEPENDENCY_RANGE,
+  SDK_PACKAGE_NAME,
   TODO_DESCRIPTION,
   TODO_INDUSTRY,
   dockerfile,
@@ -54,9 +60,9 @@ import {
   packageJson,
   slugify,
 } from "../templates.js";
-import { SKILL_TARGETS, describeSkillWrite, installSkill } from "./skill.js";
+import { SKILL_DIRS, SKILL_NAME, SKILL_TARGETS, describeSkillWrite, installSkill } from "./skill.js";
 import { adapterExtension, inspectProject } from "../project-detection.js";
-import type { ProjectProfile } from "../project-detection.js";
+import type { ProjectLang, ProjectProfile } from "../project-detection.js";
 import { installCommand, resolveFramework, validateFrameworkKey } from "./scaffold.js";
 import { WriteFailed, reportWriteFailure, writing } from "../write-failure.js";
 
@@ -111,8 +117,10 @@ export interface InitArgs {
   dryRun?: boolean;
   /** Base directory the command resolves against. Defaults to `process.cwd()`. */
   cwd?: string;
-  /** Interactive prompt implementation. Defaults to a readline prompt. */
+  /** Interactive prompt implementation. Defaults to a line of `input` per question. */
   prompt?: PromptFn;
+  /** Where the default prompt reads its answers. Defaults to `process.stdin`. */
+  input?: NodeJS.ReadableStream;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,10 +148,11 @@ export function looksEmpty(dir: string): boolean {
 
 /**
  * Return a short human-readable reason if `dir` already looks like a Node
- * project, else `null`.
+ * project, else `null` — also for a `dir` that does not exist yet.
  *
- * An existing project is scaffolded IN PLACE (the entry file lands next to
- * the code) rather than in a nested subdirectory.
+ * `init` uses it to say out loud that it noticed existing code and is adding
+ * files alongside it rather than starting a project, whichever directory it
+ * writes into, as Python's `_detect_existing_project` does.
  * Deliberately conservative — only obvious signals, never a stray file:
  *
  *   - `package.json` naming a package or declaring dependencies
@@ -199,12 +208,11 @@ export function detectExistingProject(dir: string): string | null {
 
 interface Target {
   path: string;
-  /** `path` is the directory the operator ran the command in. */
+  /** Named `.`: the directory the operator ran the command in. Compared by
+   * name, as Python compares `Path(".")`, so `--dir "$PWD"` prints its path. */
   isCwd: boolean;
-  /** What to print — `--dir` verbatim, or the slug. */
+  /** What to print — `--dir` as pathlib prints it, or the slug. */
   display: string;
-  /** Why the cwd was treated as an existing project, if it was. */
-  detected: string | null;
 }
 
 /**
@@ -228,53 +236,81 @@ function resolveTarget(args: InitArgs, baseDir: string, slug: string): Target {
   // the scaffold into a slug subdirectory, which is not where an operator
   // wrapping their existing agent expects it.
   if (args.dir) {
-    const path = resolve(baseDir, args.dir);
-    return { path, isCwd: path === baseDir, display: args.dir, detected: null };
+    const display = pathlibForm(args.dir);
+    return { path: resolve(baseDir, args.dir), isCwd: display === ".", display };
   }
   if (args.forceNew) {
-    return { path: resolve(baseDir, slug), isCwd: false, display: slug, detected: null };
+    return { path: resolve(baseDir, slug), isCwd: false, display: slug };
   }
-  return {
-    path: baseDir,
-    isCwd: true,
-    display: ".",
-    detected: detectExistingProject(baseDir),
-  };
+  return { path: baseDir, isCwd: true, display: "." };
+}
+
+/** `file` in `target` as pip names it (`x/Dockerfile`, or `Dockerfile` in
+ * the current directory), in every line about that file. */
+function shown(target: Target, file: string): string {
+  return pathlibForm(`${target.display}/${file}`);
 }
 
 // ---------------------------------------------------------------------------
 // Prompting
 // ---------------------------------------------------------------------------
 
-/** Raised when no answer can be read (no TTY, or stdin closed mid-prompt). */
+/** Raised when a prompt has no answer to read: its input ended, or ^C. */
 class NoInputError extends Error {}
 
 /**
- * Default prompt: readline on a TTY.
+ * The default prompt: one line of `input` per question, from a terminal or a
+ * pipe, as Python's `input()` reads it. When there is none to read it ends
+ * the prompt's line and throws `NoInputError`, where Python's `_prompt`
+ * prints the same newline and exits 130.
  *
- * Python's `_prompt` exits 130 on EOF (a non-interactive stdin). Node reaches
- * the same situation before reading a byte — `process.stdin.isTTY` is falsy —
- * so we surface it up front, with the flags that make `init` scriptable,
- * instead of hanging or inventing a project name in CI.
+ * One reader serves every question, opened at the first, so a run that asks
+ * nothing never touches stdin. A readline interface per question would read
+ * ahead a piped answer meant for the next question and lose it on close.
  */
-const readlinePrompt: PromptFn = async (message, defaultValue) => {
-  if (!process.stdin.isTTY) throw new NoInputError();
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
+function linePrompt(input: NodeJS.ReadableStream): { prompt: PromptFn; close: () => void } {
+  let reader: { rl: Interface; lines: AsyncIterator<string> } | null = null;
+  let ended = false;
+  const open = (): { rl: Interface; lines: AsyncIterator<string> } => {
+    // Line editing only when both ends are a terminal, as with Python's input().
+    const terminal = (input as { isTTY?: boolean }).isTTY === true && process.stdout.isTTY === true;
+    const rl = createInterface({ input, output: process.stdout, terminal });
+    rl.once("close", () => {
+      ended = true;
+    });
+    return { rl, lines: rl[Symbol.asyncIterator]() };
+  };
+  const prompt: PromptFn = async (message, defaultValue) => {
+    reader ??= open();
     const suffix = defaultValue ? ` [${defaultValue}]` : "";
-    const answer = await rl.question(`  ${message}${suffix}: `);
-    return answer.trim() || defaultValue;
-  } catch {
-    throw new NoInputError();
-  } finally {
-    rl.close();
-  }
-};
+    const text = `  ${message}${suffix}: `;
+    // A closed interface refuses prompt(), yet answers piped before the end
+    // of input are still waiting to be read.
+    if (ended) {
+      process.stdout.write(text);
+    } else {
+      reader.rl.setPrompt(text);
+      reader.rl.prompt();
+    }
+    const next = await reader.lines.next();
+    if (next.done === true) {
+      print();
+      throw new NoInputError();
+    }
+    return next.value.trim() || defaultValue;
+  };
+  return { prompt, close: () => reader?.rl.close() };
+}
 
-function printNoInputGuidance(): void {
+/**
+ * What to pass instead, once a prompt has no answer to read: stdin at its end
+ * (a script, CI) or ^C. `framework` is the one the operator already chose,
+ * else the default. Python's `_print_no_input_hint`.
+ */
+function printNoInputHint(framework: string): void {
   print();
-  print("  no interactive terminal — pass the values as flags:");
-  print(`    gjallar init --name "My Agent" --framework ${DEFAULT_FRAMEWORK}`);
+  print("  could not read an answer — pass the values as flags:");
+  print(`    gjallar init --name "My Agent" --framework ${framework}`);
   print();
 }
 
@@ -283,43 +319,46 @@ function printNoInputGuidance(): void {
 // ---------------------------------------------------------------------------
 
 /**
- * The framework the operator asked for by flag, before validation: the
- * `--framework` value, else the deprecated `--provider` mapped through
- * `PROVIDER_ALIASES` (printing one deprecation line), else `null`. Returns an
- * exit code for a `--provider` value the alias table does not know.
+ * `--framework`, checked, or the deprecated `--provider` mapped through
+ * `PROVIDER_ALIASES` (printing one deprecation line), or `null` when neither
+ * was given. Checked before anything is asked or created, so a refused key
+ * leaves nothing behind. Returns an exit code for a refused flag. Python's
+ * `_resolve_explicit_framework`.
  */
-function requestedFramework(args: InitArgs): string | number | null {
-  if (args.framework) return args.framework;
+function explicitFramework(args: InitArgs): FrameworkId | number | null {
+  if (args.framework && args.provider) {
+    print("  error: pass --framework only; --provider is a deprecated alias for it.");
+    return 1;
+  }
+  if (args.framework) return validateFrameworkKey(args.framework);
   if (!args.provider) return null;
-  const provider = args.provider.toLowerCase();
-  const mapped = PROVIDER_ALIASES[provider];
-  if (mapped === undefined) {
+  const key = args.provider.toLowerCase();
+  // An own-property check: a plain lookup would also match "constructor".
+  if (!Object.prototype.hasOwnProperty.call(PROVIDER_ALIASES, key)) {
     print(
-      `  error: unknown provider '${provider}'. ` +
-        `use --framework <${SUPPORTED_FRAMEWORKS.join("|")}>.`,
+      `  error: unknown provider '${args.provider}'. use ` +
+        `${Object.keys(PROVIDER_ALIASES).sort().join(", ")} — or, better, ` +
+        `--framework <${[...SUPPORTED_FRAMEWORKS].sort().join("|")}>.`,
     );
     return 1;
   }
+  const alias = PROVIDER_ALIASES[key] as FrameworkId;
   print(
-    `  --provider is deprecated and will be removed in the next release; ` +
-      `use --framework ${mapped}.`,
+    `  warning: --provider is deprecated and will be removed in the next ` +
+      `release; use --framework ${alias} instead.`,
   );
-  return mapped;
+  return alias;
 }
 
 /**
  * Ask which framework to scaffold when nothing was requested or detected.
  * Only the choose-only keys are offered — by the time we get here detection
  * has found no framework, so those are the realistic answers — but any table
- * key (or a deprecated provider name) is accepted.
+ * key is accepted.
  */
 async function promptFramework(prompt: PromptFn): Promise<FrameworkId | number> {
-  const answer = (await prompt("Framework (anthropic/openai/custom)", DEFAULT_FRAMEWORK))
-    .toLowerCase();
-  const alias = Object.prototype.hasOwnProperty.call(PROVIDER_ALIASES, answer)
-    ? PROVIDER_ALIASES[answer]
-    : undefined;
-  return validateFrameworkKey(alias ?? answer);
+  const choices = [...CHOOSE_ONLY_FRAMEWORKS].sort().join("/");
+  return validateFrameworkKey(await prompt(`Framework (${choices})`, DEFAULT_FRAMEWORK));
 }
 
 // ---------------------------------------------------------------------------
@@ -328,6 +367,12 @@ async function promptFramework(prompt: PromptFn): Promise<FrameworkId | number> 
 
 /** One emitted file and what happened to it (for the operator-facing log). */
 type WriteOutcome = "written" | "skipped" | "updated";
+
+/** What happened to a file `init` may add to, and anything the operator must do by hand. */
+interface Emitted {
+  outcome: WriteOutcome;
+  warnings: readonly string[];
+}
 
 /**
  * Write `content` to `path` unless a file is already there.
@@ -346,6 +391,28 @@ function writeIfAbsent(path: string, content: string): WriteOutcome {
   return "written";
 }
 
+/** `ignoreBOM` keeps a leading byte-order mark in the text, where the
+ * decoder would otherwise drop it and the rewrite with it. */
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * The text of a file `init` adds to, or `null` when it is not UTF-8.
+ *
+ * `readFileSync(path, "utf8")` swaps every byte it cannot decode for U+FFFD,
+ * so writing the text back would rewrite the operator's own lines — and ASCII
+ * appended to a UTF-16 file, as Windows PowerShell 5.1 saves one, makes it
+ * unreadable. pip's `_ensure_requirement` reads `requirements.txt` strictly
+ * for the same reason. A file that cannot be read at all still throws.
+ */
+function readUtf8(path: string): string | null {
+  try {
+    return STRICT_UTF8.decode(readFileSync(path));
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA") return null;
+    throw exc;
+  }
+}
+
 /**
  * Create or fold into `package.json`; returns the outcome + any warnings.
  *
@@ -354,12 +421,14 @@ function writeIfAbsent(path: string, content: string): WriteOutcome {
  * file `emitScaffold` writes once the manifest exists.
  *
  * Both writes go in with one rename (`atomicWrite`): a kill or a full disk
- * leaves the operator's manifest as it was, or none, never part of one.
+ * leaves the operator's manifest as it was, or none, never part of one. One
+ * that is not UTF-8 is not written at all (`readUtf8`); the warning names the
+ * dependency to add.
  */
 function emitPackageJson(
   target: string,
   opts: { slug: string; description: string; out: string | null },
-): { outcome: WriteOutcome; warnings: readonly string[] } {
+): Emitted {
   const path = join(target, "package.json");
   const { lang } = inspectProject(target);
   if (!existsSync(path)) {
@@ -370,12 +439,22 @@ function emitPackageJson(
     );
     return { outcome: "written", warnings: [] };
   }
-  let existing: string;
+  let existing: string | null;
   try {
-    existing = readFileSync(path, "utf8");
+    existing = readUtf8(path);
   } catch (exc) {
     const msg = exc instanceof Error ? exc.message : String(exc);
     return { outcome: "skipped", warnings: [`could not read package.json (${msg})`] };
+  }
+  if (existing === null) {
+    return {
+      outcome: "skipped",
+      warnings: [
+        "package.json is not UTF-8, so init left it as it is — npm reads it as UTF-8 too: " +
+          `re-save it as UTF-8, then add "${SDK_PACKAGE_NAME}": "${SDK_DEPENDENCY_RANGE}" ` +
+          "to its dependencies.",
+      ],
+    };
   }
   const merged = mergePackageJson(existing, lang);
   if (merged.content !== null) {
@@ -389,25 +468,28 @@ function emitPackageJson(
  * Create `.gitignore`, or append only the entries it is missing, with one
  * rename (`atomicWrite`) so a kill or a full disk mid-append cannot cut off
  * the operator's own entries; returns the outcome + any warnings. One that
- * cannot be read gets none of them — `.env` among them — so that is a
- * warning, as an unreadable `package.json` is. pip never reads a
- * `.gitignore` (DESIGN.md, Accepted deviations).
+ * cannot be read, or is not UTF-8 (`readUtf8`), gets none of them — `.env`
+ * among them — so that is a warning, as it is for `package.json`. pip never
+ * reads a `.gitignore` (DESIGN.md, Accepted deviations).
  */
-function emitGitignore(path: string): { outcome: WriteOutcome; warnings: readonly string[] } {
+function emitGitignore(path: string): Emitted {
+  const byHand = (problem: string): Emitted => ({
+    outcome: "skipped",
+    warnings: [
+      `${problem} — add ${GITIGNORE_ENTRIES.join(" and ")} to it by hand, so .env stays out of git.`,
+    ],
+  });
   let existing: string | null = null;
   if (existsSync(path)) {
+    let text: string | null;
     try {
-      existing = readFileSync(path, "utf8");
+      text = readUtf8(path);
     } catch (exc) {
       const msg = exc instanceof Error ? exc.message : String(exc);
-      const entries = GITIGNORE_ENTRIES.join(" and ");
-      return {
-        outcome: "skipped",
-        warnings: [
-          `could not read .gitignore (${msg}) — add ${entries} to it by hand, so .env stays out of git.`,
-        ],
-      };
+      return byHand(`could not read .gitignore (${msg})`);
     }
+    if (text === null) return byHand(".gitignore is not UTF-8, so init left it as it is");
+    existing = text;
   }
   const next = mergeGitignore(existing);
   if (next === null) return { outcome: "skipped", warnings: [] };
@@ -432,10 +514,20 @@ interface ScaffoldResult {
   /** The entry file written (or kept), e.g. `gjallar_deploy.js`. */
   entryFile: string;
   profile: ProjectProfile;
-  /** Files that were already there and were left untouched. */
-  skipped: readonly string[];
-  /** Operator-facing warnings, so the caller owns all the printing. */
-  warnings: readonly string[];
+}
+
+/**
+ * The entry file's content in the project's language. The one render, so a
+ * dry run's size is the size of the file a real run writes.
+ */
+function renderEntry(opts: ScaffoldOptions, lang: ProjectLang): string {
+  return renderAdapter(opts.framework, {
+    name: opts.name,
+    description: opts.description,
+    industry: opts.industry,
+    capabilities: opts.capabilities,
+    lang,
+  });
 }
 
 /**
@@ -444,65 +536,54 @@ interface ScaffoldResult {
  * `package.json` goes first, deliberately: the entry file's extension follows
  * the manifest's `"type"` (`.js` / `.ts` under `"module"`, `.mjs` / `.mts`
  * otherwise), so a fresh scaffold must declare `"type": "module"` before the
- * project is inspected.
+ * project is inspected. The rest go in pip's order.
  *
- * Each file's line prints as soon as it is written, and a file that cannot
- * be written throws `WriteFailed` naming it — so the lines above the failure
- * are exactly the files in place.
+ * Each file's line prints as soon as it is written, with any warning about
+ * that file right under it, and a file that cannot be written throws
+ * `WriteFailed` naming it — so the lines above the failure are exactly the
+ * files in place. Every file is named as pip names it (`shown`).
  */
-function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
-  const skipped: string[] = [];
-  const warnings: string[] = [];
-  const note = (file: string, outcome: WriteOutcome): void => {
+function emitScaffold(target: Target, opts: ScaffoldOptions): ScaffoldResult {
+  const note = (file: string, outcome: WriteOutcome, warnings: readonly string[] = []): void => {
     // Say what happened to every file, as Python does. Silence made it
     // impossible to tell "already had it" from "did not write it".
     if (outcome === "skipped") {
-      skipped.push(file);
-      print(`  kept   ${file}  (already present, left untouched)`);
+      print(`  kept   ${shown(target, file)}  (already present, left untouched)`);
     } else if (outcome === "updated") {
-      print(`  updated ${file}`);
+      print(`  updated ${shown(target, file)}`);
     } else {
-      print(`  wrote  ${file}`);
+      print(`  wrote  ${shown(target, file)}`);
     }
+    for (const warning of warnings) print(warn(warning));
   };
   const emit = (file: string, content: string): void =>
-    note(file, writing(file, () => writeIfAbsent(join(target, file), content)));
-  const { name, description, framework } = opts;
+    note(file, writing(shown(target, file), () => writeIfAbsent(join(target.path, file), content)));
+  const { description, framework } = opts;
 
-  const pkg = writing("package.json", () =>
-    emitPackageJson(target, { slug: opts.slug, description, out: opts.out }),
+  const pkg = writing(shown(target, "package.json"), () =>
+    emitPackageJson(target.path, { slug: opts.slug, description, out: opts.out }),
   );
-  note("package.json", pkg.outcome);
-  warnings.push(...pkg.warnings);
+  note("package.json", pkg.outcome, pkg.warnings);
 
-  const profile = inspectProject(target);
+  const profile = inspectProject(target.path);
   const entryFile = opts.out ?? `${ADAPTER_BASENAME}${profile.ext}`;
-  const rendered = renderAdapter(framework, {
-    name,
-    description,
-    industry: opts.industry,
-    capabilities: opts.capabilities,
-    lang: profile.lang,
-  });
+  const rendered = renderEntry(opts, profile.lang);
   // Never clobber an operator's agent by default: this runs inside
   // repositories that already have one, and the entry file is the piece they
   // edit. --force is the explicit override.
   // A nested --out (e.g. --out deploy/gjallar_deploy.js) needs its directory
   // to exist on both paths, not just the --force one.
-  const entryPath = join(target, entryFile);
-  writing(entryFile, () => mkdirSync(dirname(entryPath), { recursive: true }));
+  const entryPath = join(target.path, entryFile);
+  const entryShown = shown(target, entryFile);
+  writing(entryShown, () => mkdirSync(dirname(entryPath), { recursive: true }));
   const existed = existsSync(entryPath);
   if (existed && !opts.force) {
     note(entryFile, "skipped");
     print("         pass --force to overwrite it, or --out to write elsewhere.");
   } else {
-    writing(entryFile, () => atomicWrite(entryPath, rendered));
-    print(`  ${existed ? "replaced" : "wrote "} ${entryFile}`);
+    writing(entryShown, () => atomicWrite(entryPath, rendered));
+    print(`  ${existed ? "replaced" : "wrote "} ${entryShown}`);
   }
-
-  const gitignore = writing(".gitignore", () => emitGitignore(join(target, ".gitignore")));
-  note(".gitignore", gitignore.outcome);
-  warnings.push(...gitignore.warnings);
 
   // Ship a Dockerfile (universal HTTPS-host artifact — Render, Railway, Fly,
   // Cloud Run, App Runner, Heroku, k8s, a VPS). No provider-specific configs:
@@ -511,18 +592,64 @@ function emitScaffold(target: string, opts: ScaffoldOptions): ScaffoldResult {
   const envKey = ADAPTER_TEMPLATES[framework].envKey;
   emit("Dockerfile", dockerfile(profile.lang, entryFile));
   emit(".env.example", envExample(profile.lang, envKey, entryFile));
+  const gitignore = writing(shown(target, ".gitignore"), () =>
+    emitGitignore(join(target.path, ".gitignore")),
+  );
+  note(".gitignore", gitignore.outcome, gitignore.warnings);
   // The gjallar-agent skill for Claude Code (.claude/skills) and Codex
   // (.agents/skills): the prompt the docs hand a coding agent, so "publish
   // this on Gjallar" is enough from then on. The one file here refreshed
   // rather than kept — the SDK's own text, versioned with it — and only when
   // the file on disk is ours; anything else at that path is left alone.
-  installSkill(target, SKILL_TARGETS, (write) => print(describeSkillWrite(write, target)));
+  installSkill(target.path, SKILL_TARGETS, (write) =>
+    print(describeSkillWrite(write, target.path)),
+  );
   // No README. What one would say (what the file is, how to run it, which
   // key to export) is already in the entry file's header and in the next-steps
   // below, and a generated README in someone's repository is one more thing to
   // notice and delete.
 
-  return { entryFile, profile, skipped, warnings };
+  return { entryFile, profile };
+}
+
+/**
+ * The entry file `emitScaffold` writes into `target`, named before anything
+ * is written, and the language it is rendered in. Its extension follows
+ * package.json's `"type"`, which `emitScaffold` writes first: a manifest it
+ * creates declares `"type": "module"`, and one it merges into keeps the
+ * `"type"` it has (`mergePackageJson` never sets it). Neither changes whether
+ * the project is TypeScript.
+ */
+function plannedEntry(
+  target: string,
+  out: string | null,
+): { entryFile: string; lang: ProjectLang } {
+  const { lang, moduleKind } = inspectProject(target);
+  const kind = existsSync(join(target, "package.json")) ? moduleKind : "esm";
+  return { entryFile: out ?? `${ADAPTER_BASENAME}${adapterExtension(lang, kind)}`, lang };
+}
+
+/**
+ * What a real run would write, without writing it — Python's
+ * `_print_dry_run`. The entry file is kept when it is there and `--force` is
+ * not, as `emitScaffold` keeps it. Its size is in bytes, as it is written:
+ * UTF-8, and the templates are not all ASCII, so a count of characters
+ * (`rendered.length`) falls short of the file.
+ */
+function printDryRun(target: Target, opts: ScaffoldOptions): void {
+  const { entryFile, lang } = plannedEntry(target.path, opts.out);
+  const entry = shown(target, entryFile);
+  const exists = existsSync(join(target.path, entryFile));
+  if (exists && !opts.force) {
+    print(`  --dry-run: would keep ${entry} (already present; pass --force to overwrite it)`);
+  } else {
+    const size = Buffer.byteLength(renderEntry(opts, lang), "utf8");
+    print(`  --dry-run: would ${exists ? "overwrite" : "write"} ${entry} (${size} bytes)`);
+  }
+  const claude = shown(target, SKILL_DIRS.claude);
+  const codex = shown(target, SKILL_DIRS.codex);
+  print(`  --dry-run: would write the ${SKILL_NAME} skill under ${claude} and ${codex}`);
+  print("  --dry-run: nothing written. Re-run without --dry-run.\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -556,11 +683,6 @@ function printNextSteps(target: Target, framework: FrameworkId, result: Scaffold
   print(`    ${step++}. npx gjallar verify http://localhost:8080   (check it answers)`);
   print(`    ${step++}. deploy with GJALLAR_PUBLIC_URL=<your https url> set in the agent's environment`);
   print(`    ${step++}. npx gjallar publish <your https url> --email you@biz.com`);
-  print();
-  if (framework === "custom") {
-    print();
-    print(`  ${entryFile} ships an echo handler — replace it with your agent logic.`);
-  }
   print();
 }
 
@@ -603,29 +725,31 @@ function resolveMetadata(args: InitArgs): {
  * already written, and the exit code is 1 (see `write-failure.ts`).
  */
 export async function cmdInit(args: InitArgs): Promise<number> {
+  const stdin = linePrompt(args.input ?? process.stdin);
   try {
-    return await init(args);
+    return await init(args, args.prompt ?? stdin.prompt);
   } catch (exc) {
     if (exc instanceof WriteFailed) return reportWriteFailure(exc);
     throw exc;
+  } finally {
+    stdin.close();
   }
 }
 
-async function init(args: InitArgs): Promise<number> {
+async function init(args: InitArgs, prompt: PromptFn): Promise<number> {
   const baseDir = resolve(args.cwd ?? process.cwd());
-  const prompt = args.prompt ?? readlinePrompt;
 
-  print("\n  gjallar init — scaffold an agent project\n");
+  print("\n  gjallar init — scaffold an agent\n");
 
-  const requested = requestedFramework(args);
-  if (typeof requested === "number") return requested;
+  const explicit = explicitFramework(args);
+  if (typeof explicit === "number") return explicit;
 
   let name: string;
   try {
     name = args.name || (await prompt("Name", "My Agent"));
   } catch (exc) {
     if (exc instanceof NoInputError) {
-      printNoInputGuidance();
+      printNoInputHint(explicit ?? DEFAULT_FRAMEWORK);
       return EXIT_NO_INPUT;
     }
     throw exc;
@@ -633,14 +757,22 @@ async function init(args: InitArgs): Promise<number> {
 
   const slug = slugify(name);
   const target = resolveTarget(args, baseDir, slug);
-  if (target.detected !== null) {
-    print(`  detected existing Node project (${target.detected}) — adding the`);
+  // Refused before detection looks inside it and before the framework prompt:
+  // no run can scaffold into a file, so a dry run must not report that one
+  // would. Only the name is asked first, as --force-new names the target.
+  if (existsSync(target.path) && !statSync(target.path).isDirectory()) {
+    print(`  error: ${target.display} exists and is not a directory.`);
+    return 1;
+  }
+  const existing = detectExistingProject(target.path);
+  if (existing !== null) {
+    print(`  existing Node project detected: ${existing} — adding the`);
     print("  Gjallar files next to it. Each line below says what happened to one file.");
   }
 
   // Explicit flag, else detection in the target directory, else ask —
   // defaulting to the old provider.
-  const resolved = resolveFramework(requested, target.path);
+  const resolved = resolveFramework(explicit, target.path);
   if (typeof resolved === "number") return resolved;
   let framework: FrameworkId;
   if (resolved !== null) {
@@ -652,7 +784,7 @@ async function init(args: InitArgs): Promise<number> {
       framework = chosen;
     } catch (exc) {
       if (exc instanceof NoInputError) {
-        printNoInputGuidance();
+        printNoInputHint(DEFAULT_FRAMEWORK);
         return EXIT_NO_INPUT;
       }
       throw exc;
@@ -660,16 +792,7 @@ async function init(args: InitArgs): Promise<number> {
   }
 
   const { description, capabilities, industry } = resolveMetadata(args);
-
-  if (args.dryRun === true) {
-    print(`  --dry-run: would scaffold ${framework} into ${target.display}`);
-    print("  --dry-run: would write the gjallar-agent skill under .claude/skills and .agents/skills");
-    print("  --dry-run: nothing written. Re-run without --dry-run.\n");
-    return 0;
-  }
-
-  writing(target.display, () => mkdirSync(target.path, { recursive: true }));
-  const result = emitScaffold(target.path, {
+  const scaffold: ScaffoldOptions = {
     name,
     slug,
     description,
@@ -678,15 +801,15 @@ async function init(args: InitArgs): Promise<number> {
     framework,
     out: args.out ?? null,
     force: args.force === true,
-  });
+  };
 
-  if (result.skipped.length > 0) {
-    print();
-    print(`  kept existing ${result.skipped.join(", ")} (not overwritten)`);
+  if (args.dryRun === true) {
+    printDryRun(target, scaffold);
+    return 0;
   }
-  for (const warning of result.warnings) {
-    print(`  warning: ${warning}`);
-  }
+
+  writing(target.display, () => mkdirSync(target.path, { recursive: true }));
+  const result = emitScaffold(target, scaffold);
 
   printNextSteps(target, framework, result);
   return 0;
