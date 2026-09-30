@@ -99,6 +99,56 @@ def test_install_refreshes_only_its_own_earlier_copy(tmp_path):
     assert foreign.read_text(encoding="utf-8").startswith("---\nname: someone-elses-skill")
 
 
+# Latin-1: a lone 0xe9 is not UTF-8.
+_NOT_UTF8 = b"notes caf\xe9\n"
+_KEPT_CLAUDE = (
+    "  kept      .claude/skills/gjallar-agent/SKILL.md  (not this skill — left untouched)\n"
+)
+
+
+def _plant(root: pathlib.Path, content: bytes) -> pathlib.Path:
+    path = skill_path(root, "claude")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    return path
+
+
+def test_cli_skill_install_keeps_a_file_that_is_not_utf8(tmp_path, capsys):
+    """Someone else's SKILL.md in Latin-1 is not ours: kept, byte for byte.
+    npm keeps it the same way (typescript/tests/skill.test.ts)."""
+    planted = _plant(tmp_path, _NOT_UTF8)
+    assert cli.main(["skill", "install", "--dir", str(tmp_path)]) == 0
+    assert _KEPT_CLAUDE in capsys.readouterr().out
+    assert planted.read_bytes() == _NOT_UTF8
+
+
+def test_init_keeps_a_skill_file_that_is_not_utf8(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    planted = _plant(tmp_path, _NOT_UTF8)
+    assert _init(tmp_path) == 0
+    assert _KEPT_CLAUDE in capsys.readouterr().out
+    assert planted.read_bytes() == _NOT_UTF8
+
+
+def test_install_refreshes_its_own_copy_that_holds_bytes_that_are_not_utf8(tmp_path):
+    """It still opens with our frontmatter, so it is an earlier copy of ours,
+    damaged: refreshed, as npm refreshes it."""
+    planted = _plant(tmp_path, skill_text().encode("utf-8") + _NOT_UTF8)
+    outcomes = {w.path: w.outcome for w in install_skill(tmp_path)}
+    assert outcomes[planted] == "updated"
+    assert planted.read_text(encoding="utf-8") == skill_text()
+
+
+def test_install_knows_the_copy_it_wrote_on_windows(tmp_path):
+    """Text writes use the platform's line endings, so on Windows the skill
+    lands with CRLF. Read back as text they are \\n again and the re-run sees
+    its own copy; compared as raw bytes it would be kept as someone else's and
+    never refreshed."""
+    planted = _plant(tmp_path, skill_text().replace("\n", "\r\n").encode("utf-8"))
+    outcomes = {w.path: w.outcome for w in install_skill(tmp_path)}
+    assert outcomes[planted] == "unchanged"
+
+
 def _init(tmp_path, *extra: str) -> int:
     framework = sorted(ADAPTER_TEMPLATES)[0]
     return cli.main(

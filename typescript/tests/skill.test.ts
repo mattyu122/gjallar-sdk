@@ -9,7 +9,7 @@
  * home, stdout captured.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,6 +93,50 @@ describe("installSkill", () => {
     expect(readFileSync(stale, "utf8")).toBe(skillText());
     expect(outcomes.get(foreign)).toBe("kept");
     expect(readFileSync(foreign, "utf8").startsWith("---\nname: someone-elses-skill")).toBe(true);
+  });
+});
+
+describe("a SKILL.md that is not UTF-8", () => {
+  // Latin-1: a lone 0xe9 is not UTF-8. pip reads it the same way (tests/test_skill.py).
+  const NOT_UTF8 = Buffer.from("notes caf\xe9\n", "latin1");
+  const KEPT_CLAUDE =
+    `  kept      ${join(".claude", "skills", SKILL_NAME, "SKILL.md")}  (not this skill — left untouched)\n`;
+
+  const plant = (content: Buffer): string => {
+    const path = skillPath(tmp, "claude");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+    return path;
+  };
+
+  it("is someone else's: skill install keeps it byte for byte", async () => {
+    const planted = plant(NOT_UTF8);
+    expect(await cmdSkill({ action: "install", dir: tmp })).toBe(0);
+    expect(out.join("")).toContain(KEPT_CLAUDE);
+    expect(readFileSync(planted)).toEqual(NOT_UTF8);
+  });
+
+  it("is someone else's: init keeps it byte for byte and succeeds", async () => {
+    const planted = plant(NOT_UTF8);
+    const rc = await cmdInit({
+      name: "Skill Agent",
+      description: "d",
+      capabilities: "a",
+      industry: "i",
+      framework: "custom",
+      cwd: tmp,
+      prompt: noPrompt,
+    });
+    expect(rc).toBe(0);
+    expect(out.join("")).toContain(KEPT_CLAUDE);
+    expect(readFileSync(planted)).toEqual(NOT_UTF8);
+  });
+
+  it("is a damaged copy of ours when it opens with our frontmatter: refreshed", () => {
+    const planted = plant(Buffer.concat([Buffer.from(skillText(), "utf8"), NOT_UTF8]));
+    const outcomes = new Map(installSkill(tmp).map((w) => [w.path, w.outcome]));
+    expect(outcomes.get(planted)).toBe("updated");
+    expect(readFileSync(planted, "utf8")).toBe(skillText());
   });
 });
 

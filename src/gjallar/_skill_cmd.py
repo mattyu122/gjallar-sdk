@@ -110,9 +110,15 @@ def install_skill(
 
 def _write_one(path: Path, text: str) -> SkillWrite:
     """Both writes go in with one swap: a copy cut short inside its first line
-    would no longer start with ``_OURS``, so no later run would refresh it."""
+    would no longer start with ``_OURS``, so no later run would refresh it.
+
+    The file is read the way npm reads it: bytes that are not UTF-8 become
+    U+FFFD instead of an error, so someone else's Latin-1 file is kept and a
+    damaged copy of ours is refreshed. It stays a text read, not a byte
+    comparison: on Windows the skill was written with CRLF, and only a text
+    read turns that back into the ``\\n`` of ``text``."""
     if path.exists():
-        existing = path.read_text(encoding="utf-8")
+        existing = path.read_text(encoding="utf-8", errors="replace")
         if not existing.startswith(_OURS):
             return SkillWrite(path, "kept")
         if existing == text:
