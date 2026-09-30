@@ -285,9 +285,17 @@ async def handler(message: str, ctx) -> str:
     if not messages:
         return "(no response)"
     last = messages[-1]
-    # Support both langchain_core.messages objects and plain dicts
-    content = getattr(last, "content", None) or last.get("content", "")
-    return content or "(no response)"
+    # A message's content can be a list of blocks (OpenAI's Responses API,
+    # Anthropic's thinking); its .text joins the text ones. .text is a method on
+    # langchain-core 0.3, and missing before 0.3.37 and on a plain dict, which
+    # have only their content. With no text, as when the graph stops on a tool
+    # call, the customer gets no tool arguments.
+    text = getattr(last, "text", None)
+    if callable(text) and not isinstance(text, str):  # 0.3's method; 1.x's is a str
+        text = text()
+    if text is None:
+        text = last.get("content") if isinstance(last, dict) else getattr(last, "content", None)
+    return text if isinstance(text, str) and text else "(no response)"
 
 
 # The model ask() below calls: any "provider:model" id init_chat_model takes,

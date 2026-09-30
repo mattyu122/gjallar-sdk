@@ -408,6 +408,24 @@ names `createAgent`'s input, `{ messages: [{ role: "user", content: message }] }
 since a bare string makes it throw. A file generated earlier keeps the old
 handler; regenerate it with `--out` and move the handler across.
 
+**Both SDKs: the `langgraph` scaffold sends the customer the reply's text.**
+Its handler read the last message's `content`, which is a string only
+sometimes. @langchain/openai and langchain-openai answer in a list of content
+blocks on the Responses API, which @langchain/openai picks by itself for
+gpt-5.6 and codex models, and Anthropic's replies with thinking or citations
+are lists too: npm sent the list as JSON and pip sent its `str()`. A graph
+that stopped on a model turn that only calls a tool, as one paused before its
+tools run for a person to approve the call does, sent `""` on npm and raised
+`AttributeError` on pip, whose fallback called `.get()` on a langchain-core
+message; with Anthropic's `tool_use` blocks both sent the tool's arguments.
+The handler now reads the message's `.text`, which joins its text blocks (a
+property on langchain-core 1.x, a method on 0.3; pip calls it only there),
+falls back to `content` for a plain dict or object and for a langchain-core
+older than 0.3.37, which has no `.text`, and sends "(no response)" when there
+is no text, never the message itself. On such an older langchain-core, block
+content now sends "(no response)". A file generated earlier keeps the old
+handler; regenerate it with `--out` and move the handler across.
+
 **Every pip scaffold's import TODO asks for what its handler uses.** Three
 did not. `custom` wrote a live `from YOUR_MODULE import …` although its
 handler echoes until the operator writes one, so the untouched file stopped
