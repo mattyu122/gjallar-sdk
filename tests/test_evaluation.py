@@ -278,7 +278,12 @@ class TestTheWorstRepliesStayCheap:
     def test_the_worst_replies_within_the_cap_stay_well_inside_the_round(self):
         """Gjallar allows about 20 s for the whole round and the model call
         takes most of it. The ceiling is deliberately generous: it guards the
-        36-seconds kind of regression, not micro-performance."""
+        36-seconds kind of regression, not micro-performance.
+
+        It is counted in CPU time, the work this process did. Wall time also
+        counts the wait for a CPU: on a machine busy with other test suites it
+        stretched 0.1 s of parsing past 2 s.
+        """
         import time
 
         from gjallar.evaluation import MAX_REPLY_CHARS
@@ -288,9 +293,9 @@ class TestTheWorstRepliesStayCheap:
             '{"a":' * (MAX_REPLY_CHARS // 5),
             '{"a":[' * (MAX_REPLY_CHARS // 6),
         ):
-            started = time.perf_counter()
+            started = time.process_time()
             assert _answer(reply) == EVALUATION_UNAVAILABLE
-            assert time.perf_counter() - started < 2.0
+            assert time.process_time() - started < 2.0
 
 
 class TestTheCardsCapabilities:

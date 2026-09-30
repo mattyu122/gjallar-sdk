@@ -364,14 +364,20 @@ describe("the worst replies stay cheap", () => {
       // Gjallar allows about 20 s for the whole round and the model call
       // takes most of it. The ceiling is deliberately generous: it guards
       // the 36-seconds kind of regression, not micro-performance.
+      //
+      // It is counted in CPU time, the work this process did, as in the
+      // Python suite; vitest's default pool gives each test file a process
+      // of its own. Wall time also counts the wait for a CPU: on a machine
+      // busy with other test suites it stretched 0.1 s of parsing past 2 s.
       for (const reply of [
         "{".repeat(MAX_REPLY_CHARS),
         '{"a":'.repeat(Math.floor(MAX_REPLY_CHARS / 5)),
         '{"a":['.repeat(Math.floor(MAX_REPLY_CHARS / 6)),
       ]) {
-        const started = performance.now();
+        const started = process.cpuUsage();
         expect(await answer(reply)).toBe(EVALUATION_UNAVAILABLE);
-        expect(performance.now() - started).toBeLessThan(5000);
+        const { user, system } = process.cpuUsage(started);
+        expect((user + system) / 1000).toBeLessThan(2000);
       }
     },
     20_000,
