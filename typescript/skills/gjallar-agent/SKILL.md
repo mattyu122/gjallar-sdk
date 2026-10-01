@@ -256,14 +256,16 @@ Run these. Do not tell me to run them.
      endpoints.invoke matches the running URL (HTTP is valid locally;
      the deployed public URL must use HTTPS), and that every capability is
      present with its description and tags.
-  b. gjallar verify <my url>. It makes six HTTP checks against the
-     running agent — card, SendMessage (legacy fallback), self-evaluation
-     call, unknown-method error, transport/origin, and the signature
-     gate — and nothing is imported or compiled for it. The CLI has no
-     signing key: strict mode can report reply and self-evaluation as
-     NOT TESTED. Do not present those as successful signed checks. Use
-     public registry validation for a signed self-evaluation check.
-     Read the printed output, not the exit code.
+  b. gjallar verify <my url>. It makes seven HTTP checks against the
+     running agent — card, SendMessage (legacy fallback),
+     self-evaluation call, unknown-method error, transport/origin, the
+     A2A discovery card (advisory: a missing one is worth a look, never
+     a failure), and the signature gate — and nothing is imported or
+     compiled for it. The CLI has no signing key: strict mode can report
+     reply and self-evaluation as NOT TESTED. Do not present those as
+     successful signed checks. Use public registry validation for a
+     signed self-evaluation check. Read the printed output, not the exit
+     code.
   c. Report, in this order:
        - the card as built: name, industry, tags, and every capability
          with its id, description and tags
