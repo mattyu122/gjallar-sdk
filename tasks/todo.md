@@ -1,3 +1,19 @@
+# Integration — every parallel worktree into main (2026-10-01)
+
+Owner request: fold every worktree and `claude/*` branch of gjallar-api,
+gjallar-sdk and gjallar-web into main and remove them ("fully review and
+do"). Backups first (`~/gjallar-backups/2026-10-01-worktree-consolidation/`),
+five read-only reviews, one commit per worktree with the full gate between
+(pytest, ruff, tsc, vitest, build + cross_check). Nothing pushed; 0.31.0
+unpublished. The full record is gjallar-api progress.md, "integration".
+
+- [x] ad6fda6 the main checkout's SKILL.md edit (from the website copy review), with the npm copy synced
+- [x] 5efbb33 interesting-kapitsa: docs say self-evaluation answers no longer rank; reworded to the shipped feat-035 (a readable yes ranks ahead of silent agents, a silent agent is never handed the task)
+- [x] d4a8468 card-profile: both SDKs serve a standard A2A card; verify checks it (SDK-facing "feat-035" replaced by a description)
+- [x] 35ccdfa the skill counts verify's seventh check
+
+Ship 0.31.0 only after gjallar-api feat-035 and the A2A card reader are deployed.
+
 # Integration — every parallel worktree into main (2026-09-30)
 
 Owner request: fold every gjallar-sdk / gjallar-api / gjallar-web worktree and
