@@ -11,7 +11,7 @@ capability list and description, and reads the domain's RDAP age and DNS
 records, none of which this command can see.
 Passing here is good evidence for registration, not a guarantee of it.
 
-Six checks. Since 0.8.0 removed the standalone ``agenthub/self_evaluate``
+Seven checks. Since 0.8.0 removed the standalone ``agenthub/self_evaluate``
 probe, self-evaluation rides on the send method flagged
 ``intent=self_evaluate``, which the SDK hands to ``eval_llm``. Rung 2's smoke
 message carries no intent, so it never reaches that path; rung 3 sends the
@@ -33,7 +33,11 @@ nothing else (``a2a_wire.post_send_message``).
    Unsigned, so a signed-only agent leaves it untested, as rung 2
 4. Unknown JSON-RPC method returns ``-32601``
 5. HTTPS required for remote agents + card-origin matches invoke-origin
-6. Signature gate: one deliberately UNSIGNED send — a 401/403
+6. The A2A discovery card (0.31.0): ``/.well-known/agent-card.json`` is
+   served and carries every field A2A 1.0 requires. A WARN at worst, never a
+   FAIL — registration reads gjallar.json and does not need it
+   (``_verify_a2a_card``)
+7. Signature gate: one deliberately UNSIGNED send — a 401/403
    means the agent enforces the network's invocation proof (strict); a 200
    means it will answer anyone, which is a WARN pointing at
    ``GJALLAR_PUBLIC_URL``. A warn-mode agent dispatches the unsigned call to
@@ -50,19 +54,26 @@ real call**. That is a fact about the agent, not a claim by its author.
 
 Extracted from ``cli.py`` so the file stays under the 800-line cohesion
 budget. This is the largest single subcommand by line count, so moving
-it has the biggest impact on cli.py's size.
+it has the biggest impact on cli.py's size. What it prints after the checks
+lives in ``_verify_report.py`` for the same reason.
 """
 
 from __future__ import annotations
 
 import argparse
-import shlex
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from gjallar import _urls, a2a_wire
+from gjallar._verify_a2a_card import N_A2A_CARD, a2a_card_verdict
+from gjallar._verify_report import (
+    print_agent_not_running_hint,
+    print_not_tested_note,
+    print_ready_to_publish,
+    summary_line,
+)
 
 # Threshold table:
 #   card fetch:      <1s OK, 1-3s WARN, >5s/non-200/invalid-JSON FAIL
@@ -423,17 +434,6 @@ def _extract_reply(body: dict) -> str:
     return ""
 
 
-def _looks_like_wrong_server(html_404_seen: list[bool]) -> bool:
-    """Heuristic: did at least one probe receive an HTML 404 response?
-
-    Used by the end-of-run hint to distinguish "no server on port" from
-    "wrong server on port". One HTML 404 is enough — a real Gjallar agent
-    would never return that on any of our routes. Operators in this state
-    need to find and kill the squatter, not start their agent harder.
-    """
-    return any(html_404_seen)
-
-
 def _is_localhost(url: str) -> bool:
     host = _urls.host_and_port(url)[0].lower()
     return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
@@ -676,7 +676,14 @@ def cmd_verify(args: argparse.Namespace) -> int:
         else:
             emit("PASS", N_ORIGIN, "")
 
-    # --- 6. signature gate -------------------------------------------------
+    # --- 6. the A2A discovery card -----------------------------------------
+    # What a standard A2A client resolves the agent through. Registration
+    # does not need it, so a missing or incomplete one is a WARN, never a
+    # FAIL. Same budget as the gjallar.json fetch.
+    a2a_status, a2a_detail = a2a_card_verdict(base, timeout=_CARD_FAIL_S + 1)
+    emit(a2a_status, N_A2A_CARD, a2a_detail)
+
+    # --- 7. signature gate -------------------------------------------------
     # Does the agent reject a call that carries no invocation proof? This is
     # the one rung where a rejection is the good outcome. It reports what the
     # gate does; it does not change how the other rungs call the agent. A
@@ -688,102 +695,23 @@ def cmd_verify(args: argparse.Namespace) -> int:
     )
     emit(gate_status, N_GATE, gate_detail)
 
-    n_pass = sum(1 for s, _, _ in results if s == "PASS")
-    n_warn = sum(1 for s, _, _ in results if s == "WARN")
     n_fail = sum(1 for s, _, _ in results if s == "FAIL")
-    n_skip = sum(1 for s, _, _ in results if s == "SKIP")
-    untested = any(s == "SKIP" and name == N_REPLY for s, name, _ in results)
     print()
-    # The verdict word comes first: the last line of a long run is the one a
-    # tired reader actually sees, and a bare tally makes them do arithmetic
-    # to find out whether they are in trouble.
-    verdict = "PROBLEMS FOUND" if n_fail else "worth a look" if n_warn else "no problems found"
-    counts = f"{n_pass} ok"
-    if n_skip:
-        counts += f", {n_skip} not tested"
-    if n_warn:
-        counts += f", {n_warn} worth a look"
-    counts += f", {n_fail} failed"
-    print(f"verify: {verdict} · {counts}")
-
-    if untested:
-        print()
-        print("  Not tested: your agent accepts only calls signed by the Gjallar")
-        print("  network, and this command has no signing key — so our message")
-        print("  never reached your handler. That is the correct setting for a")
-        print("  deployed agent. But nothing above tells you whether your handler")
-        print("  actually answers; do not read the ok's as if it did.")
-        print()
-        print("  To prove that yourself, run the same build with no public URL,")
-        print("  which leaves the signature requirement off:")
-        print("    PORT=8088 python gjallar_deploy.py")
-        print("    gjallar verify http://localhost:8088")
+    print(summary_line(results))
+    if any(s == "SKIP" and name == N_REPLY for s, name, _ in results):
+        print_not_tested_note()
 
     # When card fetch + the real message both fail with the most common
-    # symptom (non-200 / non-JSON response), the operator's agent
-    # almost certainly isn't running at the URL they passed. Print a
-    # one-line hint instead of leaving them to puzzle out the trace.
+    # symptom (non-200 / non-JSON response), the operator's agent almost
+    # certainly isn't running at the URL they passed: print a hint instead of
+    # leaving them to puzzle out the trace. The card is found by substring,
+    # which is why no other check's name may contain N_CARD.
     card_failed = any(s == "FAIL" and N_CARD in name for s, name, _ in results)
     invoke_failed = any(s == "FAIL" and name == N_REPLY for s, name, _ in results)
     if card_failed and invoke_failed:
-        print()
-        # Distinguish "nothing on port" (ConnectError surfaced as
-        # HTTPError above) from "wrong server on port" (a real HTTP
-        # 404 with HTML body — a process IS on the port, it just isn't
-        # the operator's agent). The hint should differ because the
-        # fixes differ: "nothing on port" → start the agent; "wrong
-        # server" → find and kill the squatter first.
-        #
-        # Shell-quote any user-controlled URL we display in copy-pasteable
-        # commands — defense-in-depth so a URL like
-        # ``http://h$(evil)`` doesn't display as if it were a live shell
-        # substitution. ``print`` itself never executes anything, but
-        # an operator could copy-paste the hint and shell-execute it.
-        base_q = shlex.quote(base)
-        # Extract the port from the URL for the lsof example so the
-        # hint reflects the actual port the operator is targeting. A port
-        # that is not a number from 0 to 65535 names nothing to look up.
-        display_port = _urls.port(base) or 8080
-        wrong_server = _looks_like_wrong_server(html_404_seen)
-        if wrong_server:
-            print(f"  hint: a process IS listening at {base}, but it's NOT your agent.")
-            print("        every check got HTTP 404 with an HTML body — that's a")
-            print("        web server / proxy / stale dev server, not a Gjallar agent.")
-            print()
-            print("        find the squatter and kill it (or use a different port):")
-            print(f"          lsof -i :{display_port}                # what's on the port?")
-            print("          kill <pid>                   # stop the squatter")
-            print("          # then in your agent's directory:")
-            print("          python gjallar_deploy.py")
-            print()
-            print("        prefer to use a different port for your agent?")
-            print("          PORT=8081 python gjallar_deploy.py    # in agent terminal")
-            print("          gjallar verify http://localhost:8081  # in this terminal")
-        else:
-            print(f"  hint: nothing Gjallar-shaped is responding at {base}.")
-            print("        your agent runs as a long-lived foreground process — if")
-            print("        you closed that terminal or Ctrl-C'd it, the agent died.")
-            print()
-            print("        in your agent's project directory, open a SECOND terminal")
-            print("        and start it there (leave it running):")
-            print("          python gjallar_deploy.py     # or python main.py")
-            print()
-            print("        single-terminal alternative (background the process):")
-            print("          python gjallar_deploy.py > /tmp/agent.log 2>&1 &")
-            print(f"          sleep 2 && gjallar verify {base_q}")
+        print_agent_not_running_hint(base, html_404_seen)
 
     if n_fail == 0 and card_body is not None:
-        base_q = shlex.quote(base)
-        print()
-        print("  ready to publish")
-        print()
-        print("    paste this card URL at https://gjallarai.com/connect")
-        print(f"      {base}/.well-known/gjallar.json")
-        print()
-        print("    or from this terminal — note this puts you live:")
-        print(f"      gjallar publish {base_q} --email you@example.com")
-        print()
-        print("    (the form wants the card URL above; the command wants the")
-        print("     base URL — they are deliberately different)")
+        print_ready_to_publish(base)
 
     return 0 if n_fail == 0 else 1

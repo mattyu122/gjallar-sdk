@@ -8,9 +8,11 @@
  *     SendMessage (REQUIRED; its legacy name `message/send` is answered too)
  *       Your main agent logic. Plain A2A 1.0 task execution.
  *
- * Plus 1 auto-generated identity endpoint:
+ * Plus 2 auto-generated identity endpoints:
  *   GET /.well-known/gjallar.json — your agent card (canonical liveness
  *   signal: a successful card fetch IS the liveness probe).
+ *   GET /.well-known/agent-card.json — the same agent as a standard A2A 1.0
+ *   card, so any A2A client can discover it (see a2aCard.ts).
  *
  * That's the whole surface. Gjallar handles everything else server-side:
  *
@@ -29,6 +31,8 @@
  */
 
 import { createHash } from "node:crypto";
+import { buildA2ACard } from "./a2aCard.js";
+import type { A2ACard } from "./a2aCard.js";
 import { logger } from "./logger.js";
 import type { InvokeRequest, InvokeResponse, AgentContext } from "./models.js";
 import { NeedInput } from "./needs.js";
@@ -118,9 +122,9 @@ export interface AgentCard {
 /**
  * A Gjallar-compatible agent that serves the unified protocol contract.
  *
- * The SDK auto-generates an HTTP server with two endpoints — the well-known
- * card and the JSON-RPC dispatcher at `/a2a`. You customize behavior via ONE
- * registration:
+ * The SDK auto-generates an HTTP server with three endpoints — the two
+ * well-known cards (gjallar.json and the A2A agent-card.json) and the
+ * JSON-RPC dispatcher at `/a2a`. You customize behavior via ONE registration:
  *
  * - `agent.invoke(handler)` — "Handle this request." (REQUIRED; bound to
  *   JSON-RPC method `SendMessage`, or its legacy name `message/send`)
@@ -325,6 +329,15 @@ export class GjallarAgent {
         invoke_timeout_ms: 120000,
       },
     };
+  }
+
+  /**
+   * The standard A2A 1.0 card (/.well-known/agent-card.json) — Gjallar Card
+   * Profile v1. Built from `getCard()` with the same arguments, so the two
+   * cards always name the same invoke URL. See a2aCard.ts.
+   */
+  getA2ACard(baseUrl = "", rootPath = ""): A2ACard {
+    return buildA2ACard(this.getCard(baseUrl, rootPath));
   }
 
   // ===========================================================================

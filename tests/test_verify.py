@@ -31,6 +31,7 @@ from gjallar._verify_cmd import (
     signature_gate_verdict,
     unsigned_send_payload,
 )
+from gjallar.a2a_card import A2A_CARD_PATH, build_a2a_card
 
 
 class _Args:
@@ -66,6 +67,8 @@ def _agent(base: str, *, unsigned_status: int = 200, unsigned_hangs: bool = Fals
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/gjallar.json":
             return httpx.Response(200, json=_card(base))
+        if request.url.path == A2A_CARD_PATH:
+            return httpx.Response(200, json=build_a2a_card(_card(base)))
         if request.url.path == "/a2a":
             body = json.loads(request.content)
             if body.get("id") == "verify-unsigned":
@@ -564,6 +567,8 @@ def _new_agent(base: str, methods: list, *, unsigned_status: int = 401):
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/gjallar.json":
             return httpx.Response(200, json=_card(base))
+        if request.url.path == A2A_CARD_PATH:
+            return httpx.Response(200, json=build_a2a_card(_card(base)))
         body = json.loads(request.content)
         methods.append((body.get("id"), body.get("method")))
         if body.get("method") != "SendMessage":

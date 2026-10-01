@@ -29,8 +29,9 @@ this document has a bug (fix it).
 | File | Ports | Exports (public API) |
 |---|---|---|
 | `models.ts` | `models.py` | `Session {id, taskId}`, `Capability {id, name, description?, tags?}` wire type |
-| `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Action` (adds `scopes`), `normalizeCapabilities()` → card array. `Probe`/`Assertion`/`CapabilityState` removed in 0.20.0; `Price` never shipped |
-| `agent.ts` | `agent.py` | `GjallarAgent` (getCard, handleInvoke, handleEvalInvoke, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
+| `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Action` (adds `scopes`), `normalizeCapabilities()` → card array; in every branch a capability's `tags` keep only the string members of an array, blank ones included, and anything that is not an array is no tags, as in Python. The registry builds each capability's embedding text with `", ".join(tags)`, where one non-string raises and silently drops every per-capability embedding the agent has (until 0.31.0 each tag was stringified here, so `null` became the tag `"null"`). A `description` is kept when Python's truthiness keeps it (`pyTruthy`: an empty list or object is none), as Python's `if c.get("description")` does. `Probe`/`Assertion`/`CapabilityState` removed in 0.20.0; `Price` never shipped |
+| `agent.ts` | `agent.py` | `GjallarAgent` (getCard, getA2ACard, handleInvoke, handleEvalInvoke, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
+| `a2aCard.ts` | `a2a_card.py` | (0.31.0) Gjallar Card Profile v1: `buildA2ACard(card)` (pure; the standard A2A 1.0 AgentCard for a `getCard()` result), `a2aCardProblems(card)` (verify's validator, Python's wording word for word), `CARD_EXTENSION_URI`, `A2A_CARD_PATH`, and the `A2ACard` types. Pinned with Python by `../tests/fixtures/a2a_card_hotel.json` — see "A2A card" below |
 | `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeyFromDid`, `resolveIssuerKey` (TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `verifyInvocationProof` |
 | `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate`. |
 | `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
@@ -38,12 +39,12 @@ this document has a bug (fix it).
 | `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
 | `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort); task health: a tripped agent's question is answered after the signature gate and before input validators, recall and the handler, and every task's outcome is recorded |
 | `harness/taskHealth.ts` | `harness/task_health.py` | (0.31.0) `TaskHealth` (eager validation; the messages name Python's snake_case fields, byte for byte), the pure rules `statusAt` / `afterFailure` / `afterSuccess` over a frozen `HealthState`, `TaskHealthMonitor` (Python adds a lock: its handlers run on a thread pool), `answerWhileTripped`, `RecentTasksFailed`, `TRIPPED_VERDICT`. Pinned with Python by `../tests/vectors/task_health.json` |
-| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent-card.json` (0.31.0; `getA2ACard` with the same base URL and prefix; 405 for any other method, like the gjallar card; `/.well-known/agent.json` stays 404), POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations), and `parseJsonWithinDepth` (`JSON.parse` with the same 1000-level cap, counted before parsing; reads the `/a2a` body and a model's `ask_for_detail` arguments) |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
-| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
+| `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks, `verify-a2a-card.ts` is `_verify_a2a_card.py`'s A2A discovery card check (0.31.0), and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`; shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too. `installSkill` takes an `onWrite` callback (pip: `on_write`), so each file's line prints as soon as it lands. Line endings are not compared when it decides whether a file is its own and unchanged — pip reads it as text, Node turns `\r\n` and a lone `\r` into `\n` first — because git checks the skill out with CRLF on Windows (`core.autocrlf`, Git for Windows' default), whichever SDK wrote it |
 | `commands/init.ts`, `templates.ts` | `_init_cmd.py`, `_init_templates.py` | `gjallar init` — the adapter plus the missing project files (`package.json`, Dockerfile, `.env.example`, `.gitignore`); additive, never overwrites. Only a fresh `package.json` gets `"type": "module"`. An existing one is merged with its `type` left alone — adding one would turn the project's own `.js` files into ESM — so a CommonJS package gets the ESM entry as `.mjs` / `.mts` rather than `.js` / `.ts`. An existing file `init` adds to says `updated <file>` (npm: `package.json`, `.gitignore`; pip: `requirements.txt`). One that is not UTF-8 is read strictly (npm: `readUtf8`, a fatal `TextDecoder` that keeps a BOM; pip: `read_text(encoding="utf-8")`), then kept byte for byte, with one warning naming what to add: a lenient read turns each byte it cannot decode into U+FFFD, and writing that back rewrites the operator's text. The lines it adds to a `.gitignore` (npm) or `requirements.txt` (pip) end as the file's own lines do, CRLF or LF, so they are the only lines that change |
@@ -84,6 +85,57 @@ endpoints:{invoke: base+"/a2a"}, sla:{evaluate_timeout_ms:10000, invoke_timeout_
 undefined/omitted) for absent industry/location/languages so JSON carries
 `null` exactly like Python's `None`. Capabilities entries: normalized
 `{id, name}` (+`description`/`tags` when given; +`price`/`scopes` from Action).
+
+### A2A card (agent.getA2ACard(baseUrl); a2a_card.py `build_a2a_card`)
+Gjallar Card Profile v1 (gjallar-api
+`docs/design/specs/2026-09-30-gjallar-card-profile.md`). Built FROM
+`getCard(baseUrl, rootPath)`, so the invoke URL is the gjallar card's. Key
+order IS the contract here (unlike the gjallar card), because both SDKs must
+emit the same bytes; `tests/a2aCard.test.ts` compares `JSON.stringify` output
+with the shared fixture `../tests/fixtures/a2a_card_hotel.json`:
+`{name, description, supportedInterfaces:[{url: endpoints.invoke,
+protocolBinding:"JSONRPC", protocolVersion:"1.0"}], provider?, version:
+(version || "1.0.0"), capabilities:{streaming:false, pushNotifications:false,
+extensions:[{uri:"https://gjallarai.com/a2a-ext/card/v1", description:"Gjallar
+registry metadata", required:false, params}]}, defaultInputModes:["text/plain"],
+defaultOutputModes:["text/plain"], skills}`.
+- `provider` only when the card's provider is an object whose `url` holds text:
+  `{organization: (organization || name), url}`. getCard's default
+  `{organization: name}` has no url, so it is not carried.
+- `params`, in this order, each only when non-empty: `agentId`, `industry`
+  (holds text after Python's `str.strip()`; emitted stripped — `pyStrip`, not
+  `trim()`), `location` (an object minus members that are null, undefined,
+  `""`, `[]` or `{}`), `tags` (the non-empty strings). The official SDK strips
+  empty values before canonicalising, so a signed card holding one would not
+  verify.
+- `skills`: first every entry with no usable id is skipped — keep a string
+  holding text, or an object whose `id` holds text — as the registry skips it
+  (the normalizer threw on one, a 500 from the route, and an id that is not
+  text made a card the official parser refuses); then `normalizeCapabilities`
+  again (a hand-built GjallarAgent stores what it is given), then per
+  capability `{id, name: (name || id), description:
+  (description || name), tags: (non-empty string tags || [id])}`. No
+  capabilities → `skills: []`, never an invented skill: the registry reads
+  either card into ONE record, and a gjallar.json with no capabilities fails
+  its capabilities check, so a skill describing the agent would let it in
+  through the A2A card with a capability nobody declared. That `[]` is the
+  one empty value such a card carries; `a2aCardProblems` names it (`skills is
+  missing or empty`) and verify WARNs.
+- `a || b` above is Python's `or` (an empty list or object is falsy), ported as
+  `pyOr`.
+- Not carried: `languages`, `pricing_model`, `sla`, capability `scopes`, the
+  `gjallar` key — nothing reads them.
+- `a2aCardProblems` (verify's check): not an object → `the card is not a JSON
+  object` alone; else, in order, `<name|description|version> is missing or
+  empty` (text after strip), `supportedInterfaces is missing or empty` alone
+  or per entry `supportedInterfaces[i] is not an object` / `... has no
+  <url|protocolBinding|protocolVersion>` then, when no entry is `JSONRPC` with
+  a version starting `1.`, `supportedInterfaces has no JSONRPC 1.x entry, the
+  only way Gjallar calls an agent`; `capabilities is not an object`;
+  `<defaultInputModes|defaultOutputModes> is missing or empty`; `skills is
+  missing or empty` or per entry `skills[i] is not an object` / `... has no
+  <id|name|description|tags>`; `provider needs both an organization and a
+  url` (a null provider reads as absent).
 
 ### /a2a methods and dialects (server.py `handle_a2a`, `a2a_wire.resolve_method`)
 Every name is mapped in ONE place, `a2aWire.resolveMethod` → `[method, legacy]`
@@ -267,6 +319,10 @@ These are intentional and do not affect conformant Gjallar traffic:
   hints and "ready to publish" footer; `tests/cli.test.ts` holds it to
   transcripts the pip CLI printed. URLs are read as `urllib.parse` reads them,
   as written, not as the WHATWG `URL` class normalises them. What remains:
+  - The A2A discovery card line (0.31.0) prints the parser's own message
+    after `invalid JSON: ` — V8's words here, CPython's in pip — and names a
+    failed fetch as every other check does, by fetch here and httpx there.
+    The status and problem lines are the same words.
   - The commands it tells you to run are Node's — `node gjallar_deploy.js`
     where pip's say `python gjallar_deploy.py`. A failed connection is named by
     fetch (`TypeError: fetch failed: connect ECONNREFUSED …`) where httpx names
@@ -332,6 +388,19 @@ These are intentional and do not affect conformant Gjallar traffic:
   envelope the network builds nests past a few levels. (pip used to answer
   every such body 500, and npm read it at any depth, running the handler on
   an object.)
+
+- **The two SDKs' cards are the same bytes for the same config, with known
+  exceptions that apply to gjallar.json and the A2A card alike.** A capability
+  id holding a ligature is title-cased differently: `pyTitle` upper-cases each
+  character with JavaScript's `toUpperCase`, which expands U+FB01 to "FI",
+  where Python's `str.title()` uses the titlecase mapping, so `"\ufb01sh"` is
+  "Fish" in pip and "FIsh" here. It predates the A2A card. A `location` member
+  holding a float like `1.0` prints `1`, and integer-like `location` keys move
+  first, because JavaScript keeps no difference between `1` and `1.0` and
+  orders such keys itself. Shapes the types forbid now read the same in both:
+  a `capabilities` that is not an array is none (Python's `_as_list`), tags
+  that are not an array are none, a `description` of `[]` or `{}` is none, and
+  an entry with no usable id is skipped.
 
 - **`init` adds missing lines to an existing `.gitignore`, and warns when it
   cannot read one; pip's never reads one.** npm's `init` appends whichever

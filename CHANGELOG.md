@@ -597,15 +597,85 @@ does. Only `can_handle` acts: `false` takes you out of the round, when every
 candidate declines nobody is chosen, and a readable yes ranks you ahead of
 every agent that gave no readable verdict. An agent that gives no readable
 verdict stays in, behind those that said yes, and is never handed the task as
-the pick. `confidence`, `reasoning` and
-`capabilities_matched` are recorded but rank nobody. The wire format is
-unchanged, so keep sending the same JSON, `confidence` included. The discovery
-page also stops saying the trust-tier multiplier was removed: only `audited`
-was, and `verified` still carries ×1.05, as the glossary says. Changed:
-GJALLAR-spec.md (all three copies), both READMEs, the glossary, guides 01, 02,
-03, 04 and 07 and the guides README, `a2a-protocol.md`,
-`broadcast-discovery-pattern.md`, and the `eval_llm` / `evalLlm` docstrings in
-both SDKs.
+the pick. `confidence`, `reasoning` and `capabilities_matched` are recorded but
+rank nobody. The wire format is unchanged, so keep sending the same JSON,
+`confidence` included. The discovery page also stops saying the trust-tier
+multiplier was removed: only `audited` was, and `verified` still carries ×1.05,
+as the glossary says. Changed: GJALLAR-spec.md (all three copies), both
+READMEs, the glossary, guides 01, 02, 03, 04 and 07 and the guides README,
+`a2a-protocol.md`, `broadcast-discovery-pattern.md`, and the `eval_llm` /
+`evalLlm` docstrings in both SDKs.
+
+**Both SDKs serve a standard A2A card, so an A2A client can find an SDK agent,
+not only call it.** `/.well-known/gjallar.json` is a Gjallar-only schema, with
+no `skills` and no `supportedInterfaces`, and the docs that called it
+"A2A-compatible" were wrong. The official client's card resolver asks for
+`/.well-known/agent-card.json` and got a 404. Both SDKs now serve that path: a
+standard A2A 1.0 `AgentCard` built from the same config as gjallar.json
+(Gjallar Card Profile v1; pip `GjallarAgent.get_a2a_card` and
+`gjallar.a2a_card.build_a2a_card`, npm `getA2ACard`). It is derived from the
+gjallar card, so the two cannot disagree about the invoke URL. The registry's
+own fields (agent id, industry, location, tags) ride in one
+`capabilities.extensions` entry, `https://gjallarai.com/a2a-ext/card/v1`, with
+`required: false`: `true` would make every A2A client send an `A2A-Extensions`
+header or get `-32008`. No param in it is ever `null`, `""`, `[]` or `{}`,
+because the official SDK strips those before canonicalising a card for its
+signature, and a signed card holding one would never verify. That holds for
+each param, not inside one: a nested empty value in `location`, such as
+`{"geo": {"lat": null}}`, is carried as given, and the SDK's recursive
+stripping would break a signature over it just the same. Fields A2A
+requires and the SDK has no source for get fixed stand-ins: a skill's
+description falls back to its name and its tags to `[id]`, and `provider`
+appears only when you gave it a `url`. An agent with no capabilities serves
+`skills: []` rather than a skill invented to describe it. The registry makes
+one record of the two cards, and it sends back a gjallar.json with
+`capabilities: []` for fixes, so an invented skill would have let the same
+agent in through the A2A card with a capability it never declared.
+`skills: []` is refused the same way, and `gjallar verify` warns about it.
+A capability with no usable id (not a non-blank string, nor an object whose
+`id` is one) is left out of `skills`, as the registry leaves it out; it used
+to make the card's route answer 500 while gjallar.json answered 200.
+`languages`, `pricing_model`, `sla`, capability `scopes` and the `gjallar`
+key are not carried, because nothing reads them. The two SDKs emit the same
+bytes for the same config, pinned by one shared fixture,
+`tests/fixtures/a2a_card_hotel.json`, with one known exception that predates
+this release and affects gjallar.json alike: title-casing a capability id into
+its name, where `"fish"` spelled with the `ﬁ` ligature is `Fish` in pip and
+`FIsh` in npm. Checked against the official
+`a2a-sdk` 1.2.1: the card parses with a strict `ParseDict`, and its client
+resolved a pip agent by card from the base URL alone and read the reply to one
+`SendMessage`.
+
+**`gjallar verify` looks at the A2A card.** A new check, "A2A discovery
+card", runs between the origin line and the signature gate. It fetches
+`/.well-known/agent-card.json` and checks every field A2A 1.0 requires, which
+the official parser does not enforce, including one interface Gjallar can
+call (`JSONRPC`, `1.x`). A missing or incomplete card is worth a look, with the
+first problem named, and never a failure, since registration does not need it.
+A healthy agent's summary counts one check more than before. pip's report
+rendering moved to `_verify_report.py`, as npm's already lives in
+`verify-report.ts`.
+
+**`gjallar publish` still submits gjallar.json, on purpose.** Production's
+registry reads A2A cards only once it runs a gjallar-api release that reads
+them (Gjallar Card Profile v1); until then it refuses one. So `publish` and
+verify's "ready to publish" footer keep pointing at gjallar.json, and switch
+once that release is live. GJALLAR-spec.md (all three copies) gains a "Gjallar
+Card Profile" section, `agent-card-schema.md` drops its A2A-compatible claim
+and documents the mapping, and `a2a-protocol.md` and this README describe the
+third route.
+
+**A capability's tags are strings, so gjallar.json changes for tags that
+were not.** Both SDKs now keep a capability's `tags` only when they are a
+list, and keep only its string members; a string or any other non-list means
+no tags, and blank strings are kept as before. pip copied whatever it was
+given, so `tags: "abc"` became three one-letter tags and `[2024, true]` went
+through as given; npm turned each member of a list into a string. The
+registry joins each capability's tags with `", "` to build its embedding
+text, and one non-string raised there and silently dropped every
+per-capability embedding for the agent. Apart from that, gjallar.json and
+`/a2a` answer as before, and `/.well-known/agent.json` and the docs routes are
+still 404.
 
 ## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
 

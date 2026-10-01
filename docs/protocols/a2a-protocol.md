@@ -1,17 +1,20 @@
 # A2A Protocol
 
 > [!abstract] Summary
-> A2A (Agent-to-Agent) is the standard for one HTTP agent talking to another. Gjallar agents are **A2A 1.0 spec-conformant** — the same agent can serve traffic from Gjallar or any other A2A network without changes. Gjallar adds discovery/orchestration on top of A2A via the Gjallar Protocol, with all Gjallar-specific data carried inside `params.metadata.gjallar` so external A2A callers can ignore it.
+> A2A (Agent-to-Agent) is the standard for one HTTP agent talking to another. Gjallar agents speak **A2A 1.0 on the wire**, and from SDK 0.31.0 they also publish a standard A2A 1.0 card at `/.well-known/agent-card.json`, so a standard A2A client can both find and call them. Before 0.31.0 an SDK agent published only the Gjallar-only `gjallar.json`, which no A2A client reads: a standard client could call it only if handed the URL. Gjallar adds discovery/orchestration on top of A2A via the Gjallar Protocol, with all Gjallar-specific data carried inside `params.metadata.gjallar` (and, on the card, one optional extension) so external A2A callers can ignore it.
 
 ---
 
 ## What an A2A Agent Exposes
 
-Every Gjallar agent ships exactly two HTTP surfaces:
+A Gjallar agent needs two HTTP surfaces: one card and the JSON-RPC
+dispatcher. Agents built on either SDK serve both cards, so they answer three
+routes:
 
 | URL | Purpose |
 |-----|---------|
-| `GET /.well-known/gjallar.json` | Agent card — discovery metadata. Doubles as the canonical liveness signal. |
+| `GET /.well-known/gjallar.json` | Gjallar-only agent card — discovery metadata. Doubles as the canonical liveness signal. |
+| `GET /.well-known/agent-card.json` | The same agent as a standard A2A 1.0 card ([Gjallar Card Profile](GJALLAR-spec.md#gjallar-card-profile--the-standard-a2a-card)). What any A2A client resolves an agent through; the registry accepts it in place of gjallar.json from the gjallar-api release that ships the profile. |
 | `POST /a2a` | JSON-RPC 2.0 dispatcher. Gjallar calls one method, A2A 1.0's `SendMessage` (the legacy `message/send` only as a retry after `-32601`). |
 
 There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Candidate selection is computed centrally by Gjallar, by ranking the published card (no HTTP call to the agent). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).
@@ -270,7 +273,7 @@ reply or feed it back into the main handler.
 
 There is no `/health` endpoint in the protocol. Liveness is verified two ways:
 
-1. **Card fetch** — a 200 on `GET /.well-known/gjallar.json` is the canonical signal.
+1. **Card fetch** — a 200 on the card the agent registered with (`gjallar.json`, or `agent-card.json`) is the canonical signal.
 2. **TCP ping** — `AgentA2AAdapter.health()` does a cheap TCP-connect probe (2s for pre-invoke checks, 5s default). Used as a fast filter before broadcast fan-out.
 
 SDKs may serve a `/health` route for their own ops infra, but the protocol does not require it.
@@ -311,7 +314,7 @@ See [A2A Bidirectional Communication](a2a-bidirectional-communication.md) for th
 | **Purpose** | Agent ↔ agent | Agent → tool |
 | **Sides** | Both reasoning (LLMs) | Tool is dumb (executes) |
 | **Visibility** | Public, across the network | Private, inside one agent |
-| **Discovery** | Agent Card at `/.well-known/gjallar.json` | `tools/list` enumeration |
+| **Discovery** | Agent Card at `/.well-known/agent-card.json` (Gjallar also reads its own `/.well-known/gjallar.json`) | `tools/list` enumeration |
 | **State** | `contextId` / `taskId` in messages | `Mcp-Session-Id` header |
 | **Transport** | HTTP + JSON-RPC 2.0 | HTTP or stdio + JSON-RPC 2.0 |
 
@@ -328,4 +331,4 @@ In Gjallar, MCP exists **only inside an agent** as its internal tool-call path. 
 
 ---
 
-Last updated: 2026-09-17
+Last updated: 2026-09-30

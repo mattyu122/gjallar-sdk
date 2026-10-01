@@ -89,6 +89,23 @@ def _title(cap_id: str) -> str:
     return cap_id.replace("_", " ").title()
 
 
+def _string_tags(tags) -> list[str]:
+    """A capability's tags as the card carries them: the string members of a
+    list (or of the tuple a declaration stores), in order. Anything else is no
+    tags at all.
+
+    Until 0.31.0 every branch copied ``list(tags)``, so ``"abc"`` became three
+    one-letter tags and ``[2024, True]`` went through as given. The registry
+    builds each capability's embedding text with ``", ".join(tags)``, and one
+    non-string raises TypeError there, which silently dropped EVERY
+    per-capability embedding for the agent. Blank strings are kept, as they
+    always were. The npm SDK applies the same rule.
+    """
+    if not isinstance(tags, (list, tuple)):
+        return []
+    return [t for t in tags if isinstance(t, str)]
+
+
 def normalize_capabilities(items) -> list[dict]:
     """Normalize declared capabilities into the wire card's shape.
 
@@ -103,7 +120,8 @@ def normalize_capabilities(items) -> list[dict]:
     always empty, so it is gone too.
 
     EVERY branch below must carry ``description`` and ``tags`` through when
-    they are present. The registry embeds each capability as
+    they are present, and ``tags`` only as strings (:func:`_string_tags`).
+    The registry embeds each capability as
     ``"name. description. tags"``, so a field dropped here is not a cosmetic
     loss — it is semantic signal the capability never gets, and the agent goes
     unfound for requests it could have served. ``tags`` was silently dropped in
@@ -121,8 +139,8 @@ def normalize_capabilities(items) -> list[dict]:
             entry: dict = {"id": c.id, "name": _title(c.id)}
             if c.description:
                 entry["description"] = c.description
-            if c.tags:
-                entry["tags"] = list(c.tags)
+            if tags := _string_tags(c.tags):
+                entry["tags"] = tags
             if c.scopes:
                 entry["scopes"] = list(c.scopes)
             card.append(entry)
@@ -131,8 +149,8 @@ def normalize_capabilities(items) -> list[dict]:
             entry = {"id": c.id, "name": _title(c.id)}
             if c.description:
                 entry["description"] = c.description
-            if c.tags:
-                entry["tags"] = list(c.tags)
+            if tags := _string_tags(c.tags):
+                entry["tags"] = tags
             card.append(entry)
             continue
         # pydantic Capability (the WIRE model) — duck-typed via model_fields to
@@ -141,8 +159,8 @@ def normalize_capabilities(items) -> list[dict]:
             entry = {"id": c.id, "name": getattr(c, "name", "") or _title(c.id)}
             if getattr(c, "description", ""):
                 entry["description"] = c.description
-            if getattr(c, "tags", None):
-                entry["tags"] = list(c.tags)
+            if tags := _string_tags(getattr(c, "tags", None)):
+                entry["tags"] = tags
             card.append(entry)
             continue
         if isinstance(c, dict):
@@ -151,8 +169,8 @@ def normalize_capabilities(items) -> list[dict]:
             entry = {"id": c["id"], "name": c.get("name", _title(c["id"]))}
             if c.get("description"):
                 entry["description"] = c["description"]
-            if c.get("tags"):
-                entry["tags"] = list(c["tags"])
+            if tags := _string_tags(c.get("tags")):
+                entry["tags"] = tags
             card.append(entry)
             continue
         raise TypeError(

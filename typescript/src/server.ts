@@ -6,6 +6,7 @@
 
 import * as http from "node:http";
 import { randomUUID } from "node:crypto";
+import { A2A_CARD_PATH } from "./a2aCard.js";
 import {
   A2A_VERSION,
   A2A_VERSION_HEADER,
@@ -361,6 +362,21 @@ async function handleRequest(
       return;
     }
     sendJson(res, 200, agent.getCard(baseUrl, agent.harnessConfig?.rootPath ?? ""));
+    return;
+  }
+
+  // -----------------------------------------------------------------
+  // The standard A2A 1.0 card (Gjallar Card Profile v1) — how every A2A
+  // client discovers an agent. Built from the gjallar card with the same
+  // base URL and prefix, so the two always name the same invoke URL; like
+  // it, it never touches the handler limiter.
+  // -----------------------------------------------------------------
+  if (path === A2A_CARD_PATH) {
+    if (method !== "GET") {
+      sendJson(res, 405, { detail: "Method Not Allowed" });
+      return;
+    }
+    sendJson(res, 200, agent.getA2ACard(baseUrl, agent.harnessConfig?.rootPath ?? ""));
     return;
   }
 

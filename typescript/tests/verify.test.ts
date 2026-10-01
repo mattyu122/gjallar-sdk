@@ -18,8 +18,9 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { A2A_CARD_PATH, buildA2ACard } from "../src/a2aCard.js";
 import { buildLegacyMessageSendBody, buildSendMessageBody } from "../src/a2aWire.js";
-import type { GjallarAgent } from "../src/agent.js";
+import type { AgentCard, GjallarAgent } from "../src/agent.js";
 import {
   EVAL_TIMEOUT_MS,
   REPLY_UNTESTED_HINT,
@@ -310,6 +311,12 @@ function agentStub(baseOrigin: string, unsignedStatus: number | "timeout"): type
         headers: { "content-type": "application/json" },
       });
     }
+    // The A2A card a healthy agent serves beside gjallar.json: it declares a
+    // capability, so the card has a skill.
+    if (url.endsWith(A2A_CARD_PATH)) {
+      const declared = { ...card, description: "Bella.", capabilities: [{ id: "reservations", name: "Reservations" }] };
+      return jsonResponse(200, buildA2ACard(declared as unknown as AgentCard));
+    }
     if (url.endsWith("/a2a")) {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       if (body["id"] === "verify-unsigned") {
@@ -408,6 +415,7 @@ describe("cmdVerify — signature gate rung", () => {
       "speaks the Gjallar protocol",
       "served over HTTPS",
       "card points back to this same address",
+      "A2A discovery card",
       "who can call your agent",
     ]);
   });

@@ -145,6 +145,29 @@ function title(capId: string): string {
   return pyTitle(capId.replaceAll("_", " "));
 }
 
+/**
+ * A capability's tags as the card carries them: the string members of an
+ * array, blank ones included; anything that is not an array is no tags.
+ *
+ * The registry builds each capability's embedding text with
+ * `", ".join(tags)`, and one non-string there raises and silently drops every
+ * per-capability embedding the agent has. Stringifying instead (until 0.31.0)
+ * turned a stray `null` into the search term "null". Python's `_string_tags`
+ * in `capabilities.py` is the same rule (it also takes a tuple, which JSON
+ * cannot carry).
+ */
+function stringTags(tags: unknown): string[] {
+  return Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : [];
+}
+
+/** Python truthiness, which Python's `if c.get("description")` tests: an
+ * empty list or object is falsy there, though truthy in JavaScript. */
+function pyTruthy(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0;
+  if (typeof v === "object" && v !== null) return Object.keys(v).length > 0;
+  return Boolean(v);
+}
+
 function typeName(v: unknown): string {
   if (v === null) return "null";
   if (typeof v === "object" || typeof v === "function") {
@@ -186,11 +209,12 @@ export function normalizeCapabilities(
     }
     if (c instanceof Action) {
       const entry: CardCapability = { id: c.id, name: title(c.id) };
-      if (c.description) {
+      if (pyTruthy(c.description)) {
         entry.description = c.description;
       }
-      if (c.tags.length > 0) {
-        entry.tags = [...c.tags];
+      const tags = stringTags(c.tags);
+      if (tags.length > 0) {
+        entry.tags = tags;
       }
       if (c.scopes.length > 0) {
         entry.scopes = [...c.scopes];
@@ -200,11 +224,12 @@ export function normalizeCapabilities(
     }
     if (c instanceof CapabilitySpec) {
       const entry: CardCapability = { id: c.id, name: title(c.id) };
-      if (c.description) {
+      if (pyTruthy(c.description)) {
         entry.description = c.description;
       }
-      if (c.tags.length > 0) {
-        entry.tags = [...c.tags];
+      const tags = stringTags(c.tags);
+      if (tags.length > 0) {
+        entry.tags = tags;
       }
       card.push(entry);
       continue;
@@ -224,12 +249,12 @@ export function normalizeCapabilities(
         id,
         name: "name" in obj ? (obj["name"] as string) : title(String(id)),
       };
-      if (obj["description"]) {
+      if (pyTruthy(obj["description"])) {
         entry.description = obj["description"] as string;
       }
-      const objTags = obj["tags"];
-      if (Array.isArray(objTags) && objTags.length > 0) {
-        entry.tags = objTags.map(String);
+      const tags = stringTags(obj["tags"]);
+      if (tags.length > 0) {
+        entry.tags = tags;
       }
       card.push(entry);
       continue;

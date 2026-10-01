@@ -262,8 +262,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     endpoint — so that default would hand anyone who asks a map of the attack
     surface plus a Try-it-out console aimed at a live handler. Nothing in the
     protocol reads them: Gjallar discovers an agent from
-    ``/.well-known/gjallar.json``. Passing ``None`` is what actually removes
-    those routes; there is no "hide" flag to forget.
+    ``/.well-known/gjallar.json`` or ``/.well-known/agent-card.json``, and a
+    standard A2A client from the latter. Passing ``None`` is what actually
+    removes those routes; there is no "hide" flag to forget.
 
     Unmounting them is not enough on its own. FastAPI builds the document on
     demand from the route table, so anything holding the app could still
@@ -319,6 +320,16 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     async def get_agent_card(request: Request) -> dict:
         base_url = str(request.base_url).rstrip("/")
         return agent.get_card(base_url, _root_path(request))
+
+    # The same agent as a standard A2A 1.0 card, at the path A2A names, so
+    # any A2A client can discover it (Gjallar Card Profile v1). Built from the
+    # same base URL as gjallar.json, so the two cards cannot disagree about
+    # where to call the agent. The pre-0.24.0 ``/.well-known/agent.json``
+    # stays gone.
+    @app.get("/.well-known/agent-card.json", include_in_schema=False)
+    async def get_a2a_agent_card(request: Request) -> dict:
+        base_url = str(request.base_url).rstrip("/")
+        return agent.get_a2a_card(base_url, _root_path(request))
 
     # -----------------------------------------------------------------
     # A2A Invoke (JSON-RPC 2.0)

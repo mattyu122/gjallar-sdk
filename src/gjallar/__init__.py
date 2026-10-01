@@ -13,8 +13,9 @@ The 90% path is a single call:
     )
 
 ``serve()`` runs a Gjallar-compliant HTTP server with the unified contract:
-``GET /.well-known/gjallar.json`` for the card (canonical liveness signal)
-and ``POST /a2a`` for JSON-RPC dispatch. ``message/send`` is the single
+``GET /.well-known/gjallar.json`` for the card (canonical liveness signal),
+the same agent as a standard A2A 1.0 card at ``GET
+/.well-known/agent-card.json``, and ``POST /a2a`` for JSON-RPC dispatch. ``message/send`` is the single
 method — Gjallar's self-evaluation prompts arrive on it too, flagged
 ``metadata.gjallar.intent="self_evaluate"``. They go to ``eval_llm`` when
 you pass one, else to your handler: fine for a model-only handler like

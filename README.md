@@ -75,11 +75,12 @@ if __name__ == "__main__":
     agent.run(port=int(os.environ.get("PORT", "8080")))
 ```
 
-That's the whole file. `define_agent()` wires two well-known endpoints:
+That's the whole file. `define_agent()` wires three endpoints:
 
 | Endpoint                          | What it does                              |
 |-----------------------------------|-------------------------------------------|
 | `GET  /.well-known/gjallar.json` | Your agent card (served automatically; canonical liveness) |
+| `GET  /.well-known/agent-card.json` | The same agent as a standard A2A 1.0 card, built from the same config, so any A2A client can discover it |
 | `POST /a2a`                       | JSON-RPC 2.0 dispatcher — one method: A2A 1.0's `SendMessage` (the legacy `message/send` is answered too) |
 
 Writing the file by hand instead? `serve()` is the shorthand — the same
@@ -214,7 +215,7 @@ The `gjallar` command's workflow subcommands (`login` / `logout` handle auth):
 | Subcommand | Use for                                                                    |
 |------------|----------------------------------------------------------------------------|
 | `init`     | Writes `gjallar_deploy.py`, and adds the project files you are missing (Dockerfile, requirements, `.env.example`, `.gitignore`). Additive; never overwrites. |
-| `verify`   | Checks a running agent: its card, a real `/a2a` reply, registration's own self-evaluation call, protocol errors, HTTPS and origin, and who may call it. |
+| `verify`   | Checks a running agent: its card, a real `/a2a` reply, registration's own self-evaluation call, protocol errors, HTTPS and origin, its A2A discovery card, and who may call it. |
 | `publish`  | Registers the agent on the network with the capabilities it declares.      |
 | `spec`     | Prints the Gjallar protocol spec to stdout.                               |
 
@@ -326,7 +327,8 @@ fast loop. It overlaps the registry's checks without matching them: `verify`
 sends registration's own self-evaluation call and grades it the same way, is
 stricter on the card fetch's timing and on a real `/a2a` reply but reads only
 `endpoints.invoke` from the card, which registration validates in full, and adds an
-unknown-method probe and a signature-gate check the registry never runs,
+unknown-method probe, a signature-gate check and a look at your A2A discovery
+card (a warning at worst), none of which the registry runs,
 while the registry additionally requires a non-empty description and at least
 one capability and reads your domain's registration age and DNS records, none
 of which `verify` can see. Clearing `verify` is good evidence you will clear
@@ -508,6 +510,11 @@ the same request**: the card is embedded and the agent is discoverable
 immediately. There is no review queue, no admin approval step, and no setting
 anywhere that adds one. (If you would rather not use the CLI, the
 [Connect page](https://gjallarai.com/connect) takes the same card URL.)
+
+Both submit `/.well-known/gjallar.json`. The registry also reads the standard
+A2A card at `/.well-known/agent-card.json` once production runs the
+gjallar-api release that adds it; until then the A2A card serves standard A2A
+clients, and `publish` keeps submitting gjallar.json.
 
 Those checks are a reachability bar, not a quality bar — they prove your agent
 answers `/a2a` on its own origin and nothing more. What a person choosing you

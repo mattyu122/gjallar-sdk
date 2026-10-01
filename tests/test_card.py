@@ -179,7 +179,7 @@ def test_the_card_advertises_the_declared_public_url():
     assert card["endpoints"]["invoke"] == "https://bella.example.com/a2a"
 
 
-def test_an_agent_serves_exactly_two_routes():
+def test_an_agent_serves_exactly_three_routes():
     """The published surface is the whole published surface.
 
     Two things used to ride along and were removed on 2026-09-09. FastAPI's
@@ -193,6 +193,11 @@ def test_an_agent_serves_exactly_two_routes():
 
     A route that nothing reads is not free: it is surface to defend and, in
     that second case, a 500 nobody was watching.
+
+    ``/.well-known/agent-card.json`` (0.31.0) is the A2A 1.0 card at the path
+    A2A 1.0 names, and it has readers: every standard A2A client resolves an
+    agent through it, and the registry accepts it (Gjallar Card Profile v1).
+    The old ``agent.json`` path stays gone.
     """
     from fastapi.testclient import TestClient
 
@@ -201,6 +206,7 @@ def test_an_agent_serves_exactly_two_routes():
 
     assert {r.path for r in app.routes} == {
         "/.well-known/gjallar.json",
+        "/.well-known/agent-card.json",
         "/a2a",
     }
 

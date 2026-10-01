@@ -6,6 +6,11 @@ Proves, against REAL counterparties (no mocks of the other side):
                        Python `gjallar` wheel builds for the same agent config
                        (including uuid5 agent_id parity), and the gjallar-api
                        server models ingest it.
+  1b. A2A card       — the node agent SERVES /.well-known/agent-card.json, the
+                       api's own reader (card_dialect) accepts it, and it reads
+                       as the same record as gjallar.json with no stored
+                       invoke_url. Deep-equals the Python A2A card once the
+                       pinned wheel builds one (>= 0.31); dormant before.
   2. Strict gate     — envelopes built by the api's own
                        a2a_outbound.build_attempt and signed by the api's own
                        CredentialService are ACCEPTED by a strict-mode node
@@ -146,6 +151,43 @@ def main() -> int:
                 if py_card.get(k) != node_card.get(k)
             }
             check("node card deep-equals published-Python card", False, repr(diffs)[:400])
+
+        # ── 1b. A2A card (Gjallar Card Profile v1) ────────────────────────
+        print("A2A card")
+        from app.services.agents.card_dialect import card_error, project_card
+        from app.services.network.registration import (
+            RegistrationService,
+            _invoke_url_override,
+        )
+
+        served = httpx.get(f"{base}/.well-known/agent-card.json", timeout=10)
+        check("node agent serves /.well-known/agent-card.json", served.status_code == 200,
+              f"status {served.status_code}")
+        a2a_card = served.json() if served.status_code == 200 else {}
+        error = card_error(a2a_card)
+        check("gjallar-api reads the node A2A card", error is None, str(error))
+        legacy_view, a2a_view = project_card(node_card), project_card(a2a_card)
+        differing = {
+            field: (legacy_view.get(field), a2a_view.get(field))
+            for field in ("agent_id", "name", "description", "industry", "tags",
+                          "location", "endpoints")
+            if legacy_view.get(field) != a2a_view.get(field)
+        }
+        check("both node cards are one registry record", not differing, repr(differing)[:400])
+        check(
+            "same capability ids",
+            [c.get("id") for c in legacy_view.get("capabilities") or []]
+            == [c.get("id") for c in a2a_view.get("capabilities") or []],
+        )
+        override = _invoke_url_override(a2a_view, RegistrationService._extract_base_url(a2a_view))
+        check("an SDK agent needs no stored invoke_url", override is None, repr(override))
+        if hasattr(py_agent, "get_a2a_card"):
+            py_a2a = py_agent.get_a2a_card(PROXY_BASE_URL)
+            check("node A2A card deep-equals the Python A2A card", a2a_card == py_a2a,
+                  repr({k: (py_a2a.get(k), a2a_card.get(k)) for k in set(py_a2a) | set(a2a_card)
+                        if py_a2a.get(k) != a2a_card.get(k)})[:400])
+        else:
+            print("  · pinned wheel builds no A2A card: Python parity is dormant")
 
         # ── 2. strict signature gate ──────────────────────────────────────
         print("strict signature gate, SendMessage (api signer → node agent)")

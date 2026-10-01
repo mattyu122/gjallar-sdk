@@ -781,6 +781,13 @@ def _make_handler(
             if card_delay_s:
                 time.sleep(card_delay_s)
             return httpx.Response(card_status, json=card_body)
+        if request.url.path == "/.well-known/agent-card.json":
+            # The A2A card a healthy agent serves beside gjallar.json. Built
+            # from the good card so a test breaking gjallar.json on purpose
+            # does not also break this one.
+            from gjallar.a2a_card import build_a2a_card
+
+            return httpx.Response(200, json=build_a2a_card(_good_card_body()))
         if request.url.path == "/a2a":
             body = json.loads(request.content)
             method = body.get("method")

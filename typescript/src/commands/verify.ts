@@ -9,7 +9,7 @@
  * this command can see. Passing here is good evidence for registration, not a
  * guarantee of it.
  *
- * Six checks:
+ * Seven checks:
  *
  *  1. card fetch
  *  2. a real message — unflagged, so it exercises the main handler only
@@ -20,7 +20,11 @@
  *     Unsigned, so a signed-only agent leaves it untested
  *  4. unknown method -> -32601
  *  5. HTTPS + card origin
- *  6. the signature gate — one deliberately UNSIGNED message: a 401/403
+ *  6. the A2A discovery card (0.31.0): `/.well-known/agent-card.json` is
+ *     served and carries every field A2A 1.0 requires. A WARN at worst, never
+ *     a FAIL — registration reads gjallar.json and does not need it
+ *     (`verify-a2a-card.ts`)
+ *  7. the signature gate — one deliberately UNSIGNED message: a 401/403
  *     whose body names `missing_proof` means the agent enforces the network's
  *     invocation proof (strict); the same status without that reason is
  *     something in front of the agent refusing everyone, a FAIL; a 200 means
@@ -30,7 +34,7 @@
  *     answer after the card was fetched is a WARN too — the card already
  *     proved the agent reachable, so "unreachable" would be false.
  *
- * Rungs 2, 3 and 6 send a message the way the network does
+ * Rungs 2, 3 and 7 send a message the way the network does
  * (`a2aWire.postSendMessage`): the A2A 1.0 `SendMessage` first, and the legacy
  * `message/send` only when the agent answers -32601 — an agent built before the
  * 1.0 method names. Either way the reply is read after unwrapping 1.0's
@@ -71,6 +75,7 @@ import {
   stripTrailingSlashes,
 } from "../cli-shared.js";
 import { pyStrip } from "../evaluation.js";
+import { N_A2A_CARD, a2aCardVerdict } from "./verify-a2a-card.js";
 import {
   printAgentNotRunningHint,
   printNotTestedNote,
@@ -679,7 +684,13 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   await probeUnknownMethod(base, ctx);
   probeTransportAndOrigin(base, cardBody, ctx);
 
-  // Probe 6 — signature gate. Does the agent reject a call that carries no
+  // Probe 6 — the A2A discovery card: what a standard A2A client resolves the
+  // agent through. Registration does not need it, so a missing or incomplete
+  // one is a WARN, never a FAIL. Same budget as the gjallar.json fetch.
+  const [a2aStatus, a2aDetail] = await a2aCardVerdict(base, { timeoutMs: (CARD_FAIL_S + 1) * 1000 });
+  emit(a2aStatus, N_A2A_CARD, a2aDetail);
+
+  // Probe 7 — signature gate. Does the agent reject a call that carries no
   // invocation proof? This is the one rung where a rejection is the good
   // outcome. It reports what the gate does; it does not change how the other
   // rungs call the agent. A fetched card tells the verdict the agent is
@@ -692,7 +703,8 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   print(summaryLine(results));
   if (results.some(([s, name]) => s === "SKIP" && name === N_REPLY)) printNotTestedNote();
   // When the card fetch and the real message both failed, the operator's agent
-  // almost certainly isn't running at the URL they passed.
+  // almost certainly isn't running at the URL they passed. The card is found
+  // by substring, which is why no other check's name may contain N_CARD.
   const cardFailed = results.some(([s, name]) => s === "FAIL" && name.includes(N_CARD));
   const replyFailed = results.some(([s, name]) => s === "FAIL" && name === N_REPLY);
   if (cardFailed && replyFailed) printAgentNotRunningHint(base, html404Seen);

@@ -10,6 +10,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { a2aCardProblems, buildA2ACard } from "../src/a2aCard.js";
 import { GjallarAgent } from "../src/agent.js";
 import { HarnessConfig } from "../src/harness/config.js";
 import {
@@ -262,7 +263,7 @@ describe("legacy routes are gone", () => {
     });
   });
 
-  it("publishes nothing beyond the card and the invoke route", async () => {
+  it("publishes nothing beyond the two cards and the invoke route", async () => {
     // Removed 2026-09-09, in both SDKs. `/.well-known/agent.json` was an A2A
     // projection of the same card that no first-party code fetched and no
     // document mentioned; it dropped ten of the card's fourteen fields and, in
@@ -270,6 +271,11 @@ describe("legacy routes are gone", () => {
     // docs routes never existed on this server — Python got them free from
     // FastAPI and now passes docs_url=None. A route nothing reads is surface
     // to defend, not a feature.
+    //
+    // `/.well-known/agent-card.json` (0.31.0) is the A2A 1.0 card at the path
+    // A2A 1.0 names, and it has readers: every standard A2A client resolves an
+    // agent through it, and the registry accepts it (Gjallar Card Profile v1).
+    // The old `agent.json` path stays gone.
     await withServer(buildTestAgent(), async (base) => {
       for (const gone of [
         "/.well-known/agent.json",
@@ -280,6 +286,78 @@ describe("legacy routes are gone", () => {
         expect((await fetch(`${base}${gone}`)).status).toBe(404);
       }
       expect((await fetch(`${base}/.well-known/gjallar.json`)).status).toBe(200);
+      expect((await fetch(`${base}/.well-known/agent-card.json`)).status).toBe(200);
+    });
+  });
+});
+
+describe("the A2A card route", () => {
+  // A hand-built GjallarAgent stores whatever it is given. The route used to
+  // answer 500 for an entry with no id, and 200 with a card the official
+  // parser refuses for an id that is not text (`skills[0].id` = 5). Entries
+  // with no usable id are skipped, as the registry skips them.
+  it.each<[string, unknown]>([
+    ["an object with no id", [{ name: "x" }]],
+    ["null", [null]],
+    ["a number", [5]],
+    ["a number id", [{ id: 5 }]],
+    ["a null id", [{ id: null }]],
+    ["a blank id", [{ id: "  " }]],
+    ["a blank string", ["", "  "]],
+    ["a nested list", [["menu"]]],
+    ["good and bad together", ["menu", { name: "x" }, null, { id: 5, tags: [5] }, { id: "book", name: "Book" }]],
+    ["an object, not a list", { id: "menu" }],
+    ["a string, not a list", "menu"],
+    ["a number, not a list", 5],
+    ["null, not a list", null],
+  ])("answers 200 for capabilities holding %s, and skips what has no id", async (_label, capabilities) => {
+    const agent = new GjallarAgent({ name: "Hand Built", capabilities: capabilities as Array<Record<string, unknown>> });
+    await withServer(agent, async (base) => {
+      const resp = await fetch(`${base}/.well-known/agent-card.json`);
+      expect(resp.status).toBe(200);
+      const a2a = (await resp.json()) as Record<string, any>;
+      const ids = (a2a["skills"] as Array<Record<string, unknown>>).map((skill) => skill["id"]);
+      expect(ids.every((id) => typeof id === "string" && id.trim() !== "")).toBe(true);
+      const good = Array.isArray(capabilities) ? capabilities.filter((c) => c === "menu" || (c as { id?: unknown })?.id === "book") : [];
+      expect(ids).toEqual(good.map((c) => (typeof c === "string" ? c : (c as { id: string }).id)));
+      expect((await fetch(`${base}/.well-known/gjallar.json`)).status).toBe(200);
+    });
+  });
+
+  it("serves the A2A card built from the gjallar card, invoke URL included", async () => {
+    const agent = buildTestAgent();
+    await withServer(agent, async (base) => {
+      const gjallar = (await (await fetch(`${base}/.well-known/gjallar.json`)).json()) as Record<string, any>;
+      const resp = await fetch(`${base}/.well-known/agent-card.json`);
+      expect(resp.status).toBe(200);
+      expect(resp.headers.get("content-type")).toContain("application/json");
+      const a2a = (await resp.json()) as Record<string, any>;
+      expect(a2a).toEqual(buildA2ACard(agent.getCard(base)));
+      expect(a2a["supportedInterfaces"][0]["url"]).toBe(gjallar["endpoints"]["invoke"]);
+      expect(a2aCardProblems(a2a)).toEqual([]);
+    });
+  });
+
+  it("follows the declared public URL and mount prefix, as the gjallar card does", async () => {
+    const agent = buildAgent({
+      name: "Mounted",
+      handler: () => "ok",
+      publicUrl: "https://m.example.com",
+      rootPath: "/svc",
+    });
+    await withServer(agent, async (base) => {
+      const a2a = (await (await fetch(`${base}/.well-known/agent-card.json`)).json()) as Record<string, any>;
+      expect(a2a["supportedInterfaces"][0]["url"]).toBe("https://m.example.com/svc/a2a");
+    });
+  });
+
+  it.each(["POST", "PUT", "DELETE"])("answers %s with 405, as the gjallar card route does", async (method) => {
+    await withServer(buildTestAgent(), async (base) => {
+      for (const path of ["/.well-known/agent-card.json", "/.well-known/gjallar.json"]) {
+        const resp = await fetch(`${base}${path}`, { method });
+        expect(resp.status).toBe(405);
+        expect(await resp.json()).toEqual({ detail: "Method Not Allowed" });
+      }
     });
   });
 });

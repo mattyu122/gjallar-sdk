@@ -63,7 +63,7 @@ with none of your options in JavaScript. Copy `optionsForTask()`,
 `checkOptionsPerTask()` and the line that calls it from a freshly generated
 file, and change the handler to `forCustomers(await optionsForTask(myAgent))`.
 
-**By hand.** `serve()` is the shorthand for the same two endpoints. It stays a
+**By hand.** `serve()` is the shorthand for the same endpoints. It stays a
 public API; no scaffold writes it.
 
 ```bash
@@ -91,12 +91,33 @@ await serve({
 });
 ```
 
-That's the whole file. `serve()` wires the unified Gjallar contract:
+That's the whole file. `serve()` wires three endpoints:
 
 | Endpoint                         | What it does                                                    |
 |----------------------------------|-----------------------------------------------------------------|
 | `GET /.well-known/gjallar.json` | Your agent card (served automatically; canonical liveness)      |
+| `GET /.well-known/agent-card.json` | The same agent as a standard A2A 1.0 card, built from the same config, so any A2A client can discover it |
 | `POST /a2a`                      | JSON-RPC 2.0 dispatcher: A2A 1.0's `SendMessage` (tasks AND self-eval; the legacy `message/send` is answered too) |
+
+The A2A card is derived from the gjallar card (`agent.getA2ACard()`, or
+`buildA2ACard(card)` on a card you already have), so the two always name the
+same invoke URL. Registry-only fields (agent id, industry, location, tags)
+ride in one `capabilities.extensions` entry,
+`https://gjallarai.com/a2a-ext/card/v1`, marked `required: false`. Fields A2A
+requires that your config may not give get fixed stand-ins: a capability's
+description falls back to its name and its tags to `[id]`; `provider`
+appears only when you pass one with a `url`. A capability with no usable id
+(none, or one that is not text) is left out, as the registry leaves it out,
+and only string tags are kept, on both cards. Nothing is invented for an agent
+that declares no capabilities: its card has `skills: []`, which A2A and the
+registry both read as incomplete (its gjallar.json fails the registry's
+capabilities check the same way), and `gjallar verify` warns about it.
+`languages`, `pricingModel`, capability `scopes` and the SLA are not carried,
+because nothing reads them. The npm and pip SDKs emit the same bytes for the
+same config, with one known exception that predates this card and changes
+gjallar.json names the same way: a capability id holding a ligature is
+title-cased differently (`"\ufb01sh"`, with U+FB01, is "Fish" in pip and "FIsh"
+here).
 
 The handler is any sync or async function returning a string. Need
 conversation context? Declare a second argument and you get a `Session`
@@ -297,7 +318,9 @@ npx gjallar verify http://localhost:8080
 Checks the things a third party can check: your card is served, a real
 message gets real text back, registration's own self-evaluation call
 gets an answer rather than an error, unknown methods return `-32601`, your card
-points at its own origin, and who may call your agent. Every message goes out
+points at its own origin, your A2A discovery card carries every field A2A 1.0
+requires (a warning at worst: registration does not need it), and who may call
+your agent. Every message goes out
 as the network sends it: A2A 1.0's `SendMessage` first, and the legacy
 `message/send` once more only when the agent answers `-32601` — an agent built
 before the 1.0 method names — so `verify` works against either. At registration the
@@ -322,6 +345,11 @@ This POSTs `{agent_card_url, contact_email, business_name}` to
 `<api base>/api/v1/registry/apply`, and the registry fetches your card and
 returns a registration id.
 
+It submits `/.well-known/gjallar.json`. The registry also reads the standard
+A2A card at `/.well-known/agent-card.json` once production runs the
+gjallar-api release that adds it; until then the A2A card serves standard A2A
+clients, and `publish` keeps submitting gjallar.json.
+
 The API base resolves as: `GJALLAR_API_BASE` (explicit URL, wins everything) →
 `GJALLAR_ENV=development` (`http://localhost:8000`) → `https://api.gjallarai.com`
 (the default). Publish against the same environment you ran `gjallar login`
@@ -332,7 +360,7 @@ against, or the registry will reject your token.
 | Command                              | Use for                                                        |
 |--------------------------------------|----------------------------------------------------------------|
 | `gjallar init [--framework NAME]`   | Writes `gjallar_deploy.js` / `.ts` on `defineAgent()`, and adds the project files you are missing (`package.json`, Dockerfile, `.env.example`, `.gitignore`). Additive; never overwrites |
-| `gjallar verify <url>`              | Contract compliance: card fetch, a real message answers, registration's self-evaluation call answers without an error, `-32601` on unknown methods, HTTPS + card/invoke origin match, the signature gate |
+| `gjallar verify <url>`              | Contract compliance: card fetch, a real message answers, registration's self-evaluation call answers without an error, `-32601` on unknown methods, HTTPS + card/invoke origin match, the A2A discovery card, the signature gate |
 | `gjallar publish <url> --email <e>` | Register the agent with the capabilities it declares            |
 | `gjallar spec`                      | Print the protocol spec                                         |
 | `gjallar login` / `logout`          | Device-code sign-in; `verify` and `publish` need it             |
@@ -348,6 +376,7 @@ import { buildAgent } from "gjallar-sdk";
 
 const agent = buildAgent({ name: "My Agent", capabilities: ["x"], handler });
 const card = agent.getCard("https://my-agent.example.com");
+const a2aCard = agent.getA2ACard("https://my-agent.example.com"); // the standard A2A card
 const app = await agent.createApp(); // { handler, listen } — node:http RequestListener
 ```
 

@@ -188,3 +188,57 @@ def test_tags_change_what_the_registry_embeds():
     assert _embed_text(rich[0]) == (
         "Reservations. Book, change or cancel a table.. restaurant, omakase"
     )
+
+
+# --- tags are a list of strings (0.31.0) ------------------------------------
+#
+# ``list(c["tags"])`` turned ``"abc"`` into three one-letter tags and let
+# ``[2024, True]`` through. The registry builds each capability's embedding
+# text with ``", ".join(tags)``, and one non-string raises TypeError there,
+# which silently dropped every per-capability embedding for the agent. The npm
+# SDK applies the same rule.
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        (["a", "b"], ["a", "b"]),
+        ([2024, True, "deals", None, 3.5, ["x"], {"y": 1}], ["deals"]),
+        (["", "deals"], ["", "deals"]),  # blank strings kept, as before
+        ([""], [""]),
+        ([2024, True], None),  # nothing left: no tags key, as when absent
+        ("abc", None),
+        (5, None),
+        ({"a": 1}, None),
+        (None, None),
+    ],
+)
+def test_a_dict_capabilitys_tags_keep_only_its_string_members(tags, expected):
+    [cap] = normalize_capabilities([{"id": "x", "tags": tags}])
+
+    assert cap.get("tags") == expected
+
+
+@pytest.mark.parametrize("form", [Action, CapabilitySpec])
+def test_a_declared_capabilitys_tags_keep_only_strings_too(form):
+    mixed = normalize_capabilities([form(id="x", tags=("a", 5, "b"))])
+    text = normalize_capabilities([form(id="x", tags="abc")])
+
+    assert mixed[0]["tags"] == ["a", "b"]
+    assert "tags" not in text[0]
+
+
+def test_the_gjallar_card_carries_only_string_tags():
+    """gjallar.json changes here too: it serves what the normalizer returns."""
+    from gjallar import build_agent
+
+    agent = build_agent(
+        name="Bella",
+        capabilities=[{"id": "menu", "tags": "abc"}, {"id": "book", "tags": [2024, "table"]}],
+        handler=lambda m: "ok",
+    )
+
+    assert agent.get_card("https://b.example")["capabilities"] == [
+        {"id": "menu", "name": "Menu"},
+        {"id": "book", "name": "Book", "tags": ["table"]},
+    ]

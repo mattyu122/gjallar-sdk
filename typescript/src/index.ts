@@ -13,8 +13,9 @@
  *     });
  *
  * `serve()` runs a Gjallar-compliant HTTP server with the unified contract:
- * `GET /.well-known/gjallar.json` for the card (canonical liveness signal)
- * and `POST /a2a` for JSON-RPC dispatch. `SendMessage` is the single method
+ * `GET /.well-known/gjallar.json` for the card (canonical liveness signal),
+ * the same agent as a standard A2A 1.0 card at
+ * `GET /.well-known/agent-card.json`, and `POST /a2a` for JSON-RPC dispatch. `SendMessage` is the single method
  * — Gjallar's self-evaluation prompts arrive on it too, flagged
  * `metadata.gjallar.intent="self_evaluate"`. They go to `evalLlm` when you
  * pass one, else to your handler: fine for a model-only handler, not for one
@@ -82,6 +83,18 @@ export {
   DEFAULT_EVALUATION_PROMPT,
 } from "./evaluation.js";
 export type { Ask, EvalLlmFromOptions } from "./evaluation.js";
+
+// The standard A2A 1.0 card served beside gjallar.json — Gjallar Card
+// Profile v1 — and the check `gjallar verify` runs on a fetched one.
+export { A2A_CARD_PATH, CARD_EXTENSION_URI, a2aCardProblems, buildA2ACard } from "./a2aCard.js";
+export type {
+  A2ACard,
+  A2AExtension,
+  A2AInterface,
+  A2AProvider,
+  A2ASkill,
+  GjallarCardParams,
+} from "./a2aCard.js";
 
 // Capability declarations. `Probe`/`Assertion`/`CapabilityState` were removed
 // in 0.20.0 — see capabilities.ts.

@@ -11,6 +11,7 @@
 
 import { describe, expect, it } from "vitest";
 import { Action, CapabilitySpec, normalizeCapabilities } from "../src/capabilities.js";
+import { buildAgent } from "../src/simple.js";
 
 // --- declarations ------------------------------------------------------------
 
@@ -128,6 +129,73 @@ describe("normalizeCapabilities", () => {
         tags: ["restaurant", "booking"],
       },
       { id: "menu", name: "Menu", description: "Today's menu.", tags: ["food"] },
+    ]);
+  });
+
+  // The registry builds each capability's embedding text with
+  // `", ".join(tags)`: one non-string raises there and silently drops every
+  // per-capability embedding the agent has. Stringifying instead (before
+  // 0.31.0) made a stray `null` the search term "null". So only strings are
+  // kept, blank ones included as before, and anything but an array is none.
+  it("keeps only a dict's string tags, blank ones included", () => {
+    const tags: unknown[] = ["x", "", 3, null, true, 2024];
+    const [entry] = normalizeCapabilities([{ id: "a", tags }]);
+    expect(entry!.tags).toEqual(["x", ""]);
+    expect(entry!.tags).not.toBe(tags);
+  });
+
+  it.each<{ tags: unknown }>([{ tags: [2024, true] }, { tags: "abc" }, { tags: { a: 1 } }, { tags: 5 }, { tags: null }])(
+    "gives a dict no tags for %j",
+    ({ tags }) => {
+    const [entry] = normalizeCapabilities([{ id: "a", tags }]);
+    expect(entry).toEqual({ id: "a", name: "A" });
+    },
+  );
+
+  it("keeps only string tags from an Action and a CapabilitySpec too", () => {
+    const tags = ["x", 7, "", null] as unknown as string[];
+    const card = normalizeCapabilities([
+      new Action({ id: "a", tags }),
+      new CapabilitySpec({ id: "b", tags }),
+      new CapabilitySpec({ id: "c", tags: [7] as unknown as string[] }),
+    ]);
+    expect(card).toEqual([
+      { id: "a", name: "A", tags: ["x", ""] },
+      { id: "b", name: "B", tags: ["x", ""] },
+      { id: "c", name: "C" },
+    ]);
+  });
+
+  it("puts only string tags on the gjallar card", () => {
+    const agent = buildAgent({
+      name: "Tags",
+      capabilities: [{ id: "a", tags: [2024, true, "deals"] as unknown as string[] }],
+      handler: () => "ok",
+    });
+    expect(agent.getCard("https://t.example.com").capabilities).toEqual([
+      { id: "a", name: "A", tags: ["deals"] },
+    ]);
+  });
+
+  // Python's `if c.get("description")` is Python truthiness: an empty list
+  // or object is no description there, though truthy in JavaScript. Kept
+  // here, it went onto gjallar.json, where the registry wants a string.
+  it("drops a description Python reads as empty", () => {
+    const card = normalizeCapabilities([
+      { id: "a", description: [] },
+      { id: "b", description: {} },
+      { id: "c", description: 0 },
+      new CapabilitySpec({ id: "d", description: [] as unknown as string }),
+      new Action({ id: "e", description: {} as unknown as string }),
+      { id: "f", description: "kept" },
+    ]);
+    expect(card).toEqual([
+      { id: "a", name: "A" },
+      { id: "b", name: "B" },
+      { id: "c", name: "C" },
+      { id: "d", name: "D" },
+      { id: "e", name: "E" },
+      { id: "f", name: "F", description: "kept" },
     ]);
   });
 

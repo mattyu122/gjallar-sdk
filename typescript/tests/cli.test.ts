@@ -19,6 +19,8 @@ import {
   publish,
 } from "../src/cli.js";
 import type { PublishHttpResponse } from "../src/cli.js";
+import { A2A_CARD_PATH, buildA2ACard } from "../src/a2aCard.js";
+import type { AgentCard } from "../src/agent.js";
 
 // --- output capture ----------------------------------------------------------
 
@@ -382,6 +384,19 @@ interface StubAgent {
   unsigned?: "strict" | "signed-only" | "open" | "bare401";
 }
 
+/** The standard A2A card a Gjallar agent serves beside gjallar.json, built
+ * from the same card, declaring the capability a healthy agent declares (with
+ * none, the A2A card has no skill and the check is worth a look). */
+const a2aCardFor = (card: Record<string, unknown>): Response =>
+  jsonResponse(
+    200,
+    buildA2ACard({
+      description: "Bella.",
+      capabilities: [{ id: "reservations", name: "Reservations" }],
+      ...card,
+    } as unknown as AgentCard),
+  );
+
 /** The agents the Python transcripts ran against, behind a stubbed fetch. */
 function agentFetch(base: string, agent: StubAgent = {}): typeof fetch {
   const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: agent.invoke ?? `${base}/a2a` } };
@@ -389,6 +404,7 @@ function agentFetch(base: string, agent: StubAgent = {}): typeof fetch {
   return (async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+    if (url.endsWith(A2A_CARD_PATH)) return a2aCardFor(card);
     if (!url.endsWith("/a2a")) throw new Error(`unexpected fetch: ${url}`);
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     if (body["method"] !== "message/send") {
@@ -445,9 +461,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS                              skipped — localhost",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
         "",
-        "verify: no problems found · 7 ok, 0 failed",
+        "verify: no problems found · 8 ok, 0 failed",
         "",
         "  ready to publish",
         "",
@@ -480,9 +497,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS                              skipped — localhost",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [WARN] who can call your agent                        anyone on the internet — set GJALLAR_PUBLIC_URL to require signed calls",
         "",
-        "verify: worth a look · 6 ok, 1 worth a look, 0 failed",
+        "verify: worth a look · 7 ok, 1 worth a look, 0 failed",
         "",
         "  ready to publish",
         "",
@@ -518,9 +536,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS                              skipped — localhost",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [FAIL] who can call your agent                        nobody — something in front of the agent refused us, not the agent itself",
         "",
-        "verify: PROBLEMS FOUND · 6 ok, 1 failed",
+        "verify: PROBLEMS FOUND · 7 ok, 1 failed",
       ),
     );
     expect(rc).toBe(1);
@@ -546,9 +565,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
         "",
-        "verify: no problems found · 5 ok, 2 not tested, 0 failed",
+        "verify: no problems found · 6 ok, 2 not tested, 0 failed",
         "",
         "  Not tested: your agent accepts only calls signed by the Gjallar",
         "  network, and this command has no signing key — so our message",
@@ -581,10 +601,12 @@ describe("cmdVerify prints what the pip CLI prints", () => {
   // the reply check, not by the self-evaluation check, not by the gate check.
   it("a route behind someone else's login: nothing is mistaken for the agent's gate", async () => {
     const card = { gjallar: "1.0", name: "Bella", endpoints: { invoke: "https://bella.example.com/a2a" } };
-    const behindLogin = (async (input: string | URL) =>
-      String(input).endsWith("/.well-known/gjallar.json")
-        ? jsonResponse(200, card)
-        : jsonResponse(401, { error: "unsigned" })) as typeof fetch;
+    const behindLogin = (async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+      if (url.endsWith(A2A_CARD_PATH)) return a2aCardFor(card);
+      return jsonResponse(401, { error: "unsigned" });
+    }) as typeof fetch;
     const rc = await verifyVia("https://bella.example.com", behindLogin);
     expect(stdout()).toBe(
       transcript(
@@ -597,9 +619,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [FAIL] speaks the Gjallar protocol                    status 401 (expected 200 with JSON-RPC error body)",
         "  [PASS] served over HTTPS",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [FAIL] who can call your agent                        nobody — something in front of the agent refused us, not the agent itself",
         "",
-        "verify: PROBLEMS FOUND · 3 ok, 4 failed",
+        "verify: PROBLEMS FOUND · 4 ok, 4 failed",
       ),
     );
     expect(rc).toBe(1);
@@ -618,6 +641,7 @@ describe("cmdVerify prints what the pip CLI prints", () => {
     };
     const misconfigured = (async (input: string | URL, init?: RequestInit) => {
       if (String(input).endsWith("/.well-known/gjallar.json")) return jsonResponse(200, card);
+      if (String(input).endsWith(A2A_CARD_PATH)) return a2aCardFor(card);
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       return body["method"] === "message/send" ? jsonResponse(401, refusal) : jsonResponse(200, METHOD_NOT_FOUND);
     }) as typeof fetch;
@@ -633,9 +657,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS",
         "  [PASS] card points back to this same address",
+        "  [PASS] A2A discovery card",
         "  [FAIL] who can call your agent                        the gate is misconfigured: issuer_unresolved",
         "",
-        "verify: PROBLEMS FOUND · 4 ok, 3 failed",
+        "verify: PROBLEMS FOUND · 5 ok, 3 failed",
       ),
     );
     expect(rc).toBe(1);
@@ -661,9 +686,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [PASS] answers registration's self-evaluation check",
         "  [PASS] speaks the Gjallar protocol",
         "  [PASS] served over HTTPS",
+        "  [PASS] A2A discovery card",
         "  [PASS] who can call your agent                        only the Gjallar network — it turned us away",
         "",
-        "verify: PROBLEMS FOUND · 5 ok, 1 failed",
+        "verify: PROBLEMS FOUND · 6 ok, 1 failed",
       ),
     );
     expect(rc).toBe(1);
@@ -681,9 +707,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  [FAIL] answers registration's self-evaluation check   status 404",
         "  [FAIL] speaks the Gjallar protocol                    status 404 (expected 200 with JSON-RPC error body)",
         "  [PASS] served over HTTPS                              skipped — localhost",
+        "  [WARN] A2A discovery card                             not served (404): standard A2A clients cannot discover this agent",
         "  [FAIL] who can call your agent                        status 404",
         "",
-        "verify: PROBLEMS FOUND · 1 ok, 5 failed",
+        "verify: PROBLEMS FOUND · 1 ok, 1 worth a look, 5 failed",
         "",
         "  hint: a process IS listening at http://localhost:8080, but it's NOT your agent.",
         "        every check got HTTP 404 with an HTML body — that's a",
@@ -721,9 +748,10 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         `  [FAIL] answers registration's self-evaluation check   ${failed}`,
         `  [FAIL] speaks the Gjallar protocol                    ${failed}`,
         "  [PASS] served over HTTPS                              skipped — localhost",
+        `  [WARN] A2A discovery card                             ${failed}`,
         "  [FAIL] who can call your agent                        agent unreachable",
         "",
-        "verify: PROBLEMS FOUND · 1 ok, 5 failed",
+        "verify: PROBLEMS FOUND · 1 ok, 1 worth a look, 5 failed",
         "",
         "  hint: nothing Gjallar-shaped is responding at http://localhost:8080.",
         "        your agent runs as a long-lived foreground process — if",

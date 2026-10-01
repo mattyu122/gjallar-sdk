@@ -32,6 +32,7 @@ from gjallar._verify_cmd import (
     GateProbe,
     probe_gate,
 )
+from gjallar.a2a_card import A2A_CARD_PATH, build_a2a_card
 
 BASE = "http://localhost:8000"
 
@@ -118,6 +119,8 @@ def _agent(
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/.well-known/gjallar.json":
             return _raw(200, card_body)
+        if request.url.path == A2A_CARD_PATH:
+            return httpx.Response(200, json=build_a2a_card(_card()))
         rpc_id = json.loads(request.content).get("id")
         if rpc_id == "verify-unsigned":
             return httpx.Response(401, json=_REFUSAL)
@@ -152,7 +155,7 @@ def _reported(lines: list[str], name: str) -> bool:
 def test_the_mock_agent_passes_verify(capsys):
     # The control every other test here departs from by one body.
     rc, lines = _verify(_agent(), capsys)
-    assert "verify: no problems found · 7 ok, 0 failed" in lines
+    assert "verify: no problems found · 8 ok, 0 failed" in lines
     assert rc == 0
 
 
@@ -282,7 +285,8 @@ def test_a_reply_too_deep_to_quote_back_is_a_fail_of_its_check(capsys):
     conformant = _agent()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path != "/.well-known/gjallar.json":
+        # Only the JSON-RPC probes are POSTs; the card fetches are GETs.
+        if request.method == "POST":
             rpc_id = json.loads(request.content).get("id")
             if rpc_id in decoded:
                 return _Decoded(decoded[rpc_id])

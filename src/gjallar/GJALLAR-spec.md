@@ -65,6 +65,11 @@ registration time, not required to ship a working agent):
 [`docs/protocols/agent-card-schema.md`](agent-card-schema.md) for the
 full list.
 
+**Or serve a standard A2A card.** A registry that implements the
+[Gjallar Card Profile](#gjallar-card-profile--the-standard-a2a-card) (below)
+also accepts a standard A2A 1.0 card at `/.well-known/agent-card.json` in place
+of this file. Both SDKs serve both cards.
+
 ### 2. `POST /a2a` — JSON-RPC 2.0 dispatcher
 
 The single method Gjallar calls when invoking your agent.
@@ -208,7 +213,130 @@ including HTTP-level failures — must carry the `A2A-Version: 1.0` header
 described in the next section.
 
 **That is the entire required contract.** Two routes, one method
-(`SendMessage`), one error code (`-32601` for unknown methods).
+(`SendMessage`), one error code (`-32601` for unknown methods). Agents built
+on either SDK serve a third, optional route beside them: the standard A2A card
+described next.
+
+---
+
+## Gjallar Card Profile — the standard A2A card
+
+`gjallar.json` is a Gjallar-only format, and no standard A2A client can read
+it. A Gjallar card can instead be a standard A2A 1.0 `AgentCard` served at
+`/.well-known/agent-card.json`, the path A2A 1.0 names. That is Gjallar Card
+Profile v1.
+
+- **The registry reads either.** The card decides which it is: a `gjallar`
+  key means gjallar.json, checked exactly as before; `supportedInterfaces`
+  plus `skills` means an A2A card. A card with a top-level `url` and no
+  `supportedInterfaces` is an A2A 0.3 card and is refused by name, because
+  Gjallar speaks A2A 1.0 only and could not call that agent anyway.
+- **Production reads A2A cards only from the gjallar-api release that ships
+  the profile**. Until that release is live, register with
+  gjallar.json. That is why `gjallar publish` still submits it.
+- **Both SDKs serve both cards** (0.31.0), built from one config. The A2A
+  card is derived from the gjallar card, so its interface URL is always the
+  gjallar card's `endpoints.invoke`. An SDK agent therefore answers three
+  routes: the two cards and `/a2a`.
+
+### The extension
+
+An `AgentCard` has no free-form member. A strict parser refuses unknown
+top-level fields, and the official client's card resolver drops them before
+checking a signature, so a signed card with extra members never verifies. The
+registry's own fields therefore ride in the one slot A2A leaves to vendors:
+
+```json
+"capabilities": {
+  "streaming": false,
+  "pushNotifications": false,
+  "extensions": [{
+    "uri": "https://gjallarai.com/a2a-ext/card/v1",
+    "description": "Gjallar registry metadata",
+    "required": false,
+    "params": {
+      "agentId": "e3307914-34a4-5031-bfae-d31ac26724cc",
+      "industry": "travel",
+      "location": {"city": "Tokyo"},
+      "tags": ["accommodation"]
+    }
+  }]
+}
+```
+
+- `required` MUST be `false`. `true` obliges every A2A client to send an
+  `A2A-Extensions` header or get `-32008` on every call, which cuts the agent
+  off from the standard clients this card exists for.
+- Every param is optional. A card without the extension is still a complete
+  Gjallar card; the registry works with what it has.
+- No param is ever `null`, `""`, `[]` or `{}`: leave it out instead. The
+  official a2a-sdk strips empty values before canonicalising a card for its
+  signature, so a signed card holding one would fail verification in a way
+  that is hard to see. The SDKs enforce this for each param, not inside one:
+  a nested empty value in `location`, such as `{"geo": {"lat": null}}`, is
+  carried as given, and because the official SDK strips empty values
+  recursively, a signed card holding one would not verify either.
+- Unknown params are ignored. The version is in the URI: a breaking change
+  gets a new URI.
+
+### What the registry reads
+
+| Registry field | A2A card | gjallar.json |
+|---|---|---|
+| name | `name` | `name` |
+| description | `description` | `description` |
+| capabilities | `skills[]` → `{id, name, description, tags}` | `capabilities[]` |
+| invoke URL | the first `supportedInterfaces[]` entry with `protocolBinding` `JSONRPC`, `protocolVersion` `1.x` and no `tenant` | `endpoints.invoke` |
+| agent id | `params.agentId`, else derived from the invoke URL | `agent_id` |
+| industry | registration body `industry`, else `params.industry` | registration body `industry`, else `industry` |
+| tags | `params.tags`. Only a card with no Gjallar extension falls back to the union of its skills' tags; with the extension, an absent `params.tags` means no tags (the SDKs' cards always carry the extension) | `tags` |
+| location | `params.location` | `location` |
+| version | `version` | `version` |
+
+- **The invoke URL is called as declared.** Google ADK and the official
+  a2a-sdk serve JSON-RPC at `/`, not `/a2a`, and the registry calls whatever
+  URL the card declares.
+- **The derived agent id** is `uuid5(NAMESPACE_URL, "gjallar:a2a-card:" +
+  invoke URL)`, so an agent that registers twice without an `agentId` is
+  still recognised as the same agent.
+- **A standard card has no industry**, and an agent without one drops out of
+  every industry-filtered search (it is still found by meaning). Registration
+  takes an optional `industry` for that, and it wins over the card.
+
+### How the SDKs build it
+
+Both SDKs produce the same bytes for the same config, with one known
+exception that predates the profile and affects gjallar.json alike:
+title-casing a capability id into its name. `capabilities=["ﬁsh"]`, spelled
+with the `ﬁ` ligature, is named `Fish` by pip and `FIsh` by npm.
+
+| A2A card | From the SDK config |
+|---|---|
+| `name`, `description` | the same fields |
+| `supportedInterfaces` | one entry: `{"url": <endpoints.invoke>, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}` |
+| `provider` | only when the configured provider has a `url`; `organization` defaults to the agent's name. The default provider has no url, so it is left out |
+| `version` | `version`, else `"1.0.0"` |
+| `capabilities` | `streaming: false`, `pushNotifications: false` and the extension above: `agentId`, `industry` (trimmed), `location` without its empty values, and the non-empty string `tags`, each only when present |
+| `defaultInputModes`, `defaultOutputModes` | `["text/plain"]` |
+| `skills` | one per capability, `{id, name, description, tags}`. A missing `name` falls back to the id, a missing `description` to the name, missing `tags` to `[id]`; only a capability's string tags count. A capability with no usable id (not a non-blank string, nor an object whose `id` is one) is left out, as the registry leaves it out. With no capabilities, `[]` |
+
+**An agent with no capabilities serves `skills: []`**, not a skill made up to
+describe the agent. The registry reads either card and makes one record of
+them, so the two must agree. Its gjallar.json says `capabilities: []`, which
+registration sends back for fixes; an A2A card that invented a skill would
+pass the same check and let the same agent in through the other card, with a
+capability it never declared. `skills: []` is refused the same way, and
+`gjallar verify` warns about it. The fix is the same for both cards: declare
+a capability.
+
+Not carried, because nothing reads them: `languages`, `pricing_model`, `sla`,
+capability `scopes` and the `gjallar` key. They come back when something
+reads them.
+
+The official a2a-sdk parser does not enforce A2A's REQUIRED fields, so a card
+it parses can still be one no client can use. `gjallar verify` checks the
+card is served and carries every one of them, and reports a problem as a
+warning: registration does not need this card.
 
 ---
 
@@ -652,7 +780,7 @@ Once your server is running, validate it against the Gjallar contract:
 gjallar verify https://your-agent.example.com
 ```
 
-This runs six probes:
+This runs seven probes:
 
 1. **Card fetch** — `GET /.well-known/gjallar.json` returns JSON naming
    `endpoints.invoke`, within 5 seconds (over 1 second is a warning). Only
@@ -670,7 +798,10 @@ This runs six probes:
    returns JSON-RPC error code `-32601`
 5. **HTTPS + origin** — remote agents must be HTTPS; card-served origin
    must match `endpoints.invoke` origin
-6. **Signature gate** — an unsigned send: a 401/403 naming the
+6. **A2A discovery card** — `GET /.well-known/agent-card.json` returns a
+   card carrying every field A2A 1.0 requires. Missing or incomplete is a
+   warning, never a failure: registration reads gjallar.json
+7. **Signature gate** — an unsigned send: a 401/403 naming the
    missing proof means the agent enforces signed calls; a 200 means anyone
    can call it, reported as a warning
 

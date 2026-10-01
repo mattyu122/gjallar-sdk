@@ -7,9 +7,11 @@ The Gjallar Protocol requires ONE HTTP endpoint from your agent:
     message/send (REQUIRED)
       Your main agent logic. Plain A2A 1.0 task execution.
 
-Plus 1 auto-generated identity endpoint:
+Plus 2 auto-generated identity endpoints, built from the same config:
   GET /.well-known/gjallar.json — your agent card (canonical liveness
   signal: a successful card fetch IS the liveness probe).
+  GET /.well-known/agent-card.json — the same agent as a standard A2A 1.0
+  card, so any A2A client can discover it (0.31.0; see gjallar.a2a_card).
 
 That's the whole surface. Gjallar handles everything else server-side:
 
@@ -83,9 +85,10 @@ def _stable_agent_id(name: str) -> str:
 class GjallarAgent:
     """An Gjallar-compatible agent that serves the unified protocol contract.
 
-    The SDK auto-generates a FastAPI server with two endpoints — the
-    well-known card and the JSON-RPC dispatcher at ``/a2a``. You
-    customize behavior via ONE decorator:
+    The SDK auto-generates a FastAPI server with three endpoints — the
+    two well-known cards (gjallar.json and the A2A agent-card.json) and the
+    JSON-RPC dispatcher at ``/a2a``. You customize behavior via ONE
+    decorator:
 
     - @agent.invoke   — "Handle this request." (REQUIRED;
                         bound to JSON-RPC method ``message/send``)
@@ -303,6 +306,17 @@ class GjallarAgent:
             },
         }
 
+    def get_a2a_card(self, base_url: str = "", root_path: str = "") -> dict[str, Any]:
+        """Generate the standard A2A 1.0 card (/.well-known/agent-card.json).
+
+        Built from :meth:`get_card` with the same arguments, so the two cards
+        can never disagree about the invoke URL. See :mod:`gjallar.a2a_card`
+        for the mapping (Gjallar Card Profile v1).
+        """
+        from gjallar.a2a_card import build_a2a_card
+
+        return build_a2a_card(self.get_card(base_url, root_path))
+
     # =========================================================================
     # Handler Dispatch (called by server.py — not by developers)
     # =========================================================================
@@ -384,10 +398,10 @@ class GjallarAgent:
         """Start the Gjallar agent server.
 
         Serves the unified protocol contract:
-          GET  /.well-known/gjallar.json — agent identity card
-                                            (canonical liveness signal)
-          POST /a2a                       — JSON-RPC 2.0 dispatcher
-                                            (``message/send`` only)
+          GET  /.well-known/gjallar.json    — agent identity card
+                                               (canonical liveness signal)
+          GET  /.well-known/agent-card.json — the same agent as an A2A 1.0 card
+          POST /a2a                          — JSON-RPC 2.0 dispatcher
         """
         import uvicorn
 

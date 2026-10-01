@@ -13,6 +13,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { A2A_CARD_PATH, buildA2ACard } from "../src/a2aCard.js";
+import type { AgentCard } from "../src/agent.js";
 import { cmdVerify } from "../src/cli.js";
 import {
   N_CARD,
@@ -103,6 +105,11 @@ function agent(bodies: Bodies = {}): typeof fetch {
     if (String(input).endsWith("/.well-known/gjallar.json")) {
       return raw(200, bodies.card ?? JSON.stringify(card()));
     }
+    // The A2A card, built from the good card so a test breaking gjallar.json
+    // on purpose does not also break this one.
+    if (String(input).endsWith(A2A_CARD_PATH)) {
+      return raw(200, JSON.stringify(buildA2ACard(card() as unknown as AgentCard)));
+    }
     const rpcId = String((JSON.parse(String(init?.body)) as { id?: unknown }).id);
     if (rpcId === "verify-unsigned") return raw(401, JSON.stringify(REFUSAL));
     return raw(200, byRpcId[rpcId] ?? "");
@@ -121,7 +128,7 @@ async function verify(fetchImpl?: typeof fetch, base = BASE): Promise<number> {
 it("the mock agent passes verify", async () => {
   // The control every other test here departs from by one body.
   const rc = await verify(agent());
-  expect(lines()).toContain("verify: no problems found · 7 ok, 0 failed");
+  expect(lines()).toContain("verify: no problems found · 8 ok, 0 failed");
   expect(rc).toBe(0);
 });
 

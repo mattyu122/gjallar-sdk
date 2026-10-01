@@ -1,0 +1,57 @@
+{
+  "name": "Hotel Agent",
+  "description": "Finds hotels.",
+  "supportedInterfaces": [
+    {
+      "url": "https://hotel.example.com/a2a",
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0"
+    }
+  ],
+  "version": "1.0.0",
+  "capabilities": {
+    "streaming": false,
+    "pushNotifications": false,
+    "extensions": [
+      {
+        "uri": "https://gjallarai.com/a2a-ext/card/v1",
+        "description": "Gjallar registry metadata",
+        "required": false,
+        "params": {
+          "agentId": "e3307914-34a4-5031-bfae-d31ac26724cc",
+          "industry": "travel",
+          "location": {
+            "city": "Tokyo"
+          },
+          "tags": [
+            "accommodation"
+          ]
+        }
+      }
+    ]
+  },
+  "defaultInputModes": [
+    "text/plain"
+  ],
+  "defaultOutputModes": [
+    "text/plain"
+  ],
+  "skills": [
+    {
+      "id": "hotel_search",
+      "name": "Hotel Search",
+      "description": "Finds hotels in a city.",
+      "tags": [
+        "find a hotel"
+      ]
+    },
+    {
+      "id": "budget_filtering",
+      "name": "Budget Filtering",
+      "description": "Budget Filtering",
+      "tags": [
+        "budget_filtering"
+      ]
+    }
+  ]
+}
