@@ -139,7 +139,6 @@ agent's own directory and run it there rather than forcing it through.
 If instead it exits 130 asking for a Framework, nothing was detected —
 re-run adding --framework with the one you determined in phase 2.
 
-gjallar init is the same command under an older name; either works.
 This creates requirements.txt if I have none, and appends to it if I
 do, so it does write or modify a file of mine.
 
@@ -254,12 +253,16 @@ PHASE 5 — MAKE IT DEPLOYABLE
 PHASE 6 — RUN THE CHECKS, THEN REPORT
 Run these. Do not tell me to run them.
   a. Start it and curl /.well-known/gjallar.json. Confirm
-     endpoints.invoke starts with https, and that every capability is
+     endpoints.invoke matches the running URL (HTTP is valid locally;
+     the deployed public URL must use HTTPS), and that every capability is
      present with its description and tags.
   b. gjallar verify <my url>. It makes six HTTP checks against the
-     running agent — card, message/send, registration's self-evaluation
+     running agent — card, SendMessage (legacy fallback), self-evaluation
      call, unknown-method error, transport/origin, and the signature
-     gate — and nothing is imported or compiled for it.
+     gate — and nothing is imported or compiled for it. The CLI has no
+     signing key: strict mode can report reply and self-evaluation as
+     NOT TESTED. Do not present those as successful signed checks. Use
+     public registry validation for a signed self-evaluation check.
      Read the printed output, not the exit code.
   c. Report, in this order:
        - the card as built: name, industry, tags, and every capability
