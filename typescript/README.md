@@ -223,15 +223,18 @@ whose text holds Gjallar's instructions, the customer's task between
 `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own
 card, and the JSON to answer in — `confidence` (0–1), `can_handle` (true or
 false), a one-sentence `reasoning`, and `capabilities_matched`, drawn from your
-own capability ids.
+own capability ids. Answer `can_handle` honestly: `false` takes you out of the
+round, and it is the only field that changes what happens to you. Gjallar
+records `confidence` but does not rank you on it.
 
 Without `evalLlm` the question reaches your normal `handler`. That is safe only
 when your handler is a model that follows those instructions and does nothing
 else. If your handler calls tools or paid APIs, runs a fixed pipeline, or might
 answer in prose, pass `evalLlm`. Otherwise your tools run on the question's own
-wording, and you pay for them. Your reply is prose instead of a verdict, and
-Gjallar ranks you on its own capability guess and records that you did not
-answer.
+wording, and you pay for them. Your reply is prose instead of a verdict, so you
+decline nothing: Gjallar keeps you in the round, but behind every agent that
+said yes in a readable verdict, and never hands you the task as its pick; it
+records that you did not answer.
 
 The quickest correct evaluator is `evalLlmFrom` (new in 0.30.0). Give it one
 plain model call and your card's capability ids:

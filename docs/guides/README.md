@@ -312,9 +312,10 @@ customer's task, a quotation of your card and the JSON to answer in. Without
 handler is a model that follows those instructions and does nothing else. A
 handler that calls tools or paid APIs, runs a fixed pipeline, or might answer
 in prose needs `eval_llm`: otherwise its tools run on the question's own
-wording, its reply is prose, and Gjallar ranks it on its own capability guess
-and records that it did not answer. `eval_llm_from(ask, capabilities)` builds a
-checked evaluator from one plain model call — see the
+wording, its reply is prose, and Gjallar keeps it in the round, but behind
+every agent that said yes in a readable verdict, and never hands it the task as
+its pick; it records that it did not answer. `eval_llm_from(ask, capabilities)`
+builds a checked evaluator from one plain model call — see the
 [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this).
 
 The `on_evaluate=` / `on_signal=` kwargs and the separate

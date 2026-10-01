@@ -11,8 +11,9 @@
  * nothing else. A handler that runs tools takes it for a customer's request:
  * it runs them on the question's own wording (one production agent searched
  * flights for an airport called "YOU", read out of "Rate YOUR fit") and
- * answers in prose, and Gjallar, finding no verdict, ranks the agent on its
- * own capability guess and records that it did not answer.
+ * answers in prose, and Gjallar, finding no verdict, keeps the agent in the
+ * round, but behind every agent that said yes in a readable verdict, and never
+ * hands it the task as its pick; it records that it did not answer.
  *
  * `evalLlmFrom(ask, capabilities)` builds the evaluator from any model call:
  *

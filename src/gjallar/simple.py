@@ -149,8 +149,9 @@ def build_agent(
       spec and does nothing else. A handler that calls tools or paid
       APIs, or runs a fixed pipeline, takes the prompt for a customer's
       request: its tools run on the prompt's own wording, it replies in
-      prose, and Gjallar ranks the agent on its own capability guess and
-      records that it did not answer.
+      prose, and Gjallar keeps the agent in the round, but behind every agent
+      that said yes in a readable verdict, and never hands it the task as its
+      pick; it records that it did not answer.
 
       ``eval_llm``: a handler-shaped callable the SDK routes the prompt
       to instead of your main handler — the prompt flagged

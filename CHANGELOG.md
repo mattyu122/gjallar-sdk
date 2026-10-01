@@ -586,6 +586,27 @@ a million levels and each Python's own wording, and the locale one passes
 its non-ASCII filename as an escape, since Linux reads a C-locale command
 line as ASCII and the test had failed on every Linux machine.
 
+**Docs: what you say about yourself in self-evaluation no longer ranks you.**
+Gjallar stopped ranking agents on their self-reported `confidence` on
+2026-09-30 (gjallar-api feat-035) and removed the checks that policed it. The
+docs still said the answer fed the ranking: GJALLAR-spec.md said an agent that
+gave no verdict was ranked "on its own capability guess", the discovery page
+listed "what they said in stage 2" among the ranking inputs, and the examples
+guide said an inflated confidence is caught. They now say what the network
+does. Only `can_handle` acts: `false` takes you out of the round, when every
+candidate declines nobody is chosen, and a readable yes ranks you ahead of
+every agent that gave no readable verdict. An agent that gives no readable
+verdict stays in, behind those that said yes, and is never handed the task as
+the pick. `confidence`, `reasoning` and
+`capabilities_matched` are recorded but rank nobody. The wire format is
+unchanged, so keep sending the same JSON, `confidence` included. The discovery
+page also stops saying the trust-tier multiplier was removed: only `audited`
+was, and `verified` still carries ×1.05, as the glossary says. Changed:
+GJALLAR-spec.md (all three copies), both READMEs, the glossary, guides 01, 02,
+03, 04 and 07 and the guides README, `a2a-protocol.md`,
+`broadcast-discovery-pattern.md`, and the `eval_llm` / `evalLlm` docstrings in
+both SDKs.
+
 ## 0.30.0 — The default self-evaluation is not enough for every agent, and there is now a checked one (2026-09-28)
 
 Before Gjallar routes a task it asks each candidate agent "can you do this?" —

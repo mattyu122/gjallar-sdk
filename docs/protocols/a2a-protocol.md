@@ -250,8 +250,9 @@ follows the embedded instructions and does nothing else. A handler that calls
 tools or paid APIs, runs a fixed pipeline, or might answer in prose takes the
 question for a customer's request: its tools run on the question's own wording
 (and the operator pays for them), and its reply is prose. Gjallar, finding no
-verdict — as on a timeout or an error — ranks the agent on its own capability
-guess and records that it did not answer.
+verdict — as on a timeout or an error — keeps the agent in the round, but
+behind every agent that said yes in a readable verdict, and never hands it the
+task as its pick; it records that it did not answer.
 
 Such agents pass `serve(eval_llm=...)` (npm: `evalLlm`), and the SDK routes the
 question to that callable instead of the main handler — when flagged, and from

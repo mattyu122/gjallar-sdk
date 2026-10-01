@@ -218,9 +218,10 @@ function publicUrlFromEnv(): string | null {
  * is a model that follows the embedded JSON-format spec and does nothing
  * else. A handler that calls tools or paid APIs, or runs a fixed pipeline,
  * takes the prompt for a customer's request: its tools run on the prompt's
- * own wording, it replies in prose, and Gjallar ranks the agent on its own
- * capability guess and records that it did not answer. Pass `evalLlm` for
- * those, e.g. `evalLlmFrom(ask, capabilities)` — see
+ * own wording, it replies in prose, and Gjallar keeps the agent in the round,
+ * but behind every agent that said yes in a readable verdict, and never hands
+ * it the task as its pick; it records that it did not answer. Pass `evalLlm`
+ * for those, e.g. `evalLlmFrom(ask, capabilities)` — see
  * `BuildAgentOptions.evalLlm` for when, and for its security notes.
  *
  * Note: `onSignal` / `onEvaluate` options were removed. Signal is computed

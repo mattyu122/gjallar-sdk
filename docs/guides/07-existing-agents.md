@@ -51,8 +51,9 @@ No `/health`. No `/signal`. No `/evaluate`. Specifically:
   that handler is a model that does nothing else. An existing agent usually
   does more — calls tools or paid APIs, runs a fixed pipeline, answers in
   prose — and then its tools run on the question's own wording, its reply is
-  prose instead of a verdict, and Gjallar ranks it on its own capability guess
-  and records that it did not answer. **Pass `eval_llm`**:
+  prose instead of a verdict, and Gjallar keeps it in the round, but behind
+  every agent that said yes in a readable verdict, and never hands it the task
+  as its pick; it records that it did not answer. **Pass `eval_llm`**:
   `eval_llm_from(ask, capabilities)` builds a checked one from one plain model
   call (see the
   [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this)).

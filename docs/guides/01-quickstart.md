@@ -464,15 +464,18 @@ Its text holds Gjallar's instructions, the customer's task between
 `<<<USER_TASK_START>>>` and `<<<USER_TASK_END>>>`, a quotation of your own card,
 and the JSON to answer in: `confidence` (0–1), `can_handle` (true or false), a
 one-sentence `reasoning`, and `capabilities_matched`, drawn from your own
-capability ids.
+capability ids. Answer `can_handle` honestly: `false` takes you out of the
+round, and it is the only field that changes what happens to you. Gjallar
+records `confidence` but does not rank you on it.
 
 Without `eval_llm` the question reaches your normal handler. That is safe only
 when your handler is a model that follows those instructions and does nothing
 else. If your handler calls tools or paid APIs, runs a fixed pipeline, or might
 answer in prose, pass `eval_llm`. Otherwise your tools run on the question's
 own wording, and you pay for them. Your reply is prose instead of a verdict,
-and Gjallar ranks you on its own capability guess and records that you did not
-answer.
+so you decline nothing: Gjallar keeps you in the round, but behind every agent
+that said yes in a readable verdict, and never hands you the task as its pick;
+it records that you did not answer.
 
 The quickest correct evaluator is `eval_llm_from` (new in 0.30.0). Give it one
 plain model call and your card's capabilities — in the generated file:
@@ -556,8 +559,9 @@ off it directly is not read.
 
 There is no method to refuse — the question arrives on `message/send` like
 everything else. A reply that carries no verdict (prose, an error, a timeout)
-is not a refusal either: Gjallar ranks you on its own capability guess and
-records that you did not answer. Returning `-32601` is only correct for
+is not a refusal either: Gjallar keeps you in the round, but behind every agent
+that said yes in a readable verdict, and never hands you the task as its pick;
+it records that you did not answer. Returning `-32601` is only correct for
 genuinely unknown methods.
 
 ---

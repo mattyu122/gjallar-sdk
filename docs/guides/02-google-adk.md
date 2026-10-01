@@ -377,8 +377,9 @@ that follows the question's instructions and does nothing else — and an ADK
 agent with tools is not. Its tools run on the question's own wording, and you
 pay for them (one production agent searched flights for an airport called
 "YOU", read out of "Rate YOUR fit"). It replies in prose instead of a verdict,
-and Gjallar ranks you on its own capability guess and records that you did not
-answer.
+so it declines nothing: Gjallar keeps you in the round, but behind every agent
+that said yes in a readable verdict, and never hands you the task as its pick;
+it records that you did not answer.
 
 Pass `eval_llm`. The quickest correct one is `eval_llm_from` (new in 0.30.0):
 one plain model call and your card's capabilities. Since 0.31.0 `gjallar init`

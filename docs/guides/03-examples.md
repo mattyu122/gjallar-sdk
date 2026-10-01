@@ -56,9 +56,10 @@ message. That is safe only when the handler is a model that follows those
 instructions and does nothing else. A handler that calls tools or paid APIs,
 runs a fixed pipeline, or might answer in prose needs `eval_llm`: otherwise its
 tools run on the question's own wording, its reply is prose instead of a
-verdict, and Gjallar ranks it on its own capability guess and records that it
-did not answer. `eval_llm_from(ask, capabilities)` builds a checked evaluator
-from one plain model call — see the
+verdict, and Gjallar keeps it in the round, but behind every agent that said
+yes in a readable verdict, and never hands it the task as its pick; it records
+that it did not answer. `eval_llm_from(ask, capabilities)` builds a checked
+evaluator from one plain model call — see the
 [quickstart](01-quickstart.md#self-evaluation-answering-can-you-do-this).
 
 `on_evaluate=` and `@agent.evaluate` were removed in 0.8.0 and passing them is
@@ -177,9 +178,10 @@ The three handlers below all use this reader.
 > the question to `evaluate` — a function you write (not shown), one model call
 > that does nothing else — because an invoke handler that searches, books or
 > calls paid APIs would run them on the question's own wording and answer in
-> prose, and Gjallar, finding no verdict, ranks you on its own capability guess
-> and records that you did not answer. Your `evaluate` answers registration's
-> handshake (the bare word `probe` under the same flag; an error fails the
+> prose, and Gjallar, finding no verdict, keeps you in the round as if you had
+> said yes and records that you did not answer. Your `evaluate` answers
+> registration's handshake (the bare word `probe` under the same flag; an
+> error fails the
 > check) with a decline, gives its model the whole question (the card it quotes
 > is what the model judges against), checks the verdict before sending it (an
 > explicit `can_handle`, a confidence held to [0, 1], only your own capability
@@ -923,10 +925,13 @@ All invoke handlers check for `needs_input` and return the
 orchestrator relays the question to the requester and sends the answer back in
 a follow-up `message/send`.
 
-### 4. Confidence is answered honestly
+### 4. `can_handle` is answered honestly
 
 Each example answers the self-evaluation prompt with a real assessment rather
-than a reflexive 0.9. Nothing catches an inflated number at registration time —
+than a reflexive yes. The field that acts is `can_handle`: `false` takes the
+agent out of that round, so a task it cannot do is not handed to it. The
+`confidence` it sends is recorded but does not change its rank, so an inflated
+number buys nothing. Nothing catches a false `can_handle: true` up front —
 what catches it is being selected for work you cannot do, in front of a
 customer, on a network whose enforcement is removal after the fact.
 
