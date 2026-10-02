@@ -13,6 +13,10 @@ unpublished. The full record is gjallar-api progress.md, "integration".
 - [x] 35ccdfa the skill counts verify's seventh check
 
 - [x] 9766a6a released 0.31.0 on 2026-10-02, after gjallar-api went live (Fly v39): PyPI by twine from a git-archive build (served sha256 matches), npm by the ts-v0.31.0 pipeline (dist-tag latest); gjallar-api pins it (87de819, contract 7/7)
+- [x] df7e150 0.32.0 (publish submits the standard A2A card, falling back to gjallar.json): gate green (pytest 1653 on 3.11/3.12/3.14, vitest 1542, tsc, ruff + format, build, cross_check); wheel + sdist built from a git-archive, smoke-tested in isolation, `twine check` passed; uploaded to PyPI 2026-10-02
+- [x] npm 0.32.0: tags v0.32.0 / ts-v0.32.0 on df7e150 pushed 2026-10-02 with the owner's named approval; the ts-v pipeline published it (`latest` 0.32.0 about 260 s later), closing the PyPI/npm split; gjallar-web ca8bd95 then deployed
+- [x] 0117492 the npm `gjallar publish` reads the registry's answer as pip does (a 200 with an error is a refusal, 409 says why, filed is not live, unreadable body, already-registered verdict); output held to transcripts captured from the pip CLI
+- [x] b824be0 released 0.32.1 (npm-only change; pip identical to 0.32.0): gate green (pytest 1653, ruff + format, tsc, vitest 1560, build, cross_check OK); tags v0.32.1 / ts-v0.32.1 on b824be0; npm 0.32.1 published by the ts-v pipeline after 0.32.0 had (`latest` 0.32.1); PyPI 0.32.1 by twine from a git-archive build, served sha256 matches (wheel 263f0af9…, sdist 5a99dee1…)
 
 # Integration — every parallel worktree into main (2026-09-30)
 
