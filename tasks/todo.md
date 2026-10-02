@@ -12,7 +12,7 @@ unpublished. The full record is gjallar-api progress.md, "integration".
 - [x] d4a8468 card-profile: both SDKs serve a standard A2A card; verify checks it (SDK-facing "feat-035" replaced by a description)
 - [x] 35ccdfa the skill counts verify's seventh check
 
-Ship 0.31.0 only after gjallar-api feat-035 and the A2A card reader are deployed.
+- [x] 9766a6a released 0.31.0 on 2026-10-02, after gjallar-api went live (Fly v39): PyPI by twine from a git-archive build (served sha256 matches), npm by the ts-v0.31.0 pipeline (dist-tag latest); gjallar-api pins it (87de819, contract 7/7)
 
 # Integration — every parallel worktree into main (2026-09-30)
 
