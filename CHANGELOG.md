@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.31.0 — `gjallar init` answers Gjallar's "can you do this?" without your tools (2026-09-29)
+## 0.31.0 — A2A 1.0 method names and a standard A2A card; `gjallar init` answers Gjallar's "can you do this?" without your tools (2026-10-02)
 
 0.30.0 made `eval_llm_from` and said that a handler which runs tools needs
 `eval_llm`, but `gjallar init` went on writing tool-running agents without one.
