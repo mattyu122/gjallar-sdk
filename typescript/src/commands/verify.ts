@@ -73,6 +73,7 @@ import {
   print,
   pyReprJson,
   pyStr,
+  pyTruthy,
   stripTrailingSlashes,
 } from "../cli-shared.js";
 import { pyStrip } from "../evaluation.js";
@@ -339,14 +340,6 @@ function refusedByOwnGate(status: number, text: string): boolean {
   return UNSIGNED_REJECTED.includes(status) && gateReason(text) === GATE_HEALTHY_REASON;
 }
 
-/** Python truthiness, which registration's `if rpc_error:` applies: an empty
- * object or array is falsy there, though truthy in JS. */
-function pyTruthy(value: unknown): boolean {
-  if (Array.isArray(value)) return value.length > 0;
-  if (isDict(value)) return Object.keys(value).length > 0;
-  return Boolean(value);
-}
-
 /** `JSON-RPC error <code>: <message>`, naming only the parts the agent sent.
  * Like registration, a non-object error member is itself the message. */
 function rpcErrorLabel(err: unknown): string {
@@ -382,6 +375,7 @@ export function selfEvaluationVerdict(
     return ["FAIL", `non-JSON response: ${excLabel(exc)}`];
   }
   const err = isDict(body) ? body["error"] : undefined;
+  // Registration's own `if rpc_error:`, by Python truthiness.
   if (pyTruthy(err)) return ["FAIL", `${rpcErrorLabel(err)} — ${EVAL_ERRORED_HINT}`];
   return ["PASS", ""];
 }

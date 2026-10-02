@@ -26,8 +26,18 @@
  */
 
 import { apiBase } from "../auth.js";
-import { excLabel, isLocalhost, postJson, print, stripTrailingSlashes } from "../cli-shared.js";
+import {
+  excLabel,
+  isDict,
+  isLocalhost,
+  postJson,
+  print,
+  pyStr,
+  pyTruthy,
+  stripTrailingSlashes,
+} from "../cli-shared.js";
 import { loadToken, refreshIfNeeded } from "../auth.js";
+import { pyStrip } from "../evaluation.js";
 import { cardUrls, chooseCard } from "./card-choice.js";
 import { UNSIGNED_ACCEPTED_HINT, probeUnsignedSend } from "./verify.js";
 
@@ -36,7 +46,9 @@ import { UNSIGNED_ACCEPTED_HINT, probeUnsignedSend } from "./verify.js";
 // ===========================================================================
 
 /** Injected registry-POST response — the Python duck type (`status_code`,
- * `.json()`), spelled camelCase for the TS public API. */
+ * `.json()`), spelled camelCase for the TS public API. `json()` may return a
+ * promise; a body that does not decode may throw or reject, and publish reads
+ * either as an answer that confirms nothing. */
 export interface PublishHttpResponse {
   statusCode: number;
   json(): unknown;
@@ -122,6 +134,176 @@ async function authHeaders(): Promise<Record<string, string> | null> {
   }
 }
 
+// The two unique indexes migration 00067 put on agent_registrations, by name.
+// A refusal is matched on these rather than on the SQLSTATE, because 23505 is
+// every unique constraint on the table and says nothing about which one fired.
+const DUPLICATE_INDEXES = [
+  "uniq_agent_registrations_live",
+  "uniq_agent_registrations_one_per_identity",
+];
+
+// Used only when the registry said nothing usable — an older deployment that
+// answers 200-with-an-error rather than 409. Deliberately does NOT claim the
+// existing listing is live: `uniq_agent_registrations_live` also indexes
+// `pending_review` and `needs_fixes`, so a stalled submission holds the slot
+// exactly as a live listing does, and telling that operator their agent is
+// fine sends them away from the one thing that would fix it.
+const DUPLICATE_REFUSED = `  publish refused: the registry already holds a listing slot for this agent.
+
+  One listing per (contact email, card URL) is allowed and the second was
+  refused, so nothing was filed by this command.
+
+  A slot is held by a STALLED submission just as much as by a live listing,
+  so this on its own does not tell you your agent is on the network. Check
+  which it is before deciding what to do — GET /api/v1/registry/by-email
+  lists your submissions and their status.`;
+
+const notFiled = (error: string): string => `  publish failed: the registry answered, but reported an error instead of
+  filing the registration:
+
+    ${error}
+
+  Nothing was registered. Any id in that answer names a row that does not
+  exist, so do not record it — fix the cause above and publish again.`;
+
+const unreadableResponse = (status: number): string => `  publish failed: the registry answered HTTP ${status} with a body this
+  client could not read as JSON.
+
+  Nothing in that answer confirms a registration, so treat it as not made.
+  Re-run publish; if it keeps happening, report the status above.`;
+
+/**
+ * The decoded JSON body, or null when it does not decode.
+ *
+ * `resp.json()` used to be awaited unguarded, so a body that does not decode
+ * left publish as the parser's SyntaxError — a stack trace where the operator
+ * needed a sentence. It is read once here because the body is also what
+ * decides whether the publish happened at all. A JSON `null` reads the same
+ * as no body: neither confirms a registration.
+ */
+async function responseBody(resp: PublishHttpResponse): Promise<unknown> {
+  try {
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The registry's own words for a refusal, or "" when it reported none.
+ *
+ * Three shapes, because one SDK meets more than one registry version.
+ * Measured 2026-09-19 against api.gjallarai.com: `error` was an object of
+ * `message` / `code` / `details` carrying the Postgres refusal. The service's
+ * own fallback branch stringifies its exception instead, so `error` can be a
+ * plain string. A FastAPI refusal carries `detail`.
+ *
+ * Only a value Python would call true counts as a report: a body that carries
+ * the key with nothing in it has said nothing, and reading presence alone
+ * would turn every successful publish into a failure.
+ */
+function registryError(body: unknown): string {
+  if (!isDict(body)) return "";
+  const reported = pyTruthy(body["error"]) ? body["error"] : body["detail"];
+  if (typeof reported === "string") return pyStrip(reported);
+  if (isDict(reported)) {
+    return ["message", "details"]
+      .filter((key) => pyTruthy(reported[key]))
+      .map((key) => pyStr(reported[key]))
+      .join(" — ");
+  }
+  return pyTruthy(reported) ? pyStr(reported) : "";
+}
+
+/**
+ * Why the registry did not file this registration, or null if it did.
+ *
+ * A 200 is not a filing. Measured 2026-09-19 against api.gjallarai.com: POST
+ * /registry/apply answered HTTP 200 carrying a complete-looking row AND an
+ * `error` naming Postgres 23505 on uniq_agent_registrations_live. Nothing was
+ * written, and publish printed "published" for an id that a following read of
+ * /registry/by-email could not find.
+ *
+ * Both shapes are handled on purpose: the registry now answers 409, but an
+ * SDK does not get to pick which deployment it talks to.
+ */
+function refusalMessage(statusCode: number, body: unknown): string | null {
+  const error = registryError(body);
+  if (statusCode === 409 || DUPLICATE_INDEXES.some((index) => error.includes(index))) {
+    // The registry reads the row that actually blocked this and names its
+    // state. Its words beat a guess made here.
+    return error ? `  publish refused — nothing was filed.\n\n    ${error}` : DUPLICATE_REFUSED;
+  }
+  if (error) return notFiled(error);
+  return isDict(body) ? null : unreadableResponse(statusCode);
+}
+
+/** What the not-live messages name. */
+interface NotLive {
+  rid: string;
+  status: string;
+  registryBase: string;
+}
+
+// A submission is filed and activated in the SAME request, so the reply
+// already says which happened: `status` is 'active' and `agent_id` is a real
+// id, or it is not. publish() used to print "published — registration <id>
+// (pending_review)." and return 0 for both. Nothing downstream re-checks a
+// stalled row, so this output is the only chance to notice.
+const notLiveStuck = ({ rid, status, registryBase }: NotLive): string =>
+  `  submitted, but NOT live — registration ${rid} (status ${status}).
+
+  The registry files a submission and activates it in the same request. This
+  one was filed and the activation did not finish, so your agent is not on
+  the network. Nothing watches that state afterwards: no queue, no retry and
+  no alert, so this message is the only signal you get.
+
+  Publishing again will not clear it — the filed row holds your one listing
+  slot for this card URL and the registry refuses the second. Retire it
+  first, then publish again:
+
+      POST ${registryBase}/api/v1/registry/withdraw/${rid}`;
+
+const notLiveChecks = ({ rid, status, registryBase }: NotLive, failed: string): string =>
+  `  submitted, but NOT live — registration ${rid} (status ${status}).
+
+  Your agent did not pass the registry's automated checks, so it was filed
+  without being activated and is not on the network.
+${failed}
+  Fix the agent, then retire this submission and publish again — the filed
+  row holds your one listing slot, so publishing over it is refused:
+
+      POST ${registryBase}/api/v1/registry/withdraw/${rid}`;
+
+/**
+ * The checks the registry says failed, one per line, or "".
+ *
+ * `verification_checks` is stored on the row and therefore comes back on the
+ * reply. Without it the operator is told only that "checks failed" and has
+ * to go read the row to learn which.
+ */
+function failedChecks(data: Record<string, unknown>): string {
+  const checks = data["verification_checks"];
+  if (!Array.isArray(checks)) return "";
+  const lines = checks
+    .filter((c): c is Record<string, unknown> => isDict(c) && !pyTruthy(c["passed"]))
+    .map((c) => `    - ${pyStr(c["check"])}: ${pyTruthy(c["detail"]) ? pyStr(c["detail"]) : "failed"}`);
+  return lines.length > 0 ? `\n  what failed:\n${lines.join("\n")}\n` : "";
+}
+
+/** Why this submission is not on the network, and what clears it. */
+function notLiveMessage(data: Record<string, unknown>, notLive: NotLive): string {
+  const shown = { ...notLive, status: notLive.status || "unknown" };
+  return notLive.status === "needs_fixes"
+    ? notLiveChecks(shown, failedChecks(data))
+    : notLiveStuck(shown);
+}
+
+/** A registration status as the registry's rules compare it. */
+function statusOf(value: unknown): string {
+  return typeof value === "string" ? pyStrip(value).toLowerCase() : "";
+}
+
 /**
  * Register the agent at `base` with the Gjallar registry. `httpPost(url,
  * {json, headers})` is injected so this is unit-testable without a network.
@@ -185,16 +367,35 @@ export async function publish(opts: {
     );
     return 1;
   }
-  if (resp.statusCode !== 200 && resp.statusCode !== 201) {
+  // 409 joins the success codes here only so its body is read for the words
+  // the registry used; refusalMessage never lets one through as a publish.
+  if (![200, 201, 409].includes(resp.statusCode)) {
     print(`  publish failed: HTTP ${resp.statusCode}`);
     return 1;
   }
-  const data = (await resp.json()) as Record<string, unknown>;
+  const body = await responseBody(resp);
+  const refusal = refusalMessage(resp.statusCode, body);
+  if (refusal !== null) {
+    print(`\n${refusal}\n`);
+    return 1;
+  }
+  const data = isDict(body) ? body : {};
   // The registry returns the row under "id"; "registration_id" was never a
   // field on the response, so this printed "registration None" every time.
-  const registrationId = data["id"] || data["registration_id"] || "?";
+  // Python's `id or registration_id or "?"`.
+  const registrationId = pyStr([data["id"], data["registration_id"]].find(pyTruthy) ?? "?");
+  const status = statusOf(data["status"]);
+
+  // 'active' is the only status that means the agent is on the network, and
+  // the reply carries agent_id=null whenever it is not. Exit non-zero so a
+  // script or CI step cannot read a stalled submission as a deployment.
+  if (status !== "active" || (data["agent_id"] ?? null) === null) {
+    print(`\n${notLiveMessage(data, { rid: registrationId, status, registryBase: resolvedBase })}\n`);
+    return 1;
+  }
+
   const n = declared?.length ?? 0;
-  print(`\n  published — registration ${registrationId} (${data["status"]}).`);
+  print(`\n  published — registration ${registrationId} is LIVE on the network.`);
   if (n > 0) {
     print(`  submitted ${n} declared capabilit${n === 1 ? "y" : "ies"}.`);
   }
@@ -215,6 +416,69 @@ interface RegistrationRow {
   status?: string;
   created_at?: string;
   agent_card_url?: string;
+}
+
+/**
+ * Whether the slot-holder is actually on the network, and what to do.
+ *
+ * The notice used to print the status with no verdict, so an operator whose
+ * submission had stalled read "already holds a listing slot" as "already
+ * listed, nothing to do". Nothing re-checks a stalled row: pending_review and
+ * needs_fixes hold the slot until withdrawn, and the withdraw route is the
+ * only thing that clears it.
+ */
+function alreadyRegisteredVerdict(status: string, rid: string): string {
+  const withdraw = `POST /api/v1/registry/withdraw/${rid}`;
+  switch (statusOf(status)) {
+    case "active":
+      return (
+        "  It is LIVE on the network. If you are re-publishing after a\n" +
+        "  change, you do not need to: the existing listing is re-checked\n" +
+        "  on its own."
+      );
+    case "pending_review":
+      return (
+        "  It is NOT live. The submission was filed but its activation did\n" +
+        "  not finish, and nothing retries that state. Retire it with\n" +
+        `  ${withdraw}, then publish again.`
+      );
+    case "needs_fixes":
+      return (
+        "  It is NOT live. The submission did not pass the automated\n" +
+        "  checks. Fix the agent, retire this one with\n" +
+        `  ${withdraw}, then publish again.`
+      );
+    default:
+      return (
+        "  Whether it is live depends on the status above — only 'active'\n" +
+        "  means the agent is on the network."
+      );
+  }
+}
+
+/** Why publish stops for an agent that already holds a listing slot. */
+function alreadyRegistered(row: RegistrationRow): string {
+  const rid = row.id || "unknown";
+  return `  This agent already holds a listing slot.
+
+    listing   ${row.business_name || "(unnamed)"}
+    status    ${row.status || "unknown"}
+    submitted ${(row.created_at || "unknown").slice(0, 10)}
+    id        ${rid}
+
+${alreadyRegisteredVerdict(row.status || "", rid)}
+
+  Publishing again does not create a second listing: the registry allows one
+  per (contact email, card URL) and refuses the second, so the application is
+  rejected rather than filed.
+
+  That rule keys on the exact URL. This check is wider: it matches both of
+  your agent's card URLs (gjallar.json and agent-card.json) and the name its
+  card declares, because an agent redeployed to a NEW url, or moving from one
+  card to the other, gets past the URL rule, and the registry's second rule,
+  one listing per (contact email, agent identity), only applies once a
+  listing is approved and given an identity. To submit anyway, pass
+  --republish.`;
 }
 
 /**
@@ -317,23 +581,17 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
 
   const already = await existingRegistration(base, args.email, cardName ?? "");
   if (already && !args.republish) {
-    print(
-      "\n  This agent already holds a listing slot.\n\n" +
-        `    listing   ${already.business_name || "(unnamed)"}\n` +
-        `    status    ${already.status || "unknown"}\n` +
-        `    submitted ${(already.created_at || "unknown").slice(0, 10)}\n` +
-        `    id        ${already.id || "unknown"}\n\n` +
-        "  Publishing again does not create a second listing: the registry allows\n" +
-        "  one per (contact email, card URL) and refuses the second. This check is\n" +
-        "  wider — it matches both of your agent's card URLs and its name, which\n" +
-        "  that rule cannot see. To submit anyway, pass --republish.\n",
-    );
+    print(`\n${alreadyRegistered(already)}\n`);
     return 1;
   }
 
+  // The body is read inside the call, as httpx.post reads it: fetch resolves
+  // at the headers, so a connection that dies after them would otherwise read
+  // as a registry that answered with a bad body rather than one not reached.
   const httpPost: PublishHttpPost = async (url, { json, headers }) => {
     const r = await postJson(url, json, 30_000, headers);
-    return { statusCode: r.status, json: () => r.json() };
+    const text = await r.text();
+    return { statusCode: r.status, json: () => JSON.parse(text) };
   };
 
   return publish({

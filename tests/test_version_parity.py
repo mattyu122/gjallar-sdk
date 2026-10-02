@@ -38,6 +38,14 @@ def test_typescript_version_constant_matches_pyproject():
 
 
 def test_changelog_leads_with_the_current_version():
+    """The newest released heading names the packaged version.
+
+    An ``## Unreleased`` section above it is work not yet given a number, so it
+    is skipped; a bump that forgets to rename it still fails here, because the
+    first numbered heading then names the previous version.
+    """
     head = (_ROOT / "CHANGELOG.md").read_text().splitlines()
-    heading = next(line for line in head if line.startswith("## "))
+    heading = next(
+        line for line in head if line.startswith("## ") and line.rstrip() != "## Unreleased"
+    )
     assert heading.split()[1] == _pyproject_version()

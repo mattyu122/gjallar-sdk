@@ -73,6 +73,14 @@ export function isDict(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Python truthiness — what `if value:` and `a or b` test: an empty object or
+ * array is falsy there, though truthy in JS. */
+export function pyTruthy(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length > 0;
+  if (isDict(value)) return Object.keys(value).length > 0;
+  return Boolean(value);
+}
+
 /** Python's `f"{type(exc).__name__}: {exc}"`, plus the fetch-failure `cause`
  * (Node buries the useful ECONNREFUSED under TypeError("fetch failed")). */
 export function excLabel(exc: unknown): string {

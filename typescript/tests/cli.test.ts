@@ -57,7 +57,9 @@ class Resp implements PublishHttpResponse {
 
   constructor(code = 200, body?: Record<string, unknown>) {
     this.statusCode = code;
-    this.body = body ?? { registration_id: "reg-1", status: "pending" };
+    // A live answer: status 'active' AND an agent_id. It names the row
+    // "registration_id" to keep the fallback publish reads it by covered.
+    this.body = body ?? { registration_id: "reg-1", status: "active", agent_id: "agent-1" };
   }
 
   json(): unknown {
@@ -91,7 +93,7 @@ describe("publish", () => {
       contact_email: "a@b.com",
       business_name: "Bella",
     });
-    expect(stdout()).toContain("published — registration reg-1 (pending).");
+    expect(stdout()).toContain("published — registration reg-1 is LIVE on the network.");
   });
 
   it("proceeds when no capabilities are declared", async () => {
@@ -256,7 +258,7 @@ describe("cmdPublish", () => {
         registryAuth.push(
           (init?.headers as Record<string, string> | undefined)?.["Authorization"],
         );
-        return new Response(JSON.stringify({ id: "reg-7", status: "pending" }), {
+        return new Response(JSON.stringify({ id: "reg-7", status: "active", agent_id: "a-7" }), {
           status: 201,
           headers: { "content-type": "application/json" },
         });
@@ -279,7 +281,7 @@ describe("cmdPublish", () => {
     ]);
     // The token must actually reach the wire, not just the type signature.
     expect(registryAuth).toEqual(["Bearer tok-e2e"]);
-    expect(stdout()).toContain("published — registration reg-7 (pending).");
+    expect(stdout()).toContain("published — registration reg-7 is LIVE on the network.");
     expect(stdout()).toContain("submitted 1 declared capability.");
   });
 
@@ -297,7 +299,7 @@ describe("cmdPublish", () => {
       }
       if (url === "http://api.internal/api/v1/registry/apply") {
         registered = true;
-        return new Response(JSON.stringify({ id: "reg-8", status: "pending" }), {
+        return new Response(JSON.stringify({ id: "reg-8", status: "active", agent_id: "a-8" }), {
           status: 201,
           headers: { "content-type": "application/json" },
         });
@@ -324,7 +326,7 @@ describe("cmdPublish", () => {
       }
       if (url === "http://api.internal/api/v1/registry/apply") {
         registered = true;
-        return new Response(JSON.stringify({ id: "reg-9", status: "pending" }), {
+        return new Response(JSON.stringify({ id: "reg-9", status: "active", agent_id: "a-9" }), {
           status: 201,
           headers: { "content-type": "application/json" },
         });

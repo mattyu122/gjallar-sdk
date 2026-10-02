@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased
+
+### npm `gjallar publish` reads the registry's answer the way pip does
+
+The npm CLI printed "published" and exited 0 for any HTTP 200 or 201 from
+`POST /api/v1/registry/apply`, whatever the body said. The pip CLI stopped
+doing that before 0.32.0; the npm one now matches it, with the same words.
+0.28.0's "Filed is not live" entry describes this as a change to
+`gjallar publish`, but it reached only the pip CLI until now.
+
+- **A 200 is not a filing.** The registry can answer 200 with an `error`
+  (a string, or an object of `message` / `details`) or a FastAPI `detail`.
+  That means nothing was written, so publish now says so in the registry's
+  own words and exits 1, and no longer prints an id that names no row. The
+  key's presence alone is not an error: it is read the way Python reads
+  `error or detail`, so an empty value is not a refusal.
+- **A 409 says why.** It printed `publish failed: HTTP 409`. It now prints
+  the registry's reason. A 409 with no readable body says the slot is held
+  without claiming the agent is live, since a stalled submission holds it
+  too.
+- **Filed is not live.** Only `status: "active"` with an `agent_id` means
+  the agent is on the network. A `pending_review` or `needs_fixes` reply now
+  says NOT live, lists the checks that failed, names the withdraw route that
+  clears the slot, and exits 1. A script or CI step that ran
+  `gjallar publish` and read exit 0 as "deployed" now fails on a stalled
+  submission instead of passing it.
+- **A body that is not JSON** is reported as an answer that confirms
+  nothing, rather than escaping as a `SyntaxError`. A connection that drops
+  after the headers but before the body is reported as the registry not
+  reached, as pip reports it, rather than as a registry that answered.
+- **The already-registered notice gives a verdict.** It printed the
+  listing's status with no reading of it. It now says whether that listing
+  is live, and for `pending_review` or `needs_fixes` how to clear it.
+
+The success line now reads `published — registration <id> is LIVE on the
+network.` (it was `published — registration <id> (<status>).`). Which card
+URL publish submits is unchanged.
+
 ## 0.32.0 — `gjallar publish` submits the standard A2A card (2026-10-02)
 
 Production's registry reads the standard A2A 1.0 card since gjallar-api's
