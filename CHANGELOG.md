@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.32.1 — npm `gjallar publish` reads the registry's answer the way pip does (2026-10-02)
 
-### npm `gjallar publish` reads the registry's answer the way pip does
+Only the npm CLI changes. The pip package is the same as 0.32.0; its version
+moves with npm's because the two are released together.
 
 The npm CLI printed "published" and exited 0 for any HTTP 200 or 201 from
 `POST /api/v1/registry/apply`, whatever the body said. The pip CLI stopped
