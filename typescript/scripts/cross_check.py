@@ -161,16 +161,26 @@ def main() -> int:
         )
 
         served = httpx.get(f"{base}/.well-known/agent-card.json", timeout=10)
-        check("node agent serves /.well-known/agent-card.json", served.status_code == 200,
-              f"status {served.status_code}")
+        check(
+            "node agent serves /.well-known/agent-card.json",
+            served.status_code == 200,
+            f"status {served.status_code}",
+        )
         a2a_card = served.json() if served.status_code == 200 else {}
         error = card_error(a2a_card)
         check("gjallar-api reads the node A2A card", error is None, str(error))
         legacy_view, a2a_view = project_card(node_card), project_card(a2a_card)
         differing = {
             field: (legacy_view.get(field), a2a_view.get(field))
-            for field in ("agent_id", "name", "description", "industry", "tags",
-                          "location", "endpoints")
+            for field in (
+                "agent_id",
+                "name",
+                "description",
+                "industry",
+                "tags",
+                "location",
+                "endpoints",
+            )
             if legacy_view.get(field) != a2a_view.get(field)
         }
         check("both node cards are one registry record", not differing, repr(differing)[:400])
@@ -183,9 +193,17 @@ def main() -> int:
         check("an SDK agent needs no stored invoke_url", override is None, repr(override))
         if hasattr(py_agent, "get_a2a_card"):
             py_a2a = py_agent.get_a2a_card(PROXY_BASE_URL)
-            check("node A2A card deep-equals the Python A2A card", a2a_card == py_a2a,
-                  repr({k: (py_a2a.get(k), a2a_card.get(k)) for k in set(py_a2a) | set(a2a_card)
-                        if py_a2a.get(k) != a2a_card.get(k)})[:400])
+            check(
+                "node A2A card deep-equals the Python A2A card",
+                a2a_card == py_a2a,
+                repr(
+                    {
+                        k: (py_a2a.get(k), a2a_card.get(k))
+                        for k in set(py_a2a) | set(a2a_card)
+                        if py_a2a.get(k) != a2a_card.get(k)
+                    }
+                )[:400],
+            )
         else:
             print("  · pinned wheel builds no A2A card: Python parity is dormant")
 
