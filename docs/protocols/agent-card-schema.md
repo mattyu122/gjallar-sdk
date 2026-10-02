@@ -15,9 +15,8 @@ GET https://<agent-host>/.well-known/agent-card.json     # standard A2A 1.0 card
 ```
 
 An agent needs only one of them to register. Production's registry reads the
-A2A card from the gjallar-api release that ships the profile; until
-that release is live, register with gjallar.json, which is what `gjallar
-publish` submits.
+A2A card since 2026-10-02, and from 0.32.0 `gjallar publish` submits it when
+the agent serves a complete one, falling back to gjallar.json otherwise.
 
 The card fetch doubles as the canonical liveness check — see [A2A Protocol](a2a-protocol.md). There is no separate `/health` route in the protocol.
 

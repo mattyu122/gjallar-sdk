@@ -35,8 +35,8 @@ nothing else (``a2a_wire.post_send_message``).
 5. HTTPS required for remote agents + card-origin matches invoke-origin
 6. The A2A discovery card (0.31.0): ``/.well-known/agent-card.json`` is
    served and carries every field A2A 1.0 requires. A WARN at worst, never a
-   FAIL — registration reads gjallar.json and does not need it
-   (``_verify_a2a_card``)
+   FAIL — ``gjallar publish`` submits this card when it passes and falls back
+   to gjallar.json when it does not (``_verify_a2a_card``, ``_card_choice``)
 7. Signature gate: one deliberately UNSIGNED send — a 401/403
    means the agent enforces the network's invocation proof (strict); a 200
    means it will answer anyone, which is a WARN pointing at
@@ -677,9 +677,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
             emit("PASS", N_ORIGIN, "")
 
     # --- 6. the A2A discovery card -----------------------------------------
-    # What a standard A2A client resolves the agent through. Registration
-    # does not need it, so a missing or incomplete one is a WARN, never a
-    # FAIL. Same budget as the gjallar.json fetch.
+    # What a standard A2A client resolves the agent through, and what publish
+    # submits when it passes. Registration falls back to gjallar.json, so a
+    # missing or incomplete one is a WARN, never a FAIL. Same budget as the
+    # gjallar.json fetch.
     a2a_status, a2a_detail = a2a_card_verdict(base, timeout=_CARD_FAIL_S + 1)
     emit(a2a_status, N_A2A_CARD, a2a_detail)
 
@@ -712,6 +713,6 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print_agent_not_running_hint(base, html_404_seen)
 
     if n_fail == 0 and card_body is not None:
-        print_ready_to_publish(base)
+        print_ready_to_publish(base, a2a_card_complete=a2a_status == "PASS")
 
     return 0 if n_fail == 0 else 1

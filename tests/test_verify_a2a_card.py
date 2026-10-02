@@ -2,9 +2,9 @@
 
 The agent should serve ``/.well-known/agent-card.json`` so standard A2A
 clients can find it, and the card should carry every field A2A 1.0 requires.
-Registration does not need that card (``gjallar publish`` still submits
-gjallar.json), so the check WARNs and never FAILs: a missing A2A card is worth
-a look, not a reason to stop.
+``gjallar publish`` submits that card when it passes and falls back to
+gjallar.json when it does not (0.32.0), so the check WARNs and never FAILs: a
+missing A2A card is worth a look, not a reason to stop.
 """
 
 from __future__ import annotations
@@ -198,6 +198,7 @@ def test_an_agent_serving_its_a2a_card_finds_no_problems(capsys):
 
     assert f"[PASS] {N_A2A_CARD}" in out
     assert "verify: no problems found · 8 ok, 0 failed" in out
+    assert f"      {BASE}{A2A_CARD_PATH}" in out.splitlines(), "publish submits this card"
     assert rc == 0
 
 
@@ -209,6 +210,7 @@ def test_a_missing_a2a_card_is_worth_a_look_and_never_a_failure(capsys):
     assert "404" in line
     assert "verify: worth a look · 7 ok, 1 worth a look, 0 failed" in out
     assert "  ready to publish" in out.splitlines()
+    assert f"      {BASE}/.well-known/gjallar.json" in out.splitlines(), "publish falls back"
     assert rc == 0
 
 
@@ -221,6 +223,7 @@ def test_an_incomplete_a2a_card_is_worth_a_look_and_names_the_problem(capsys):
     line = next(ln for ln in out.splitlines() if N_A2A_CARD in ln)
     assert line.strip().startswith("[WARN]")
     assert "skills" in line
+    assert f"      {BASE}/.well-known/gjallar.json" in out.splitlines(), "publish falls back"
     assert rc == 0
 
 

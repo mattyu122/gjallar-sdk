@@ -73,7 +73,7 @@ describe("no-capabilities hint", () => {
 
   it("is what the warning actually prints", async () => {
     await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: [],
@@ -90,7 +90,7 @@ describe("publish — signature-gate warning", () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     const posted: string[] = [];
     const rc = await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: [{ id: "book" }],
@@ -118,7 +118,7 @@ describe("publish — signature-gate warning", () => {
     async (status) => {
       vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
       const rc = await publish({
-        base: "https://bella.example.com",
+        cardUrl: "https://bella.example.com/.well-known/agent-card.json",
         contactEmail: "a@b.com",
         businessName: "Bella",
         declaredCapabilities: [{ id: "book" }],
@@ -134,7 +134,7 @@ describe("publish — signature-gate warning", () => {
   it("prints the gate warning after the no-capabilities one", async () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: [],
@@ -239,9 +239,11 @@ describe("cmdPublish — end to end with a deployed agent", () => {
 });
 
 // --- publishing the same agent twice ---------------------------------------
-// The registry has no uniqueness rule: an operator who published, then
-// published again, ended up with two live listings for one service — one of
-// them named after its own URL, because businessName defaulted to args.url.
+// This pre-check began as the only defence: an operator who published, then
+// published again, ended up with two live listings for one service. Migration
+// 00067 then made the registry refuse a second listing per (contact email,
+// card URL); the pre-check still matches the agent's other card URL and its
+// name, which that rule cannot see.
 
 describe("duplicate publication", () => {
   it("refuses to publish an agent that is already registered", async () => {

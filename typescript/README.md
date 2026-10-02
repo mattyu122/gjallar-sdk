@@ -345,10 +345,12 @@ This POSTs `{agent_card_url, contact_email, business_name}` to
 `<api base>/api/v1/registry/apply`, and the registry fetches your card and
 returns a registration id.
 
-It submits `/.well-known/gjallar.json`. The registry also reads the standard
-A2A card at `/.well-known/agent-card.json` once production runs the
-gjallar-api release that adds it; until then the A2A card serves standard A2A
-clients, and `publish` keeps submitting gjallar.json.
+From 0.32.0 it submits the standard A2A card at
+`/.well-known/agent-card.json` when your agent serves a complete one (every
+SDK agent from 0.31.0 that declares a capability does), and `/.well-known/gjallar.json` otherwise, so a
+newer CLI still publishes an agent running an older SDK. `gjallar verify`'s
+"ready to publish" footer names the same URL. The registry reads either card
+(production since 2026-10-02) and makes one record of both.
 
 The API base resolves as: `GJALLAR_API_BASE` (explicit URL, wins everything) →
 `GJALLAR_ENV=development` (`http://localhost:8000`) → `https://api.gjallarai.com`

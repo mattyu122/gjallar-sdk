@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.32.0 — `gjallar publish` submits the standard A2A card (2026-10-02)
+
+Production's registry reads the standard A2A 1.0 card since gjallar-api's
+release on 2026-10-02, so `gjallar publish` (pip and npm) now submits
+`/.well-known/agent-card.json` instead of `/.well-known/gjallar.json` when the
+agent serves a complete one. Every SDK agent from 0.31.0 that declares a
+capability does; one that declares none serves `skills: []`, which is
+incomplete, and gets gjallar.json.
+
+**It falls back to gjallar.json** when the A2A card is missing, unreadable or
+incomplete and gjallar.json is served. The CLI and the deployed agent are
+upgraded separately: without the fallback, this CLI pointed at an agent still
+running 0.30 would submit a card that agent does not serve, and registration
+would fail on a 404 the operator never caused. When neither card can be read,
+the A2A path is submitted and the registry's own fetch says what is wrong; the
+warning now names the URL being submitted.
+
+`gjallar verify`'s "ready to publish" footer names the same URL —
+agent-card.json when its A2A discovery card check passes, gjallar.json
+otherwise — so the two commands never point at different cards. The check
+itself is unchanged: a warning at worst, never a failure.
+
+The duplicate-listing pre-check matches a listing made with either card, so
+an agent published with gjallar.json before this release is still recognised
+as already listed rather than offered a second slot. When the registry cannot
+answer it, publish now says so in one line instead of carrying on silently:
+the registry's own one-listing-per-URL rule cannot see an agent re-published
+with its other card, so this check is the only one that fires before filing.
+
+The npm CLI no longer follows a redirect when it reads a card, for publish's
+choice and for verify's A2A discovery card check. The pip CLI never did, and
+neither does the registry's own fetch, so a card behind a redirect is one the
+registry cannot read — and the two CLIs used to pick different cards for it.
+
+For an A2A card, the capability count publish reports comes from `skills`.
+`capabilities` there is an object of protocol flags, not a list.
+
+Nothing changes for a running agent: both cards are still served, and
+gjallar.json stays until no registration references it.
+
 ## 0.31.0 — A2A 1.0 method names and a standard A2A card; `gjallar init` answers Gjallar's "can you do this?" without your tools (2026-10-02)
 
 0.30.0 made `eval_llm_from` and said that a handler which runs tools needs

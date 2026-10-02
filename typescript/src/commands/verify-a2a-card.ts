@@ -4,9 +4,10 @@
  *
  * Fetches `/.well-known/agent-card.json` and runs it through
  * `a2aCardProblems`. A card that is there, is JSON and carries every field A2A
- * 1.0 requires is a PASS. Anything else is a WARN, never a FAIL: registration
- * reads gjallar.json and does not need this card, so its absence costs the
- * agent standard A2A clients, not its place on the network.
+ * 1.0 requires is a PASS. Anything else is a WARN, never a FAIL: `gjallar
+ * publish` submits this card when it passes and falls back to gjallar.json
+ * when it does not, so its absence costs the agent standard A2A clients, not
+ * its place on the network.
  *
  * The name must never contain `agent card loads`: `cmdVerify` finds a failed
  * gjallar.json fetch by that substring.
@@ -26,8 +27,12 @@ export type CardGet = (
   timeoutMs: number,
 ) => Promise<{ status: number; text(): Promise<string> }>;
 
-// `fetch` is looked up at call time, so a stubbed global is the one used.
-const fetchGet: CardGet = (url, timeoutMs) => fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+// `fetch` is looked up at call time, so a stubbed global is the one used. A
+// redirect is answered as the 3xx it is: httpx does not follow one either, and
+// neither does the registry's own card fetch, so a card behind a redirect is
+// one it cannot read — and the two CLIs must pick the same card.
+const fetchGet: CardGet = (url, timeoutMs) =>
+  fetch(url, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
 
 export interface A2ACardVerdictOptions {
   /** The caller's card budget, so both cards get the same one. */

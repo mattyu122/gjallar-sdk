@@ -22,6 +22,10 @@ Publish now does what it says: it submits what the agent declares. The
 capabilities on the card are the operator's claim, presented to people as the
 operator's claim, and they decide. An agent that misbehaves is demoted off the
 network afterwards — enforcement is post-hoc, on the network's own evidence.
+
+Which card it submits, as of 0.32.0: the standard A2A card at
+``/.well-known/agent-card.json`` when the agent serves a complete one, else
+gjallar.json — ``gjallar._card_choice`` has the rule and why it falls back.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from gjallar._api_base import _api_base
+from gjallar._card_choice import card_urls, choose_card
 from gjallar._verify_cmd import (
     UNSIGNED_ACCEPTED_HINT,
     _is_localhost,
@@ -67,9 +72,9 @@ _UNSIGNED_ACCEPTED_WARNING = f"""  warning: {UNSIGNED_ACCEPTED_HINT}.
 
 _UNREADABLE_CARD_WARNING = """  warning: could not read your card to check what it declares ({reason}).
 
-  Publishing continues — the registry fetches the card itself and will tell
-  you if it cannot reach it. If registration comes back needing fixes, start
-  by confirming the card is served at the URL above."""
+  Publishing continues with {url} — the registry fetches the card itself and
+  will tell you if it cannot reach it. If registration comes back needing
+  fixes, start by confirming a card is served at that URL."""
 
 
 def _unreachable_help(api_base: str, exc: Exception) -> str:
@@ -283,17 +288,18 @@ def _not_live_message(data: dict, rid: str, status: str, api_base: str) -> str:
 
 def publish(
     *,
-    base: str,
+    card_url: str,
     contact_email: str,
     business_name: str,
     http_post: Callable[..., object],
     declared_capabilities: list | None = None,
     unsigned_probe_status: int | None = None,
 ) -> int:
-    """Register the agent at ``base`` with the Gjallar registry.
+    """Register the agent whose card is at ``card_url`` with the registry.
 
-    ``http_post(url, json=..., headers=...)`` is injected so this is
-    unit-testable without a network.
+    ``card_url`` is submitted exactly as given; ``cmd_publish`` passes the
+    card :func:`choose_card` picked. ``http_post(url, json=..., headers=...)``
+    is injected so this is unit-testable without a network.
 
     ``declared_capabilities`` is what the agent's card says it can do, read by
     the caller. An empty list earns a WARNING and publishing proceeds — an
@@ -307,14 +313,13 @@ def publish(
     (a rejection, an unreachable agent, or ``None`` when the caller skipped
     the probe) says nothing publish needs to repeat.
     """
-    base = base.rstrip("/")
     if declared_capabilities is not None and not declared_capabilities:
         print(f"\n{_NO_CAPABILITIES_WARNING}\n")
     if unsigned_probe_status == 200:
         print(f"\n{_UNSIGNED_ACCEPTED_WARNING}\n")
 
     payload = {
-        "agent_card_url": f"{base}/.well-known/gjallar.json",
+        "agent_card_url": card_url,
         "contact_email": contact_email,
         "business_name": business_name,
     }
@@ -377,44 +382,6 @@ def publish(
     return 0
 
 
-def _read_declared_capabilities(base: str) -> tuple[list | None, str]:
-    """The capability list alone, for callers that want only that."""
-    card, reason = _read_card(base)
-    return (None if card is None else card.get("capabilities")), reason
-
-
-def _read_card(base: str) -> tuple[dict | None, str]:
-    """Read the agent's own card.
-
-    Returns ``(card, reason)`` — ``(None, reason)`` when it could not be read.
-    Deliberately reads the CARD rather than importing the
-    operator's Python module: the card is the artifact the registry will
-    actually fetch, and reading it works identically for an agent written in
-    any language.
-    """
-    import httpx
-
-    try:
-        resp = httpx.get(f"{base}/.well-known/gjallar.json", timeout=10)
-    except httpx.HTTPError as exc:
-        return None, f"{type(exc).__name__}: {exc}"
-    if resp.status_code != 200:
-        return None, f"HTTP {resp.status_code}"
-    try:
-        card = resp.json()
-    except ValueError as exc:
-        return None, f"invalid JSON: {exc}"
-    if not isinstance(card, dict):
-        return None, "card is not a JSON object"
-    caps = card.get("capabilities")
-    if caps is None:
-        # A card with no capability list is readable; the list is empty.
-        return {**card, "capabilities": []}, ""
-    if not isinstance(caps, list):
-        return None, "card 'capabilities' is not a list"
-    return card, ""
-
-
 def _unsigned_probe_status(base: str) -> int | None:
     """Ask a deployed agent whether it accepts an unsigned call.
 
@@ -443,11 +410,19 @@ _ALREADY_REGISTERED = """  This agent already holds a listing slot.
   per (contact email, card URL) and refuses the second, so the application is
   rejected rather than filed.
 
-  That rule keys on the URL. This check is wider — it matches the name your
-  card declares as well — because an agent redeployed to a NEW url gets past
-  the URL rule, and the registry's second rule, one listing per (contact
-  email, agent identity), only applies once a listing is approved and given
-  an identity. To submit anyway, pass --republish."""
+  That rule keys on the exact URL. This check is wider: it matches both of
+  your agent's card URLs (gjallar.json and agent-card.json) and the name its
+  card declares, because an agent redeployed to a NEW url, or moving from one
+  card to the other, gets past the URL rule, and the registry's second rule,
+  one listing per (contact email, agent identity), only applies once a
+  listing is approved and given an identity. To submit anyway, pass
+  --republish."""
+
+_PRECHECK_UNAVAILABLE = """  note: could not check whether this agent is already listed ({reason}).
+
+  Publishing continues. If it already holds a listing, made with either of
+  its card URLs, this submission may be filed without going live — check the
+  status it reports below."""
 
 
 def _already_registered_verdict(status: str, rid: str) -> str:
@@ -495,8 +470,10 @@ def existing_registration(
 ) -> dict | None:
     """This caller's own live listing for THIS AGENT, or ``None``.
 
-    Matched on the card URL, and — when the card names the agent — on that name
-    as well. The URL alone is not the agent: redeploying moves it (App Runner
+    Matched on the card URL — either of the agent's two, since a listing made
+    with gjallar.json before 0.32.0 is this agent as much as one made with
+    agent-card.json — and, when the card names the agent, on that name as
+    well. The URL alone is not the agent: redeploying moves it (App Runner
     mints a fresh random hostname every time), and a URL-only rule would let
     the same agent be listed twice at two addresses. The name IS the identity
     the network already uses; the SDK derives agent_id as a uuid5 over it, so
@@ -507,14 +484,18 @@ def existing_registration(
 
     Never raises and never blocks on its own failure: an unreachable registry
     or a missing token means "cannot tell", and refusing to publish because a
-    PRE-CHECK failed would be worse than the duplicate it guards against.
+    PRE-CHECK failed would be worse than the duplicate it guards against. A
+    registry that could not answer is said in one line, though: since 0.32.0
+    the registry's own URL rule no longer catches an agent re-published with
+    its other card, so this check is the only one that fires before filing.
+    A missing token says nothing, because publish refuses on it anyway.
     """
     import httpx
 
     headers = _auth_headers()
     if headers is None:
         return None
-    card_url = f"{base.rstrip('/')}/.well-known/gjallar.json"
+    own_urls = card_urls(base)
     get = http_get or httpx.get
     try:
         resp = get(
@@ -523,23 +504,24 @@ def existing_registration(
             headers=headers,
             timeout=15,
         )
-    except Exception:  # noqa: BLE001 — a failed pre-check must not stop a publish
-        return None
-    if getattr(resp, "status_code", 0) != 200:
-        return None
+    except Exception as exc:  # noqa: BLE001 — a failed pre-check must not stop a publish
+        return _precheck_unavailable(type(exc).__name__)
+    status = getattr(resp, "status_code", 0)
+    if status != 200:
+        return _precheck_unavailable(f"HTTP {status}")
     try:
         rows = resp.json()
     except ValueError:
-        return None
+        return _precheck_unavailable("unreadable answer")
     if not isinstance(rows, list):
-        return None
+        return _precheck_unavailable("unexpected answer")
     wanted_name = agent_name.strip().casefold()
     for row in rows:
         if not isinstance(row, dict):
             continue
         if (row.get("status") or "").strip().lower() in _SUPERSEDED_STATUSES:
             continue
-        same_url = (row.get("agent_card_url") or "").rstrip("/") == card_url
+        same_url = (row.get("agent_card_url") or "").rstrip("/") in own_urls
         same_agent = bool(wanted_name) and (
             (row.get("business_name") or "").strip().casefold() == wanted_name
         )
@@ -548,15 +530,22 @@ def existing_registration(
     return None
 
 
+def _precheck_unavailable(reason: str) -> None:
+    """Say the duplicate pre-check could not run, and carry on."""
+    print(f"\n{_PRECHECK_UNAVAILABLE.format(reason=reason)}\n")
+    return None
+
+
 def cmd_publish(args) -> int:
     """CLI entry: read what the agent declares, then register it."""
     import httpx
 
     base = args.url.rstrip("/")
-    card, reason = _read_card(base)
-    capabilities = None if card is None else card.get("capabilities")
-    if capabilities is None:
-        print(f"\n{_UNREADABLE_CARD_WARNING.format(reason=reason)}\n")
+    chosen = choose_card(base)
+    card = chosen.card
+    if chosen.capabilities is None:
+        warning = _UNREADABLE_CARD_WARNING.format(reason=chosen.reason, url=chosen.url)
+        print(f"\n{warning}\n")
 
     already = existing_registration(
         base, args.email, agent_name=str((card or {}).get("name") or "")
@@ -579,13 +568,13 @@ def cmd_publish(args) -> int:
         return 1
 
     return publish(
-        base=base,
+        card_url=chosen.url,
         contact_email=args.email,
         # The card already names the agent. Defaulting to the URL is how a
         # listing ends up called "https://mzk4ziss6a.us-east-1.awsapprunner.com"
         # in a directory customers read.
         business_name=args.business or (card or {}).get("name") or args.url,
-        declared_capabilities=capabilities,
+        declared_capabilities=chosen.capabilities,
         unsigned_probe_status=_unsigned_probe_status(base),
         http_post=lambda url, json, headers: httpx.post(
             url,

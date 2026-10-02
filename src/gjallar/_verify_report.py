@@ -11,6 +11,7 @@ from __future__ import annotations
 import shlex
 
 from gjallar import _urls
+from gjallar._card_choice import card_url
 
 
 def summary_line(results: list[tuple[str, str, str]]) -> str:
@@ -101,18 +102,18 @@ def print_agent_not_running_hint(base: str, html_404_seen: list[bool]) -> None:
         print(f"          sleep 2 && gjallar verify {base_q}")
 
 
-def print_ready_to_publish(base: str) -> None:
+def print_ready_to_publish(base: str, *, a2a_card_complete: bool) -> None:
     """Hand back the card URL in the shape the publish form wants, and the
     base URL the publish command wants.
 
-    Still gjallar.json, not the A2A card: production's registry reads A2A
-    cards only once gjallar-api ships Gjallar Card Profile v1.
+    The card URL is the one ``gjallar publish`` would submit: the standard A2A
+    card when check 6 passed, gjallar.json otherwise (``_card_choice``).
     """
     print()
     print("  ready to publish")
     print()
     print("    paste this card URL at https://gjallarai.com/connect")
-    print(f"      {base}/.well-known/gjallar.json")
+    print(f"      {card_url(base, a2a_card_complete=a2a_card_complete)}")
     print()
     print("    or from this terminal — note this puts you live:")
     print(f"      gjallar publish {shlex.quote(base)} --email you@example.com")

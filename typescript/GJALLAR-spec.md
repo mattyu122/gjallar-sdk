@@ -231,9 +231,10 @@ Profile v1.
   plus `skills` means an A2A card. A card with a top-level `url` and no
   `supportedInterfaces` is an A2A 0.3 card and is refused by name, because
   Gjallar speaks A2A 1.0 only and could not call that agent anyway.
-- **Production reads A2A cards only from the gjallar-api release that ships
-  the profile**. Until that release is live, register with
-  gjallar.json. That is why `gjallar publish` still submits it.
+- **Production reads A2A cards since 2026-10-02.** From 0.32.0 `gjallar
+  publish` submits the A2A card when the agent serves a complete one, and
+  gjallar.json otherwise, so a newer CLI still publishes an agent running an
+  SDK older than 0.31.0.
 - **Both SDKs serve both cards** (0.31.0), built from one config. The A2A
   card is derived from the gjallar card, so its interface URL is always the
   gjallar card's `endpoints.invoke`. An SDK agent therefore answers three
@@ -800,7 +801,7 @@ This runs seven probes:
    must match `endpoints.invoke` origin
 6. **A2A discovery card** — `GET /.well-known/agent-card.json` returns a
    card carrying every field A2A 1.0 requires. Missing or incomplete is a
-   warning, never a failure: registration reads gjallar.json
+   warning, never a failure: `gjallar publish` then submits gjallar.json
 7. **Signature gate** — an unsigned send: a 401/403 naming the
    missing proof means the agent enforces signed calls; a 200 means anyone
    can call it, reported as a warning

@@ -22,8 +22,9 @@
  *  5. HTTPS + card origin
  *  6. the A2A discovery card (0.31.0): `/.well-known/agent-card.json` is
  *     served and carries every field A2A 1.0 requires. A WARN at worst, never
- *     a FAIL — registration reads gjallar.json and does not need it
- *     (`verify-a2a-card.ts`)
+ *     a FAIL — `gjallar publish` submits this card when it passes and falls
+ *     back to gjallar.json when it does not (`verify-a2a-card.ts`,
+ *     `card-choice.ts`)
  *  7. the signature gate — one deliberately UNSIGNED message: a 401/403
  *     whose body names `missing_proof` means the agent enforces the network's
  *     invocation proof (strict); the same status without that reason is
@@ -685,8 +686,9 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   probeTransportAndOrigin(base, cardBody, ctx);
 
   // Probe 6 — the A2A discovery card: what a standard A2A client resolves the
-  // agent through. Registration does not need it, so a missing or incomplete
-  // one is a WARN, never a FAIL. Same budget as the gjallar.json fetch.
+  // agent through, and what publish submits when it passes. Registration falls
+  // back to gjallar.json, so a missing or incomplete one is a WARN, never a
+  // FAIL. Same budget as the gjallar.json fetch.
   const [a2aStatus, a2aDetail] = await a2aCardVerdict(base, { timeoutMs: (CARD_FAIL_S + 1) * 1000 });
   emit(a2aStatus, N_A2A_CARD, a2aDetail);
 
@@ -709,6 +711,6 @@ export async function cmdVerify(args: VerifyArgs): Promise<number> {
   const replyFailed = results.some(([s, name]) => s === "FAIL" && name === N_REPLY);
   if (cardFailed && replyFailed) printAgentNotRunningHint(base, html404Seen);
   const failed = results.some(([s]) => s === "FAIL");
-  if (!failed && cardBody !== null) printReadyToPublish(base);
+  if (!failed && cardBody !== null) printReadyToPublish(base, a2aStatus === "PASS");
   return failed ? 1 : 0;
 }

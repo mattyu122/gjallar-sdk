@@ -52,12 +52,24 @@ def _signed_out(monkeypatch) -> None:
 _CAPS = [{"id": "book", "name": "Book"}]
 
 
+def _chosen(card: dict):
+    """What choose_card returns for an agent serving ``card`` as gjallar.json."""
+    from gjallar._card_choice import ChosenCard
+
+    return ChosenCard(
+        url="https://bella.example.com/.well-known/gjallar.json",
+        card=card,
+        capabilities=card.get("capabilities"),
+        reason="",
+    )
+
+
 def test_publish_registers_the_declared_capabilities(monkeypatch):
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com/",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -68,7 +80,7 @@ def test_publish_registers_the_declared_capabilities(monkeypatch):
     assert url == "https://api.gjallar.test/api/v1/registry/apply"
     assert headers == {"Authorization": "Bearer tok-123"}
     assert body == {
-        "agent_card_url": "https://bella.example.com/.well-known/gjallar.json",
+        "agent_card_url": "https://bella.example.com/.well-known/agent-card.json",
         "contact_email": "a@b.com",
         "business_name": "Bella",
     }
@@ -85,7 +97,7 @@ def test_publish_proceeds_when_no_capabilities_are_declared(monkeypatch, capsys)
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=[],
@@ -104,7 +116,7 @@ def test_publish_output_never_claims_anything_is_verified(monkeypatch, capsys):
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -122,7 +134,7 @@ def test_publish_without_a_token_never_reaches_the_network(monkeypatch):
     _signed_out(monkeypatch)
     posted = []
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -136,7 +148,7 @@ def test_publish_reports_a_rejected_token_distinctly(monkeypatch):
     """An expired token must not read as "your agent is broken"."""
     _signed_in(monkeypatch, "stale")
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -150,7 +162,7 @@ def test_publish_returns_1_on_http_error(monkeypatch):
     # reaches the HTTP branch it is named for.
     _signed_in(monkeypatch, "tok-123")
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -194,7 +206,7 @@ def _publish_against(monkeypatch, resp) -> int:
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     return publish(
-        base="https://mzk4ziss6a.us-east-1.awsapprunner.com",
+        card_url="https://mzk4ziss6a.us-east-1.awsapprunner.com/.well-known/agent-card.json",
         contact_email="www.yukawai@gmail.com",
         business_name="LongbridgeStock",
         declared_capabilities=_CAPS,
@@ -419,7 +431,7 @@ def test_publish_uses_the_shared_resolver_not_a_private_copy(monkeypatch):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -434,7 +446,7 @@ def test_publish_defaults_to_production(monkeypatch):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -454,7 +466,7 @@ def test_unreachable_registry_names_the_resolved_url_not_a_traceback(
         raise httpx.ConnectError("Connection refused")
 
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -477,7 +489,7 @@ def test_a_non_transport_error_is_not_swallowed(monkeypatch):
 
     with pytest.raises(ValueError):
         publish(
-            base="https://bella.example.com",
+            card_url="https://bella.example.com/.well-known/agent-card.json",
             contact_email="a@b.com",
             business_name="Bella",
             declared_capabilities=_CAPS,
@@ -532,7 +544,7 @@ def test_publish_warns_when_unsigned_call_is_accepted(monkeypatch, capsys):
     _signed_in(monkeypatch, "tok-123")
     posted = []
     rc = publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -556,7 +568,7 @@ def test_publish_is_silent_about_the_gate_unless_unsigned_is_accepted(
     monkeypatch.setenv("GJALLAR_API_BASE", "https://api.gjallar.test")
     _signed_in(monkeypatch, "tok-123")
     publish(
-        base="https://bella.example.com",
+        card_url="https://bella.example.com/.well-known/agent-card.json",
         contact_email="a@b.com",
         business_name="Bella",
         declared_capabilities=_CAPS,
@@ -595,8 +607,8 @@ def test_cmd_publish_threads_the_probe_status_into_publish(monkeypatch):
 
     monkeypatch.setattr(
         _publish_cmd,
-        "_read_card",
-        lambda base: ({"name": "Bella", "capabilities": _CAPS}, ""),
+        "choose_card",
+        lambda base: _chosen({"name": "Bella", "capabilities": _CAPS}),
     )
     monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: None)
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 200)
@@ -633,7 +645,7 @@ def _args(**kw):
 def test_publishing_an_already_registered_agent_is_refused(monkeypatch, capsys):
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "choose_card", lambda base: _chosen({"name": "Bella"}))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(
         _publish_cmd,
@@ -664,7 +676,7 @@ def test_republish_submits_anyway_and_lets_the_registry_answer(monkeypatch):
     """
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "choose_card", lambda base: _chosen({"name": "Bella"}))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(
         _publish_cmd, "existing_registration", lambda base, email, **kw: {"id": "reg-1"}
@@ -682,7 +694,7 @@ def test_the_already_registered_notice_does_not_promise_a_second_listing(monkeyp
     uniq_agent_registrations_live, so the advice was the opposite of true."""
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "choose_card", lambda base: _chosen({"name": "Bella"}))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(
         _publish_cmd,
@@ -710,7 +722,7 @@ def test_a_stalled_slot_holder_is_not_described_as_on_the_network(
     """
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "choose_card", lambda base: _chosen({"name": "Bella"}))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(
         _publish_cmd,
@@ -730,7 +742,7 @@ def test_a_stalled_slot_holder_is_not_described_as_on_the_network(
 def test_a_needs_fixes_slot_holder_says_the_checks_failed(monkeypatch, capsys):
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "Bella"}, ""))
+    monkeypatch.setattr(_publish_cmd, "choose_card", lambda base: _chosen({"name": "Bella"}))
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(
         _publish_cmd,
@@ -750,7 +762,9 @@ def test_the_listing_is_named_from_the_card_not_the_url(monkeypatch):
     """A directory customers read should not list an agent as a hostname."""
     from gjallar import _publish_cmd
 
-    monkeypatch.setattr(_publish_cmd, "_read_card", lambda base: ({"name": "LongbridgeStock"}, ""))
+    monkeypatch.setattr(
+        _publish_cmd, "choose_card", lambda base: _chosen({"name": "LongbridgeStock"})
+    )
     monkeypatch.setattr(_publish_cmd, "probe_unsigned_send", lambda base: 401)
     monkeypatch.setattr(_publish_cmd, "existing_registration", lambda base, email, **kw: None)
     sent = {}

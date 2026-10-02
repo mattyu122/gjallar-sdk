@@ -247,7 +247,7 @@ same card URL.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `agent_card_url` | string | Yes | URL of your `/.well-known/gjallar.json` |
+| `agent_card_url` | string | Yes | URL of your card: `/.well-known/agent-card.json` (standard A2A 1.0, what `gjallar publish` submits from 0.32.0 when it is complete) or `/.well-known/gjallar.json` |
 | `contact_email` | string | Yes | Operator contact email (`--email`) |
 | `business_name` | string | No  | Auto-extracted from card if omitted (`--business`) |
 
@@ -315,8 +315,10 @@ capability claims are true.
 
 ### Check 1 — Card fetch + liveness
 
-- `GET /.well-known/gjallar.json` returns HTTP 200 with valid JSON
-- Card has `name`, `agent_id`, and `gjallar: "1.0"`
+- `GET` on the submitted card URL returns HTTP 200 with valid JSON
+- A gjallar.json card has `name`, `agent_id`, and `gjallar: "1.0"`; an A2A
+  card has `supportedInterfaces` and `skills` (see
+  [Gjallar Card Profile](../protocols/agent-card-schema.md#the-a2a-card-gjallar-card-profile-v1))
 - A successful card fetch is the canonical liveness signal — no separate `/health` endpoint required
 - Timeout: 10s
 
@@ -497,11 +499,15 @@ wherever that schedule has not been created.
 
 ### "Card URL returned HTTP 404"
 
-Your `/.well-known/gjallar.json` is not reachable. Verify:
+The card URL you submitted is not reachable. Verify:
 
 - The URL is publicly accessible (not behind auth or a VPN)
 - HTTPS certificate is valid
-- The path is exactly `/.well-known/gjallar.json`
+- The path is exactly `/.well-known/agent-card.json` or `/.well-known/gjallar.json`.
+  An agent on an SDK older than 0.31.0 serves only gjallar.json; `gjallar
+  publish` picks the one your agent serves
+- The card is served directly, not behind a redirect: the registry does not
+  follow one
 
 ### "Agent card missing 'agent_id' field"
 

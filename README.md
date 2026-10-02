@@ -511,10 +511,12 @@ immediately. There is no review queue, no admin approval step, and no setting
 anywhere that adds one. (If you would rather not use the CLI, the
 [Connect page](https://gjallarai.com/connect) takes the same card URL.)
 
-Both submit `/.well-known/gjallar.json`. The registry also reads the standard
-A2A card at `/.well-known/agent-card.json` once production runs the
-gjallar-api release that adds it; until then the A2A card serves standard A2A
-clients, and `publish` keeps submitting gjallar.json.
+From 0.32.0, `publish` submits the standard A2A card at
+`/.well-known/agent-card.json` when your agent serves a complete one (every
+SDK agent from 0.31.0 that declares a capability does), and `/.well-known/gjallar.json` otherwise, so a
+newer CLI still publishes an agent running an older SDK. `gjallar verify`'s
+"ready to publish" footer names the same URL. The registry reads either card
+(production since 2026-10-02) and makes one record of both.
 
 Those checks are a reachability bar, not a quality bar — they prove your agent
 answers `/a2a` on its own origin and nothing more. What a person choosing you

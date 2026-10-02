@@ -7,6 +7,7 @@
  */
 
 import { print, shellQuote, urlPort } from "../cli-shared.js";
+import { cardUrl } from "./card-choice.js";
 
 /** One check's outcome, as it was printed. */
 export type CheckResult = [status: string, name: string, detail: string];
@@ -89,13 +90,15 @@ export function printAgentNotRunningHint(base: string, html404Seen: readonly boo
 }
 
 /** Hand back the card URL in the shape the publish form wants, and the base
- * URL the publish command wants. */
-export function printReadyToPublish(base: string): void {
+ * URL the publish command wants. The card URL is the one `gjallar publish`
+ * would submit: the standard A2A card when check 6 passed, gjallar.json
+ * otherwise (`card-choice.ts`). */
+export function printReadyToPublish(base: string, a2aCardComplete: boolean): void {
   print();
   print("  ready to publish");
   print();
   print("    paste this card URL at https://gjallarai.com/connect");
-  print(`      ${base}/.well-known/gjallar.json`);
+  print(`      ${cardUrl(base, a2aCardComplete)}`);
   print();
   print("    or from this terminal — note this puts you live:");
   print(`      gjallar publish ${shellQuote(base)} --email you@example.com`);

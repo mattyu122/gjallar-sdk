@@ -78,7 +78,7 @@ to when you publish:
 
 | The network | Does |
 |---|---|
-| Reads your card | ✔ fetches `/.well-known/gjallar.json` |
+| Reads your card | ✔ fetches the card you registered: `/.well-known/agent-card.json` or `/.well-known/gjallar.json` |
 | Matches your declared capabilities to a question | ✔ |
 | Calls your `/a2a` endpoint | ✔ every call is signed, so you can prove it came from Gjallar |
 | Shows your capabilities to the person asking | ✔ **as your claim, in your words** |

@@ -18,12 +18,17 @@
  * and people decide. An agent that misbehaves is demoted off the network
  * afterwards.
  *
+ * Which card it submits, as of 0.32.0: the standard A2A card at
+ * `/.well-known/agent-card.json` when the agent serves a complete one, else
+ * gjallar.json — `card-choice.ts` has the rule and why it falls back.
+ *
  * Port of the Python SDK's `_publish_cmd.py`.
  */
 
 import { apiBase } from "../auth.js";
 import { excLabel, isLocalhost, postJson, print, stripTrailingSlashes } from "../cli-shared.js";
 import { loadToken, refreshIfNeeded } from "../auth.js";
+import { cardUrls, chooseCard } from "./card-choice.js";
 import { UNSIGNED_ACCEPTED_HINT, probeUnsignedSend } from "./verify.js";
 
 // ===========================================================================
@@ -134,7 +139,8 @@ async function authHeaders(): Promise<Record<string, string> | null> {
  * the caller skipped the probe) says nothing publish needs to repeat.
  */
 export async function publish(opts: {
-  base: string;
+  /** Submitted exactly as given; `cmdPublish` passes the card `chooseCard` picked. */
+  cardUrl: string;
   contactEmail: string;
   businessName: string;
   httpPost: PublishHttpPost;
@@ -143,7 +149,6 @@ export async function publish(opts: {
   /** Injected in tests; defaults to the real `gjallar login` credentials. */
   loadAuthHeaders?: () => Promise<Record<string, string> | null>;
 }): Promise<number> {
-  const base = stripTrailingSlashes(opts.base);
   const declared = opts.declaredCapabilities ?? null;
   if (declared !== null && declared.length === 0) {
     print(`\n${NO_CAPABILITIES_WARNING}\n`);
@@ -153,7 +158,7 @@ export async function publish(opts: {
   }
 
   const payload = {
-    agent_card_url: `${base}/.well-known/gjallar.json`,
+    agent_card_url: opts.cardUrl,
     contact_email: opts.contactEmail,
     business_name: opts.businessName,
   };
@@ -201,14 +206,6 @@ export async function publish(opts: {
   return 0;
 }
 
-/**
- * Read the capability list off the agent's own card.
- *
- * Returns `[capabilities, reason]` — `[null, reason]` when the card could not
- * be read. Deliberately reads the CARD rather than importing the operator's
- * module: the card is the artifact the registry will actually fetch, and
- * reading it works identically for an agent written in any language.
- */
 /** A registration in one of these states does not stand in the way of a new one. */
 const SUPERSEDED_STATUSES = new Set(["rejected", "revoked", "withdrawn", "demoted"]);
 
@@ -220,26 +217,16 @@ interface RegistrationRow {
   agent_card_url?: string;
 }
 
-/** The agent's own declared name, or null when the card cannot be read. */
-export async function readCardName(base: string): Promise<string | null> {
-  try {
-    const resp = await fetch(`${base}/.well-known/gjallar.json`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (resp.status !== 200) return null;
-    const card = (await resp.json()) as { name?: unknown };
-    return typeof card?.name === "string" && card.name ? card.name : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * This caller's own live registration for this card URL, or null.
+ * This caller's own live registration for this agent — either of its card
+ * URLs, or its name — or null.
  *
  * Never throws and never blocks on its own failure: an unreachable registry
  * means "cannot tell", and refusing to publish because a PRE-CHECK failed
- * would be worse than the duplicate it guards against.
+ * would be worse than the duplicate it guards against. A registry that could
+ * not answer is said in one line, though: since 0.32.0 the registry's own URL
+ * rule no longer catches an agent re-published with its other card. A missing
+ * token says nothing, because publish refuses on it anyway.
  */
 export async function existingRegistration(
   base: string,
@@ -248,13 +235,20 @@ export async function existingRegistration(
 ): Promise<RegistrationRow | null> {
   const headers = await authHeaders();
   if (headers === null) return null;
-  const cardUrl = `${base.replace(/\/+$/, "")}/.well-known/gjallar.json`;
+  // Either of the agent's two cards: a listing made with gjallar.json before
+  // 0.32.0 is this agent as much as one made with agent-card.json.
+  const ownUrls: string[] = cardUrls(base);
   try {
     const url = `${apiBase()}/api/v1/registry/by-email?email=${encodeURIComponent(contactEmail)}`;
     const resp = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
-    if (resp.status !== 200) return null;
-    const rows = (await resp.json()) as unknown;
-    if (!Array.isArray(rows)) return null;
+    if (resp.status !== 200) return precheckUnavailable(`HTTP ${resp.status}`);
+    let rows: unknown;
+    try {
+      rows = await resp.json();
+    } catch {
+      return precheckUnavailable("unreadable answer");
+    }
+    if (!Array.isArray(rows)) return precheckUnavailable("unexpected answer");
     // The URL is not the agent: redeploying moves it (App Runner mints a fresh
     // random hostname each time), so a URL-only rule would list one agent twice
     // at two addresses. The name IS the identity the protocol uses — agent_id
@@ -263,48 +257,26 @@ export async function existingRegistration(
     for (const row of rows as RegistrationRow[]) {
       if (!row || typeof row !== "object") continue;
       if (SUPERSEDED_STATUSES.has((row.status || "").trim().toLowerCase())) continue;
-      const sameUrl = (row.agent_card_url || "").replace(/\/+$/, "") === cardUrl;
+      const sameUrl = ownUrls.includes((row.agent_card_url || "").replace(/\/+$/, ""));
       const sameAgent =
         wanted !== "" && (row.business_name || "").trim().toLowerCase() === wanted;
       if (sameUrl || sameAgent) return row;
     }
     return null;
-  } catch {
-    return null;
+  } catch (exc) {
+    return precheckUnavailable(exc instanceof Error ? exc.constructor.name : String(exc));
   }
 }
 
-export async function readDeclaredCapabilities(
-  base: string,
-): Promise<[unknown[] | null, string]> {
-  let resp: Response;
-  try {
-    resp = await fetch(`${base}/.well-known/gjallar.json`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (exc) {
-    return [null, excLabel(exc)];
-  }
-  if (resp.status !== 200) {
-    return [null, `HTTP ${resp.status}`];
-  }
-  let card: unknown;
-  try {
-    card = await resp.json();
-  } catch (exc) {
-    return [null, `invalid JSON: ${excLabel(exc)}`];
-  }
-  if (typeof card !== "object" || card === null || Array.isArray(card)) {
-    return [null, "card is not a JSON object"];
-  }
-  const caps = (card as Record<string, unknown>)["capabilities"];
-  if (caps === undefined || caps === null) {
-    return [[], ""];
-  }
-  if (!Array.isArray(caps)) {
-    return [null, "card 'capabilities' is not a list"];
-  }
-  return [caps, ""];
+/** Say the duplicate pre-check could not run, and carry on. */
+function precheckUnavailable(reason: string): null {
+  print(
+    `\n  note: could not check whether this agent is already listed (${reason}).\n\n` +
+      "  Publishing continues. If it already holds a listing, made with either of\n" +
+      "  its card URLs, this submission may be filed without going live — check the\n" +
+      "  status it reports below.\n",
+  );
+  return null;
 }
 
 /**
@@ -331,27 +303,30 @@ export interface PublishArgs {
 /** CLI entry: read what the agent declares, then register it. */
 export async function cmdPublish(args: PublishArgs): Promise<number> {
   const base = stripTrailingSlashes(args.url);
-  const [capabilities, reason] = await readDeclaredCapabilities(base);
-  const cardName = await readCardName(base);
-  if (capabilities === null) {
+  const chosen = await chooseCard(base);
+  const name = chosen.card?.["name"];
+  const cardName = typeof name === "string" && name ? name : null;
+  if (chosen.capabilities === null) {
     print(
-      `\n  warning: could not read your card to check what it declares (${reason}).\n\n` +
-        "  Publishing continues — the registry fetches the card itself and will\n" +
-        "  tell you if it cannot reach it.\n",
+      `\n  warning: could not read your card to check what it declares (${chosen.reason}).\n\n` +
+        `  Publishing continues with ${chosen.url} — the registry fetches the card\n` +
+        "  itself and will tell you if it cannot reach it. If registration comes back\n" +
+        "  needing fixes, start by confirming a card is served at that URL.\n",
     );
   }
 
   const already = await existingRegistration(base, args.email, cardName ?? "");
   if (already && !args.republish) {
     print(
-      "\n  This agent is already on the network.\n\n" +
+      "\n  This agent already holds a listing slot.\n\n" +
         `    listing   ${already.business_name || "(unnamed)"}\n` +
         `    status    ${already.status || "unknown"}\n` +
         `    submitted ${(already.created_at || "unknown").slice(0, 10)}\n` +
         `    id        ${already.id || "unknown"}\n\n` +
-        "  Publishing again creates a SECOND listing for the same agent — the\n" +
-        "  registry has no uniqueness rule, so both stay live.\n\n" +
-        "  To create another listing anyway, pass --republish.\n",
+        "  Publishing again does not create a second listing: the registry allows\n" +
+        "  one per (contact email, card URL) and refuses the second. This check is\n" +
+        "  wider — it matches both of your agent's card URLs and its name, which\n" +
+        "  that rule cannot see. To submit anyway, pass --republish.\n",
     );
     return 1;
   }
@@ -362,13 +337,13 @@ export async function cmdPublish(args: PublishArgs): Promise<number> {
   };
 
   return publish({
-    base,
+    cardUrl: chosen.url,
     contactEmail: args.email,
     // The card already names the agent. Defaulting to the URL is how a listing
     // ends up called "https://mzk4ziss6a.us-east-1.awsapprunner.com" in a
     // directory customers read.
     businessName: args.business || cardName || args.url,
-    declaredCapabilities: capabilities,
+    declaredCapabilities: chosen.capabilities,
     unsignedProbeStatus: await unsignedProbeStatus(base),
     httpPost,
   });

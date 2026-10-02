@@ -72,7 +72,7 @@ describe("publish", () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     const posted: Array<[string, Record<string, unknown>, Record<string, string>]> = [];
     const rc = await publish({
-      base: "https://bella.example.com/",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -87,7 +87,7 @@ describe("publish", () => {
     expect(url).toBe("https://api.gjallar.test/api/v1/registry/apply");
     expect(headers).toEqual({ Authorization: "Bearer tok-123" });
     expect(body).toEqual({
-      agent_card_url: "https://bella.example.com/.well-known/gjallar.json",
+      agent_card_url: "https://bella.example.com/.well-known/agent-card.json",
       contact_email: "a@b.com",
       business_name: "Bella",
     });
@@ -100,7 +100,7 @@ describe("publish", () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     const posted: string[] = [];
     const rc = await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: [],
@@ -119,7 +119,7 @@ describe("publish", () => {
   it("never claims anything is verified", async () => {
     vi.stubEnv("GJALLAR_API_BASE", "https://api.gjallar.test");
     await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -137,7 +137,7 @@ describe("publish", () => {
     // burn a round-trip to be told so.
     const posted: string[] = [];
     const rc = await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -155,7 +155,7 @@ describe("publish", () => {
     // Needs a token, or this returns 1 at the token gate and never reaches
     // the HTTP branch it is named for.
     const rc = await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -172,7 +172,7 @@ describe("publish", () => {
     vi.stubEnv("GJALLAR_API_BASE", "");
     vi.stubEnv("GJALLAR_ENV", "development");
     const rc = await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -191,7 +191,7 @@ describe("publish", () => {
     vi.stubEnv("GJALLAR_ENV", "");
     const posted: string[] = [];
     await publish({
-      base: "https://bella.example.com",
+      cardUrl: "https://bella.example.com/.well-known/agent-card.json",
       contactEmail: "a@b.com",
       businessName: "Bella",
       declaredCapabilities: CAPS,
@@ -469,7 +469,7 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  ready to publish",
         "",
         "    paste this card URL at https://gjallarai.com/connect",
-        "      http://localhost:8080/.well-known/gjallar.json",
+        "      http://localhost:8080/.well-known/agent-card.json",
         "",
         "    or from this terminal — note this puts you live:",
         "      gjallar publish http://localhost:8080 --email you@example.com",
@@ -505,7 +505,7 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  ready to publish",
         "",
         "    paste this card URL at https://gjallarai.com/connect",
-        "      http://localhost:8080/.well-known/gjallar.json",
+        "      http://localhost:8080/.well-known/agent-card.json",
         "",
         "    or from this terminal — note this puts you live:",
         "      gjallar publish http://localhost:8080 --email you@example.com",
@@ -584,7 +584,7 @@ describe("cmdVerify prints what the pip CLI prints", () => {
         "  ready to publish",
         "",
         "    paste this card URL at https://gjallarai.com/connect",
-        "      https://bella.example.com/.well-known/gjallar.json",
+        "      https://bella.example.com/.well-known/agent-card.json",
         "",
         "    or from this terminal — note this puts you live:",
         "      gjallar publish https://bella.example.com --email you@example.com",

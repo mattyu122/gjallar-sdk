@@ -14,7 +14,7 @@ routes:
 | URL | Purpose |
 |-----|---------|
 | `GET /.well-known/gjallar.json` | Gjallar-only agent card — discovery metadata. Doubles as the canonical liveness signal. |
-| `GET /.well-known/agent-card.json` | The same agent as a standard A2A 1.0 card ([Gjallar Card Profile](GJALLAR-spec.md#gjallar-card-profile--the-standard-a2a-card)). What any A2A client resolves an agent through; the registry accepts it in place of gjallar.json from the gjallar-api release that ships the profile. |
+| `GET /.well-known/agent-card.json` | The same agent as a standard A2A 1.0 card ([Gjallar Card Profile](GJALLAR-spec.md#gjallar-card-profile--the-standard-a2a-card)). What any A2A client resolves an agent through; the registry accepts it in place of gjallar.json (production since 2026-10-02), and `gjallar publish` submits it from 0.32.0 when it is complete. |
 | `POST /a2a` | JSON-RPC 2.0 dispatcher. Gjallar calls one method, A2A 1.0's `SendMessage` (the legacy `message/send` only as a retry after `-32601`). |
 
 There is no separate `/health`, `/signal`, or `/evaluate` endpoint. Candidate selection is computed centrally by Gjallar, by ranking the published card (no HTTP call to the agent). See [Broadcast Discovery Pattern](broadcast-discovery-pattern.md).

@@ -4,9 +4,9 @@
  *
  * The agent should serve `/.well-known/agent-card.json` so standard A2A
  * clients can find it, and the card should carry every field A2A 1.0
- * requires. Registration does not need that card (`gjallar publish` still
- * submits gjallar.json), so the check WARNs and never FAILs: a missing A2A
- * card is worth a look, not a reason to stop.
+ * requires. `gjallar publish` submits that card when it passes and falls back
+ * to gjallar.json when it does not (0.32.0), so the check WARNs and never
+ * FAILs: a missing A2A card is worth a look, not a reason to stop.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -221,6 +221,7 @@ describe("cmdVerify — the A2A discovery card", () => {
     const rc = await verify(agent());
     expect(out()).toContain(`[PASS] ${N_A2A_CARD}`);
     expect(out()).toContain("verify: no problems found · 8 ok, 0 failed");
+    expect(out().split("\n")).toContain(`      ${BASE}${A2A_CARD_PATH}`); // publish submits this card
     expect(rc).toBe(0);
   });
 
@@ -230,6 +231,7 @@ describe("cmdVerify — the A2A discovery card", () => {
     expect(lineFor(N_A2A_CARD)).toContain("404");
     expect(out()).toContain("verify: worth a look · 7 ok, 1 worth a look, 0 failed");
     expect(out().split("\n")).toContain("  ready to publish");
+    expect(out().split("\n")).toContain(`      ${BASE}/.well-known/gjallar.json`); // publish falls back
     expect(rc).toBe(0);
   });
 
@@ -238,6 +240,7 @@ describe("cmdVerify — the A2A discovery card", () => {
     const rc = await verify(agent({ body: card }));
     expect(lineFor(N_A2A_CARD).trim().startsWith("[WARN]")).toBe(true);
     expect(lineFor(N_A2A_CARD)).toContain("skills");
+    expect(out().split("\n")).toContain(`      ${BASE}/.well-known/gjallar.json`); // publish falls back
     expect(rc).toBe(0);
   });
 
@@ -279,6 +282,8 @@ describe("cmdVerify — the A2A discovery card", () => {
     expect(lineFor(N_A2A_CARD)).toBe(`${head.padEnd(55)} skills is missing or empty`);
     expect(out()).not.toContain("[FAIL]");
     expect(out().split("\n")).toContain("  ready to publish");
+    // skills: [] is incomplete, so publish submits gjallar.json; so does the footer.
+    expect(out().split("\n")).toContain(`      http://127.0.0.1:${port}/.well-known/gjallar.json`);
     expect(rc).toBe(0);
   });
 
