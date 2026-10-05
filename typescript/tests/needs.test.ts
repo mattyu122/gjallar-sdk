@@ -11,7 +11,7 @@ import { GjallarAgent } from "../src/agent.js";
 import { TASK_STATE_INPUT_REQUIRED } from "../src/a2aWire.js";
 import { answerFor } from "../src/models.js";
 import type { AgentContext } from "../src/models.js";
-import { MAX_NEEDS, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded } from "../src/needs.js";
+import { MAX_NEEDS, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
 import { createGjallarApp } from "../src/server.js";
 
 describe("building a need", () => {
@@ -33,20 +33,22 @@ describe("building a need", () => {
   });
 
   it("a malformed need fails in the agent's tests, not on the wire", () => {
-    expect(() => needInput("Bad Field", "?")).toThrow(/must match/);
-    expect(() => needInput("city", "   ")).toThrow(/needs a question/);
+    expect(() => needInput("Bad Field", "?")).toThrow(/invalid_format/);
+    expect(() => needInput("city", "   ")).toThrow(/nonblank_required/);
     expect(() => needInput("city", "?", { kind: "guess" as never })).toThrow(/kind/);
-    expect(() => needInput("ok", "Book?", { kind: "confirm", options: ["Yes"] })).toThrow(/exactly two/);
-    expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", "6"] })).toThrow(/at most 6/);
+    expect(() => needInput("ok", "Book?", { kind: "confirm", options: ["Yes"] })).toThrow(/confirm_requires_two/);
+    expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", "6"] })).toThrow(/too_many/);
     // Seven as given, one of them blank: refused as given, never trimmed to six.
-    expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", ""] })).toThrow(/at most 6/);
+    expect(() => needInput("ok", "?", { options: ["0", "1", "2", "3", "4", "5", ""] })).toThrow(/too_many/);
   });
 
-  it("text is cleaned and bounded", () => {
-    const need = needInput("city", "Which\u0000 city?​ " + "x".repeat(300), { options: ["A\u0007", "b".repeat(100), ""] });
-    expect(need.needs[0]!.question.startsWith("Which city? x")).toBe(true);
-    expect(need.needs[0]!.question).toHaveLength(200);
-    expect(need.needs[0]!.options).toEqual(["A", "b".repeat(60)]);
+  it("invalid text is rejected without cleaning or truncating", () => {
+    for (const question of ["x".repeat(201), "Which\u0000 city?", "Which\ncity?", "Which​ city?"]) {
+      expect(() => needInput("city", question)).toThrow();
+    }
+    for (const options of [["b".repeat(61)], [""], ["A\u0007"]]) {
+      expect(() => needInput("city", "Where?", { kind: "choice", options })).toThrow();
+    }
   });
 
   it("the cut is by code point, so a question never ends inside an emoji", () => {
@@ -58,8 +60,8 @@ describe("building a need", () => {
   it("at most five, and each field once", () => {
     let needs = needInput("f0", "q");
     for (let i = 1; i < MAX_NEEDS; i++) needs = needs.also(`f${i}`, "q");
-    expect(() => needs.also("f9", "q")).toThrow(/at most 5/);
-    expect(() => needInput("city", "q").also("city", "again?")).toThrow(/each field once/);
+    expect(() => needs.also("f9", "q")).toThrow(/too_many/);
+    expect(() => needInput("city", "q").also("city", "again?")).toThrow(/distinct_required/);
   });
 });
 
@@ -188,11 +190,11 @@ describe("on the wire", () => {
     expect(ask("city", "Which city?")).toMatch(/Not inside an invocation/);
     expect(takeRecorded()).toBeNull();
     const agent = agentWith(() => {
-      expect(ask("Bad Field", "?")).toMatch(/must match/);
+      expect(ask("Bad Field", "?")).toMatch(/invalid_format/);
       return "plain reply";
     });
     await withServer(agent, async (base) => {
-      expect((await send(base, "hi")).json["result"]["status"]["state"]).toBe("TASK_STATE_COMPLETED");
+      expect((await send(base, "hi")).json["error"]["data"]["reason"]).toBe("invalid_need_input");
     });
   });
 
@@ -234,13 +236,10 @@ describe("the tool defined once", () => {
     }
   });
 
-  it("a call nested past the decoder's limit is skipped", () => {
-    // Past the depth Python's json.loads gives up at, it is not JSON in either
-    // package: a malformed call, and the good one still counts.
-    const deep = "[".repeat(1_000_000) + "]".repeat(1_000_000);
-    expect(() => needInputFromToolCall(deep)).toThrow(/arguments are not JSON/);
-    const asked = needsFromToolCalls([deep, '{"field": "city", "question": "Which city?"}']);
-    expect(asked?.needs.map((n) => n.field)).toEqual(["city"]);
+  it("invalid arguments fail the whole batch", () => {
+    const deep = "[".repeat(100) + "]".repeat(100);
+    expect(() => needInputFromToolCall(deep)).toThrow(/too_deep/);
+    expect(() => needsFromToolCalls([deep, { field: "city", question: "Where?" }])).toThrow();
   });
 
   it("the tool spec in every envelope, and the recall tool untouched", () => {
@@ -257,11 +256,11 @@ describe("the text protocol", () => {
       "Happy to help.\n" +
       'GJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo", "Osaka"]}\n' +
       '  GJALLAR_NEED {"field": "check_in", "question": "When?"}\n' +
-      'GJALLAR_NEED {"field": "city", "question": "again?"}\n' +
-      "GJALLAR_NEED not json at all\n";
+      'GJALLAR_NEED {"field": "city", "question": "again?"}\n';
     const found = parseMarked(reply)!;
     expect(found.needs.map((n) => n.field)).toEqual(["city", "check_in"]);
     expect(found.needs[0]!.options).toEqual(["Tokyo", "Osaka"]);
+    expect(() => parseMarked(reply + "\nGJALLAR_NEED not json at all")).toThrow();
     expect(parseMarked("Which city would you like?")).toBeNull();
     expect(parseMarked("")).toBeNull();
   });
@@ -272,12 +271,11 @@ describe("the text protocol", () => {
     expect(text.endsWith(INSTRUCTION_BLOCK)).toBe(true);
   });
 
-  it("switched on, the harness asks and reads the marker; off by default it does neither", async () => {
+  it("the simple API asks by default; explicit opt-out does neither", async () => {
     const seen: Record<string, string> = {};
     const on = buildAgent({
       name: "T",
       capabilities: [{ id: "x", name: "X" }],
-      autoNeeds: true,
       handler: (message: string) => {
         seen["on"] = message;
         return 'Sure!\nGJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo"]}';
@@ -290,9 +288,12 @@ describe("the text protocol", () => {
       expect(result["metadata"]["gjallar"]["needs"][0]["field"]).toBe("city");
     });
 
-    const off = agentWith((message) => {
-      seen["off"] = message;
-      return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}';
+    const off = buildAgent({
+      name: "T", autoNeeds: false,
+      handler: (message) => {
+        seen["off"] = message;
+        return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}';
+      },
     });
     await withServer(off, async (base) => {
       const result = (await send(base, "hotel")).json["result"];
@@ -306,7 +307,6 @@ describe("the text protocol", () => {
     const agent = buildAgent({
       name: "T",
       capabilities: [{ id: "x", name: "X" }],
-      autoNeeds: true,
       handler: (message: string) => {
         seen["message"] = message;
         return '{"confidence": 0.5}';
@@ -318,4 +318,143 @@ describe("the text protocol", () => {
       expect(r.json["result"]["status"]["state"]).toBe("TASK_STATE_COMPLETED");
     });
   });
+});
+
+
+describe("simple API missing-input defaults", () => {
+  it.each(["build", "define"])("%s respects custom harness and explicit override", async (entrypoint) => {
+    const { defineAgent } = await import("../src/simple.js");
+    const { HarnessConfig } = await import("../src/harness/config.js");
+    const handler = () => 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}';
+    for (const [extra, state] of [
+      [{}, TASK_STATE_INPUT_REQUIRED],
+      [{ harness: new HarnessConfig() }, "TASK_STATE_COMPLETED"],
+      [{ autoNeeds: false }, "TASK_STATE_COMPLETED"],
+      [{ harness: new HarnessConfig(), autoNeeds: true }, TASK_STATE_INPUT_REQUIRED],
+    ] as const) {
+      const agent = entrypoint === "define"
+        ? defineAgent({ name: "T", brain: handler, ...extra })
+        : buildAgent({ name: "T", handler, ...extra });
+      await withServer(agent, async (base) => {
+        expect((await send(base, "help")).json["result"]["status"]["state"]).toBe(state);
+      });
+    }
+    expect(new HarnessConfig().autoNeeds).toBe(false);
+  });
+});
+
+it("plain serve enables missing input without a flag", async () => {
+  const { serve } = await import("../src/simple.js");
+  const server = await serve({
+    name: "T", host: "127.0.0.1", port: 0,
+    handler: () => 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}',
+  });
+  try {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const result = (await send(base, "help")).json["result"];
+    expect(result["status"]["state"]).toBe(TASK_STATE_INPUT_REQUIRED);
+    expect(result["metadata"]["gjallar"]["needs"][0]["field"]).toBe("goal");
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+
+describe("strict native arguments", () => {
+  it.each([
+    { field: "city", question: 7 },
+    { field: "city\n", question: "Where?" },
+    { field: "city", question: "Where?", options: null },
+    { field: "city", question: "Where?", options: [7] },
+    { field: "city", question: "Where?", options: ["A", "A"] },
+    { field: "city", question: "x".repeat(201) },
+    { field: "city", question: "Where?", kind: "confirm" },
+    '{"field":"city","field":"town","question":"Where?"}',
+  ])("rejects invalid values", async (args) => {
+    const { needInputFromToolCall } = await import("../src/needs.js");
+    expect(() => needInputFromToolCall(args)).toThrow();
+  });
+});
+
+
+it("shared strict native fixture matrix", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { NeedInputValidationError, needInputFromToolCall } = await import("../src/needs.js");
+  const cases = JSON.parse(readFileSync(new URL("../../tests/fixtures/strict_needs.json", import.meta.url), "utf8"));
+  for (const entry of cases) {
+    let result;
+    try { result = { needs: needInputFromToolCall(entry.arguments).asWire() }; }
+    catch (error) {
+      expect(error).toBeInstanceOf(NeedInputValidationError);
+      result = (error as InstanceType<typeof NeedInputValidationError>).asDict();
+    }
+    expect(result, entry.name).toEqual(entry.expected);
+  }
+});
+
+it("recorded errors require an explicit new valid reply or callable", async () => {
+  const { runWithNeedRecording, clearRecordedError, needInputFromToolCall } = await import("../src/needs.js");
+  runWithNeedRecording(() => {
+    const stale = needInput("city", "Where?");
+    const ask = needInputTool();
+    expect(ask("Bad", "Where?")).toContain("invalid_format");
+    expect(clearRecordedError(stale)).toBe(false);
+    expect(() => takeRecorded()).toThrow();
+    const scratch = needInputFromToolCall({ field: "city", question: "Where?" });
+    expect(() => takeRecorded()).toThrow();
+    expect(clearRecordedError(scratch)).toBe(true);
+    expect(takeRecorded()).toBeNull();
+    expect(ask("city", "Where?")).toContain("Recorded");
+    ask("Bad", "Where?");
+    expect(() => takeRecorded()).toThrow();
+    expect(ask("city", "Where?")).toContain("Recorded");
+    expect(takeRecorded()!.needs[0]!.field).toBe("city");
+  });
+});
+
+it("direct types and kind invariants are strict", () => {
+  for (const init of [{ required: 1 }, { allowFreeText: "yes" }, { options: null },
+    { kind: "value", options: ["A"] }, { kind: "choice" }, { kind: "confirm", options: ["Yes", "Yes"] }]) {
+    expect(() => needInput("city", "Where?", init as never)).toThrow();
+  }
+  expect(() => new NeedInput([{ field: "city" }] as never)).toThrow();
+});
+
+it("public error diagnostics cannot echo supplied values", async () => {
+  const { NeedInputValidationError } = await import("../src/needs.js");
+  const error = new NeedInputValidationError("secret@example.com", "private payload");
+  expect(error.parameter).toBe("arguments");
+  expect(error.issue).toBe("invalid_value");
+  expect(error.message).not.toMatch(/secret|private/);
+});
+
+
+it("callable optional null means omitted; other wrong option types fail", async () => {
+  const { runWithNeedRecording } = await import("../src/needs.js");
+  for (const value of [null, undefined, false, 0, "A"]) {
+    runWithNeedRecording(() => {
+      const result = needInputTool()("city", "Where?", value as never);
+      if (value == null) {
+        expect(result).toContain("Recorded");
+        expect(takeRecorded()!.needs[0]!.kind).toBe("value");
+      } else {
+        expect(result).toContain("invalid_need_input");
+        expect(() => takeRecorded()).toThrow();
+      }
+    });
+  }
+});
+
+
+it("callable bad positional signature records failure", async () => {
+  const { runWithNeedRecording } = await import("../src/needs.js");
+  for (const args of [[], ["city"], ["city", "Where?", [], "secret"]]) {
+    runWithNeedRecording(() => {
+      const call = needInputTool() as (...args: unknown[]) => string;
+      const result = call(...args);
+      expect(result).toContain("invalid_need_input");
+      expect(result).not.toContain("secret");
+      expect(() => takeRecorded()).toThrow();
+    });
+  }
 });

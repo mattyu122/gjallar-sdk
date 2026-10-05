@@ -26,7 +26,7 @@ import { HarnessReject } from "./harness/errors.js";
 import { routesToEvaluator } from "./harness/pipeline.js";
 import { RecentTasksFailed } from "./harness/taskHealth.js";
 import { Callback, runWithCallback } from "./history.js";
-import { parseAnswers, runWithNeedRecording } from "./needs.js";
+import { NeedInputValidationError, parseAnswers, runWithNeedRecording } from "./needs.js";
 import type { NeedInput } from "./needs.js";
 import { parseJsonWithinDepth } from "./pyjson.js";
 import { directReplyBody, taskReplyResult } from "./replyShapes.js";
@@ -561,6 +561,13 @@ async function handleDirectMessage(
       });
       return;
     }
+    if (e instanceof NeedInputValidationError) {
+      sendJson(res, 500, {
+        error: "Agent produced invalid need_input parameters",
+        ...needInputFailure(e, requestId),
+      });
+      return;
+    }
     // Server-side gets the full error; the wire body gets the exception
     // class name only. The handler exception body could carry user data /
     // internal paths / secrets, and Gjallar or any other caller has no need
@@ -718,15 +725,21 @@ function logProofOfLife(env: MessageSendEnvelope): void {
   logger.debug(`    inbound msg preview: ${JSON.stringify(text.slice(0, 140))}`);
 }
 
+/** Report SDK validation failures using fixed metadata, without raw arguments or stacks. */
+function needInputFailure(error: NeedInputValidationError, requestId: string): Record<string, string> {
+  const data: Record<string, string> = {
+    ...error.asDict(),
+    fix: "Correct the indicated need_input parameter and retry the tool call.",
+    request_id: requestId,
+  };
+  logger.warning(`Invalid need_input | req=${requestId} parameter=${data.parameter} issue=${data.issue}`);
+  return data;
+}
+
 /**
- * Map a failed send onto its JSON-RPC error envelope — the same in both
- * dialects.
- *
- * A `HarnessReject` is a guard rejection and carries an actionable
- * what/why/fix plus the correlating request_id — it is checked FIRST so it is
- * never mislabeled as an internal handler error. Anything else is a handler
- * crash: the full error goes to the logs, but the wire gets only the exception
- * class name so handler-side detail (user data, paths, secrets) never leaks.
+ * Map a failed send onto its JSON-RPC error envelope in both dialects.
+ * Guards carry their actionable rejection; invalid need_input parameters use
+ * bounded validation metadata. Other handler crashes expose only the class.
  */
 function sendMessageSendError(
   res: http.ServerResponse,
@@ -751,6 +764,17 @@ function sendMessageSendError(
           fix: e.fix,
           request_id: e.requestId,
         },
+      },
+    });
+    return;
+  }
+  if (e instanceof NeedInputValidationError) {
+    sendJson(res, 200, {
+      jsonrpc: "2.0", id: rpcId,
+      error: {
+        code: -32000,
+        message: "Agent produced invalid need_input parameters",
+        data: needInputFailure(e, ctx.requestId),
       },
     });
     return;

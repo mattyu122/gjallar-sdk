@@ -9,7 +9,7 @@ import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "./guard
 import { SignatureGate } from "./signature.js";
 import { HarnessReject } from "./errors.js";
 import { TaskHealthMonitor, answerWhileTripped, errorName } from "./taskHealth.js";
-import { NeedInput, parseMarked, takeRecorded, withInstruction } from "../needs.js";
+import { NeedInput, clearRecordedError, parseMarked, takeRecorded, withInstruction } from "../needs.js";
 import type { SignatureGateDeps } from "./signature.js";
 
 /**
@@ -105,14 +105,16 @@ export function composePipeline(
   // built — and one recorded through the tool form outranks whatever the
   // model wrote after calling it.
   const finish = (reply: string | NeedInput, textProtocol: boolean): string | NeedInput => {
+    let candidate = reply instanceof NeedInput ? reply : null;
+    // A malformed marker cannot hide behind an earlier recorded valid call.
+    if (candidate === null && textProtocol) candidate = parseMarked(reply as string);
+    // A newly constructed, actually returned need can repair an error. Merely
+    // validating another helper call, or returning a stale need, cannot.
+    if (candidate !== null) clearRecordedError(candidate);
     const recorded = takeRecorded();
     if (recorded !== null) return recorded;
-    if (reply instanceof NeedInput) return reply;
-    if (textProtocol) {
-      const marked = parseMarked(reply);
-      if (marked !== null) return marked;
-    }
-    return out.apply(reply);
+    if (candidate !== null) return candidate;
+    return out.apply(reply as string);
   };
 
   /** Run a task, telling task health how it went. */

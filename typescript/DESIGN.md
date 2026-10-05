@@ -24,6 +24,40 @@ this document has a bug (fix it).
    key spelling (`agent_id`, `pricing_model`, `invocationProof`, `taskId` — the
    wire is a MIX of snake and camel; copy it verbatim, never "fix" it).
 
+## Missing-input validation (0.32.3)
+
+Python and TypeScript reject malformed requests deterministically, without
+coercion or truncation. `NeedInputValidationError` is exported (`ValueError`
+in Python, `Error` in TypeScript). Native conversion accepts only `field`,
+`question`, and optional `options`, with real strings/arrays, a fully matched
+lowercase field slug of at most 32 characters, nonblank single-line questions up to 200
+Unicode code points, and at most six distinct nonblank single-line labels up
+to 60 code points. Empty native options means `value`; nonempty options means
+`choice`. Direct `value` forbids options, `choice` needs at least one, and
+`confirm` needs two distinct labels. Boolean flags are strict booleans. Bounds count the original text; accepted
+whitespace is preserved and option labels are distinct by exact string equality.
+Control characters and invalid Unicode surrogate sequences are rejected.
+Raw JSON `options: null` is invalid; only the callable wrapper treats Python
+`None` / TypeScript `null` as an omitted optional argument.
+
+Validation rejects an entire malformed marker or mixed batch. A callable
+returns safe repair text and remembers its error; an accepted valid retry
+clears it. If a handler ignores the error and returns ordinary text, its
+invocation fails with JSON-RPC `-32000`, reason `invalid_need_input`, or direct
+HTTP 500. Error details name only a static parameter path and issue, never
+reflect rejected customer/model content. Native schemas do not set global
+`strict: true`; runtime validation is authoritative. No automatic provider
+retry is implied. Plain simple APIs still enable marker instructions without
+a flag, while custom low-level `HarnessConfig` keeps its own policy.
+
+Gemini receives the full strict Need-input JSON Schema through
+`parametersJsonSchema` (Python `parameters_json_schema`), not the restricted
+`parameters` Schema subset, which does not represent `additionalProperties`
+and `uniqueItems`. These schema fields are mutually exclusive; other tool
+schemas, including Recall, retain their existing format. See the official
+[FunctionDeclaration reference](https://googleapis.github.io/js-genai/release_docs/interfaces/types.FunctionDeclaration.html).
+This does not impose universal `strict: true` on other providers.
+
 ## Module map (src/)
 
 | File | Ports | Exports (public API) |
@@ -197,12 +231,19 @@ build since the 1.0 migration sends `1.0` with the legacy name):
 `maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
 signatureMode "auto", issuerDid "did:web:gjallarai.com", inputValidators [],
 outputFilters [], maxOutputBytes 65_536, nonceCacheTtlS 300, publicUrl null,
-autoRecall true, taskHealth {tripAfter 3, minConversations 2, minSpanS 60,
+autoRecall true, autoNeeds false, taskHealth {tripAfter 3, minConversations 2, minSpanS 60,
 retryAfterS 120, maxRetryAfterS 1800}` (`taskHealth: null` switches it off).
 Eager validation: rate units {sec, second, min, minute, hour,
 day} → error naming grammar on anything else / non-positive / malformed count;
 publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 `../tests/vectors/task_health.json` pins it.
+
+Simple entrypoints `buildAgent`, `defineAgent` and `serve` create the default
+harness with `autoNeeds: true` (Python mirrors this). A supplied harness keeps
+its policy; an explicit convenience flag overrides that field. The builder is
+the sole source of this simple-API default. This appends and parses the explicit
+`GJALLAR_NEED` text protocol, not arbitrary questions or native tool injection.
+Self-evaluation skips both automatic recall and missing-input instructions.
 
 ### Signature verification (signing.py + harness/signature.py)
 - JCS canonical = JSON with lexicographically sorted keys, no whitespace,

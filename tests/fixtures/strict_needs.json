@@ -1,0 +1,497 @@
+[
+  {
+    "name": "value",
+    "arguments": {
+      "field": "city",
+      "question": "Where?"
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "city",
+          "question": "Where?",
+          "kind": "value",
+          "options": [],
+          "required": true,
+          "allow_free_text": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "empty_options",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": []
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "city",
+          "question": "Where?",
+          "kind": "value",
+          "options": [],
+          "required": true,
+          "allow_free_text": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "unicode",
+    "arguments": {
+      "field": "city",
+      "question": "\u4f4f\u908a\uff1f\ud83d\ude00",
+      "options": [
+        "\u6771\u4eac",
+        "\u5927\u962a"
+      ]
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "city",
+          "question": "\u4f4f\u908a\uff1f\ud83d\ude00",
+          "kind": "choice",
+          "options": [
+            "\u6771\u4eac",
+            "\u5927\u962a"
+          ],
+          "required": true,
+          "allow_free_text": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "question_number",
+    "arguments": {
+      "field": "city",
+      "question": 7
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "string_required"
+    }
+  },
+  {
+    "name": "question_null",
+    "arguments": {
+      "field": "city",
+      "question": null
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "string_required"
+    }
+  },
+  {
+    "name": "question_blank",
+    "arguments": {
+      "field": "city",
+      "question": "   "
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "nonblank_required"
+    }
+  },
+  {
+    "name": "question_newline",
+    "arguments": {
+      "field": "city",
+      "question": "Where?\n"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "single_line_required"
+    }
+  },
+  {
+    "name": "question_long",
+    "arguments": {
+      "field": "city",
+      "question": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "too_long"
+    }
+  },
+  {
+    "name": "question_surrogate",
+    "arguments": {
+      "field": "city",
+      "question": "\ud800"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "single_line_required"
+    }
+  },
+  {
+    "name": "field_number",
+    "arguments": {
+      "field": 7,
+      "question": "Where?"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "field",
+      "issue": "invalid_format"
+    }
+  },
+  {
+    "name": "field_newline",
+    "arguments": {
+      "field": "city\n",
+      "question": "Where?"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "field",
+      "issue": "invalid_format"
+    }
+  },
+  {
+    "name": "field_long",
+    "arguments": {
+      "field": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "question": "Where?"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "field",
+      "issue": "invalid_format"
+    }
+  },
+  {
+    "name": "field_uppercase",
+    "arguments": {
+      "field": "City",
+      "question": "Where?"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "field",
+      "issue": "invalid_format"
+    }
+  },
+  {
+    "name": "options_null",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": null
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "array_required"
+    }
+  },
+  {
+    "name": "options_false",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": false
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "array_required"
+    }
+  },
+  {
+    "name": "options_number",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": 0
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "array_required"
+    }
+  },
+  {
+    "name": "options_str",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": "A"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "array_required"
+    }
+  },
+  {
+    "name": "options_mixed",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": [
+        7
+      ]
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "string_required"
+    }
+  },
+  {
+    "name": "options_blank",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": [
+        ""
+      ]
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "nonblank_required"
+    }
+  },
+  {
+    "name": "options_duplicate",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": [
+        "A",
+        "A"
+      ]
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "distinct_required"
+    }
+  },
+  {
+    "name": "options_long",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ]
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "too_long"
+    }
+  },
+  {
+    "name": "options_many",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "options": [
+        "A",
+        "B",
+        "C",
+        "D",
+        "E",
+        "F",
+        "G"
+      ]
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "options",
+      "issue": "too_many"
+    }
+  },
+  {
+    "name": "unknown_key",
+    "arguments": {
+      "field": "city",
+      "question": "Where?",
+      "kind": "confirm"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "unknown_parameter"
+    }
+  },
+  {
+    "name": "missing_field",
+    "arguments": {
+      "question": "Where?"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "field",
+      "issue": "required"
+    }
+  },
+  {
+    "name": "missing_question",
+    "arguments": {
+      "field": "city"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "required"
+    }
+  },
+  {
+    "name": "bad_json",
+    "arguments": "{ nope",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "invalid_json"
+    }
+  },
+  {
+    "name": "nonfinite",
+    "arguments": "{\"field\":\"city\",\"question\":NaN}",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "invalid_json"
+    }
+  },
+  {
+    "name": "duplicate_key",
+    "arguments": "{\"field\":\"city\",\"field\":\"town\",\"question\":\"Where?\"}",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "duplicate_key"
+    }
+  },
+  {
+    "name": "escaped_duplicate",
+    "arguments": "{\"field\":\"city\",\"\\u0066ield\":\"town\",\"question\":\"Where?\"}",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "duplicate_key"
+    }
+  },
+  {
+    "name": "too_deep",
+    "arguments": "[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "too_deep"
+    }
+  },
+  {
+    "name": "too_large",
+    "arguments": "                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 ",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "too_large"
+    }
+  },
+  {
+    "name": "NEL",
+    "arguments": {
+      "field": "city",
+      "question": "\u0085"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "single_line_required"
+    }
+  },
+  {
+    "name": "NBSP",
+    "arguments": {
+      "field": "city",
+      "question": "\u00a0"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "nonblank_required"
+    }
+  },
+  {
+    "name": "BOM",
+    "arguments": {
+      "field": "city",
+      "question": "\ufeff"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "question",
+      "issue": "single_line_required"
+    }
+  },
+  {
+    "name": "raw_unpaired_surrogate",
+    "arguments": "{\"field\":\"city\",\"question\":\"\ud800\"}",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "invalid_json"
+    }
+  },
+  {
+    "name": "numeric_overflow",
+    "arguments": "{\"field\":\"city\",\"question\":1e999}",
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "arguments",
+      "issue": "invalid_json"
+    }
+  }
+]

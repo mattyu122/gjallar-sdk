@@ -276,15 +276,20 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             # A need is not a reply to filter or cap — it was bounded when it
             # was built — and one recorded through the tool form outranks
             # whatever the model wrote after calling it.
+            candidate = reply if isinstance(reply, needs.NeedInput) else None
+            if candidate is None and text_protocol:
+                # Parse before reading the record: a malformed marker must not
+                # hide behind a previously valid recorded tool call.
+                candidate = needs.parse_marked(reply)
+            if candidate is not None:
+                # Only a newly constructed need actually returned by the handler
+                # can repair a swallowed validation error; stale values cannot.
+                needs.clear_recorded_error(candidate)
             recorded = needs.take_recorded()
             if recorded is not None:
                 return recorded
-            if isinstance(reply, needs.NeedInput):
-                return reply
-            if text_protocol:
-                marked = needs.parse_marked(reply)
-                if marked is not None:
-                    return marked
+            if candidate is not None:
+                return candidate
             return out.apply(reply)
 
     return _Pipeline()

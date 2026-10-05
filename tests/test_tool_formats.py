@@ -357,6 +357,16 @@ class TestTheSecondToolIsPinnedAcrossBuildsToo:
         m = re.search(r'export const NEED_INPUT_TOOL_NAME = "([^"]+)"', self._ts_needs())
         assert m and m.group(1) == NEED_INPUT_TOOL_NAME
 
+    def test_gemini_need_uses_json_schema_without_dropping_runtime_constraints(self):
+        from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA
+        from gjallar.tool_formats import need_input_tool_spec
+
+        declaration = need_input_tool_spec("gemini")["function_declarations"][0]
+        assert declaration["parameters_json_schema"] is NEED_INPUT_PARAMETERS_SCHEMA
+        assert "parameters" not in declaration
+        # Recall's existing Schema envelope is unchanged.
+        assert "parameters" in recall_tool("gemini")["function_declarations"][0]
+
     def test_description(self):
         from gjallar.needs import NEED_INPUT_TOOL_DESCRIPTION
 

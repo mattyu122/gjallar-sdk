@@ -15,11 +15,13 @@
  *
  * For an agent that talks to the same customer many times, `fetch()` (older
  * turns of THIS conversation) isn't enough. Cross-session memory (L3) is
- * semantic retrieval over the customer's *past* conversations — a rolling
- * summary + the top-k relevant snippets, never a raw transcript dump. It is
- * consent-gated: the network unlocks it by issuing a `recall_url` in the
- * callback, and identity is bound into the token, so retrieval takes a query,
- * never a customer id.
+ * bounded retrieval from this customer's earlier conversations with THIS
+ * agent. Account-level consent is off by default; the network binds customer
+ * and agent scope into the callback token before issuing `recall_url`. The
+ * current network uses lexical PostgreSQL ranking over bounded recent
+ * candidates, not embeddings, and returns an empty summary. Other agents'
+ * conversations and global preference memories are excluded. Deployment and
+ * the consent migration are required; SDK support alone grants no access.
  *
  * **You normally don't call this yourself.** When the network grants recall,
  * the harness retrieves the relevant memory and prepends it to the message
@@ -108,11 +110,11 @@ export class HistoryPage {
 /**
  * Cross-session memory for the bound customer (L3).
  *
- * A rolling per-customer `summary` plus the top-k semantically relevant past
- * `snippets` — never a raw transcript dump (that neither fits the context
- * window nor scales). Scoping is structural: the network binds the customer
- * to the callback token, so {@link recall} takes no id and can only ever
- * return the bound customer's memory.
+ * The wire shape contains an optional `summary` and bounded message snippets.
+ * The current network returns an empty summary and lexical-ranked snippets
+ * from earlier sessions between the bound customer and this agent only.
+ * Scoped callbacks exclude other customers, agents and global preferences.
+ * Compatible networks may populate the summary; the SDK does not generate it.
  */
 export class Recollection {
   readonly summary: string;
@@ -348,11 +350,11 @@ export function recallAvailable(): boolean {
 /**
  * Recall cross-session memory for the bound customer (L3).
  *
- * Semantic retrieval over the customer's CONSENTED past conversations:
- * returns a rolling `summary` plus the top-`k` relevant `snippets`. Identity
- * is bound into the callback token by the network — `recall` takes a `query`,
- * never a customer/context id — so an agent can only ever read the bound
- * customer's memory (no cross-tenant reach).
+ * Returns bounded snippets from the consenting customer's earlier sessions
+ * with this agent. The current network uses lexical PostgreSQL ranking over
+ * bounded recent candidates and returns an empty `summary`. The callback
+ * binds customer and agent scope; no customer/context id argument can widen
+ * access. Other agents' conversations and global preferences are excluded.
  *
  * Throws:
  * - `RangeError` — `k` is less than 1.

@@ -42,6 +42,104 @@ _FIELD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩﻿]")
 
 
+MAX_ARGUMENT_BYTES = 16384
+MAX_ARGUMENT_DEPTH = 16
+
+
+_ERROR_PARAMETERS = frozenset(
+    {"arguments", "field", "question", "options", "kind", "required", "allow_free_text", "needs"}
+)
+_ERROR_ISSUES = frozenset(
+    {
+        "string_required",
+        "nonblank_required",
+        "too_long",
+        "single_line_required",
+        "array_required",
+        "too_many",
+        "distinct_required",
+        "invalid_format",
+        "invalid_kind",
+        "boolean_required",
+        "value_requires_empty",
+        "choice_requires_options",
+        "confirm_requires_two",
+        "nonempty_array_required",
+        "need_required",
+        "too_large",
+        "invalid_json",
+        "too_deep",
+        "duplicate_key",
+        "object_required",
+        "unknown_parameter",
+        "required",
+        "invalid_value",
+    }
+)
+
+
+class NeedInputValidationError(ValueError):
+    """Safe, deterministic validation failure; never includes argument values."""
+
+    reason = "invalid_need_input"
+    code = "invalid_need_input"
+
+    def __init__(self, parameter: str, issue: str):
+        self.parameter = (
+            parameter
+            if isinstance(parameter, str) and parameter in _ERROR_PARAMETERS
+            else "arguments"
+        )
+        self.issue = issue if isinstance(issue, str) and issue in _ERROR_ISSUES else "invalid_value"
+        super().__init__(
+            f"ask_for_detail: {self.parameter}: {self.issue}. Correct the arguments and retry."
+        )
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "reason": self.reason,
+            "code": self.code,
+            "parameter": self.parameter,
+            "issue": self.issue,
+        }
+
+
+def _invalid(parameter: str, issue: str):
+    error = NeedInputValidationError(parameter, issue)
+    current = _recorded.get()
+    if current is not None:
+        current.sequence += 1
+        current.error = error
+    raise error from None
+
+
+def _strict_text(value: Any, parameter: str, limit: int) -> str:
+    if not isinstance(value, str):
+        _invalid(parameter, "string_required")
+    if len(value) > limit:
+        _invalid(parameter, "too_long")
+    if _CONTROL_RE.search(value) or any(
+        ord(c) < 32 or c in "\u0085\u2028\u2029" or 0xD800 <= ord(c) <= 0xDFFF for c in value
+    ):
+        _invalid(parameter, "single_line_required")
+    if not value.strip(
+        " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+    ):
+        _invalid(parameter, "nonblank_required")
+    return value
+
+
+def _strict_options(value: Any, *, native: bool = False) -> tuple[str, ...]:
+    if not isinstance(value, list if native else (list, tuple)):
+        _invalid("options", "array_required")
+    if len(value) > MAX_OPTIONS:
+        _invalid("options", "too_many")
+    options = tuple(_strict_text(item, "options", MAX_OPTION_CHARS) for item in value)
+    if len(set(options)) != len(options):
+        _invalid("options", "distinct_required")
+    return options
+
+
 @dataclass(frozen=True)
 class Need:
     """One detail the agent cannot go on without.
@@ -62,25 +160,22 @@ class Need:
     allow_free_text: bool = True
 
     def __post_init__(self) -> None:
-        if not _FIELD_RE.match(self.field):
-            raise ValueError(
-                f"need_input: field {self.field!r} must match ^[a-z][a-z0-9_]{{0,31}}$"
-            )
-        question = _clean(self.question, MAX_QUESTION_CHARS)
-        if not question:
-            raise ValueError(f"need_input: {self.field!r} needs a question")
-        if self.kind not in KINDS:
-            raise ValueError(f"need_input: kind {self.kind!r} is not one of {KINDS}")
-        # Counted as given: an oversized list is refused before any of it is cleaned.
-        if len(self.options) > MAX_OPTIONS:
-            raise ValueError(f"need_input: at most {MAX_OPTIONS} options")
-        cleaned = (_clean(x, MAX_OPTION_CHARS) for x in self.options)
-        options = tuple(o for o in cleaned if o)
+        if not isinstance(self.field, str) or not _FIELD_RE.fullmatch(self.field):
+            _invalid("field", "invalid_format")
+        _strict_text(self.question, "question", MAX_QUESTION_CHARS)
+        if not isinstance(self.kind, str) or self.kind not in KINDS:
+            _invalid("kind", "invalid_kind")
+        if type(self.required) is not bool:
+            _invalid("required", "boolean_required")
+        if type(self.allow_free_text) is not bool:
+            _invalid("allow_free_text", "boolean_required")
+        options = _strict_options(self.options)
+        if self.kind == "value" and options:
+            _invalid("options", "value_requires_empty")
+        if self.kind == "choice" and not options:
+            _invalid("options", "choice_requires_options")
         if self.kind == "confirm" and len(options) != 2:
-            raise ValueError(
-                "need_input: a confirm needs exactly two options, [affirmative, negative]"
-            )
-        object.__setattr__(self, "question", question)
+            _invalid("options", "confirm_requires_two")
         object.__setattr__(self, "options", options)
 
     def as_dict(self) -> dict[str, Any]:
@@ -105,15 +200,22 @@ class NeedInput:
     """
 
     needs: tuple[Need, ...] = field(default_factory=tuple)
+    _validated_at: Any = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not self.needs:
-            raise ValueError("need_input: at least one need")
+        if not isinstance(self.needs, (list, tuple)) or not self.needs:
+            _invalid("needs", "nonempty_array_required")
         if len(self.needs) > MAX_NEEDS:
-            raise ValueError(f"need_input: at most {MAX_NEEDS} needs")
-        fields = [n.field for n in self.needs]
+            _invalid("needs", "too_many")
+        if any(not isinstance(need, Need) for need in self.needs):
+            _invalid("needs", "need_required")
+        fields = [need.field for need in self.needs]
         if len(set(fields)) != len(fields):
-            raise ValueError("need_input: each field once")
+            _invalid("needs", "distinct_required")
+        object.__setattr__(self, "needs", tuple(self.needs))
+        current = _recorded.get()
+        if current is not None:
+            object.__setattr__(self, "_validated_at", (current, current.sequence))
 
     def also(
         self,
@@ -125,7 +227,7 @@ class NeedInput:
         required: bool = True,
         allow_free_text: bool = True,
     ) -> NeedInput:
-        more = Need(field_name, question, kind, tuple(options), required, allow_free_text)
+        more = Need(field_name, question, kind, options, required, allow_free_text)
         return NeedInput(needs=(*self.needs, more))
 
     @property
@@ -156,9 +258,7 @@ def need_input(
     the wire: ``field`` is a slug, ``question`` one line of at most 200
     characters, at most 6 options of 60, a ``confirm`` exactly two.
     """
-    return NeedInput(
-        needs=(Need(field_name, question, kind, tuple(options), required, allow_free_text),)
-    )
+    return NeedInput(needs=(Need(field_name, question, kind, options, required, allow_free_text),))
 
 
 # -- what Gjallar sends back ------------------------------------------------
@@ -195,6 +295,8 @@ def parse_answers(gjallar_meta: Any) -> dict[str, Answer]:
 @dataclass
 class _Recorded:
     needs: list[Need] = field(default_factory=list)
+    error: NeedInputValidationError | None = None
+    sequence: int = 0
 
 
 _recorded: ContextVar[_Recorded | None] = ContextVar("gjallar_needs", default=None)
@@ -212,9 +314,24 @@ def _close_recording(token) -> None:
 def take_recorded() -> NeedInput | None:
     """Internal: what the tool form recorded during this invocation, if anything."""
     current = _recorded.get()
+    if current is not None and current.error is not None:
+        raise current.error
     if current is None or not current.needs:
         return None
     return NeedInput(needs=tuple(current.needs))
+
+
+def clear_recorded_error(reply: NeedInput) -> bool:
+    """Internal: a newly validated returned need can repair this invocation."""
+    current = _recorded.get()
+    if current is None or current.error is None or not isinstance(reply, NeedInput):
+        return False
+    stamp = reply._validated_at
+    if stamp is None or stamp[0] is not current or stamp[1] < current.sequence:
+        return False
+    current.error = None
+    current.needs = []
+    return True
 
 
 def need_input_tool():
@@ -233,22 +350,55 @@ def need_input_tool():
             return "Not inside an invocation; ask in your reply instead."
         try:
             need = need_input_from_tool_call(
-                {"field": field, "question": question, "options": options or []}
+                {
+                    "field": field,
+                    "question": question,
+                    "options": [] if options is None else options,
+                }
             ).needs[0]
-        except ValueError as exc:
-            return str(exc)
+        except NeedInputValidationError as exc:
+            return json.dumps({"error": exc.as_dict(), "fix": "Correct the arguments and retry."})
         # The first question for a field stands: a second call for the same
         # field would fail the "each field once" check when the needs are
         # assembled, after the model has already ended its turn.
         if any(n.field == need.field for n in current.needs):
+            current.error = None
             return "Recorded already; the first question for that detail stands."
         if len(current.needs) >= MAX_NEEDS:
-            return f"Recorded already; at most {MAX_NEEDS} details per turn."
+            try:
+                _invalid("needs", "too_many")
+            except NeedInputValidationError as exc:
+                return json.dumps(
+                    {"error": exc.as_dict(), "fix": "Correct the arguments and retry."}
+                )
         current.needs = [*current.needs, need]
+        current.error = None
         return "Recorded. End your turn now; Gjallar will get the answer."
 
-    ask_for_detail.__doc__ = NEED_INPUT_TOOL_DESCRIPTION
-    return ask_for_detail
+    # Bind before execution so caught framework argument errors cannot become
+    # successful task replies. wraps preserves the schema-facing signature.
+    import functools
+    import inspect
+
+    signature = inspect.signature(ask_for_detail)
+
+    @functools.wraps(ask_for_detail)
+    def checked_call(*args, **kwargs):
+        try:
+            bound = signature.bind(*args, **kwargs)
+        except TypeError:
+            if _recorded.get() is None:
+                return "Not inside an invocation; ask in your reply instead."
+            try:
+                _invalid("arguments", "invalid_value")
+            except NeedInputValidationError as exc:
+                return json.dumps(
+                    {"error": exc.as_dict(), "fix": "Correct the arguments and retry."}
+                )
+        return ask_for_detail(*bound.args, **bound.kwargs)
+
+    checked_call.__doc__ = NEED_INPUT_TOOL_DESCRIPTION
+    return checked_call
 
 
 def _clean(value: Any, limit: int) -> str:
@@ -274,57 +424,117 @@ NEED_INPUT_PARAMETERS_SCHEMA: dict[str, Any] = {
     "properties": {
         "field": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
             "description": "A short snake_case name for the detail, e.g. city, check_in, party_size.",
         },
         "question": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
             "description": "What to ask the customer, in their language, one line.",
         },
         "options": {
             "type": "array",
-            "items": {"type": "string"},
+            "items": {"type": "string", "minLength": 1, "maxLength": 60},
+            "maxItems": 6,
+            "uniqueItems": True,
             "description": "Up to six likely answers, shown as buttons. Omit when there are none.",
         },
     },
     "required": ["field", "question"],
+    "additionalProperties": False,
 }
 
 
+def _decode_arguments(arguments: str) -> Any:
+    try:
+        if len(arguments.encode("utf-8")) > MAX_ARGUMENT_BYTES:
+            _invalid("arguments", "too_large")
+    except UnicodeEncodeError:
+        _invalid("arguments", "invalid_json")
+    # Scan nesting before decoding; braces inside quoted strings do not count.
+    depth, quoted, escaped = 0, False, False
+    for char in arguments:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_ARGUMENT_DEPTH:
+                _invalid("arguments", "too_deep")
+        elif char in "]}":
+            depth -= 1
+
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                _invalid("arguments", "duplicate_key")
+            result[key] = value
+        return result
+
+    def nonfinite(value):
+        _invalid("arguments", "invalid_json")
+
+    def finite_number(value):
+        import math
+
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            _invalid("arguments", "invalid_json")
+        return parsed
+
+    try:
+        return json.loads(
+            arguments,
+            object_pairs_hook=pairs,
+            parse_constant=nonfinite,
+            parse_float=finite_number,
+            parse_int=finite_number,
+        )
+    except NeedInputValidationError:
+        raise
+    except (ValueError, RecursionError):
+        _invalid("arguments", "invalid_json")
+
+
 def need_input_from_tool_call(arguments: Any) -> NeedInput:
-    """The need a model asked for through the tool. Raises ``ValueError`` for
-    a malformed call, with the reason in words the model can act on."""
+    """Strict native arguments; errors remain pending until explicitly repaired."""
     if isinstance(arguments, str):
-        try:
-            arguments = json.loads(arguments)
-        # RecursionError: nested past the decoder's limit, which depends on the
-        # CPython version; it is as malformed as undecodable text.
-        except (ValueError, RecursionError) as exc:
-            raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments are not JSON ({exc})") from None
+        arguments = _decode_arguments(arguments)
     if not isinstance(arguments, dict):
-        raise ValueError(f"{NEED_INPUT_TOOL_NAME}: arguments must be an object")
-    given = arguments.get("options")
-    options = tuple(str(o) for o in given) if isinstance(given, list | tuple) else ()
+        _invalid("arguments", "object_required")
+    if set(arguments) - {"field", "question", "options"}:
+        _invalid("arguments", "unknown_parameter")
+    if "field" not in arguments:
+        _invalid("field", "required")
+    if "question" not in arguments:
+        _invalid("question", "required")
+    options = _strict_options(arguments["options"], native=True) if "options" in arguments else ()
     return need_input(
-        str(arguments.get("field") or ""),
-        str(arguments.get("question") or ""),
+        arguments["field"],
+        arguments["question"],
         kind="choice" if options else "value",
         options=options,
     )
 
 
 def needs_from_tool_calls(calls: Iterable[Any]) -> NeedInput | None:
-    """The needs a model asked for across several tool calls, or None. A
-    malformed call is skipped: the model's text then stands as the reply. A
-    field asked for twice keeps its first question. Past the fifth distinct
-    field the rest are dropped, as the tool form drops them: a model that
-    asks for six details must not turn the request into a 500."""
+    """Validate the whole batch; duplicate fields keep their first valid need."""
     needs: list[Need] = []
     for arguments in calls:
-        try:
-            need = need_input_from_tool_call(arguments).needs[0]
-        except ValueError:
-            continue
-        if len(needs) < MAX_NEEDS and all(n.field != need.field for n in needs):
+        need = need_input_from_tool_call(arguments).needs[0]
+        if all(n.field != need.field for n in needs):
+            if len(needs) >= MAX_NEEDS:
+                _invalid("needs", "too_many")
             needs.append(need)
     return NeedInput(needs=tuple(needs)) if needs else None
 
@@ -334,8 +544,8 @@ def needs_from_tool_calls(calls: Iterable[Any]) -> NeedInput | None:
 # reply, a marker followed by the same JSON the tool takes. The harness
 # (``HarnessConfig(auto_needs=True)``) appends the instruction to the customer's
 # message and reads the marker out of the reply. Less exact than a real tool
-# call — it depends on the model following the instruction — so it is off
-# unless the operator turns it on, and scaffolded projects turn it on.
+# call — it depends on the model following the instruction. Simple entrypoints
+# enable it by default; custom harness policy and explicit false are respected.
 
 NEED_MARKER = "GJALLAR_NEED "
 
@@ -356,9 +566,10 @@ def with_instruction(message: str) -> str:
 
 
 def parse_marked(reply: str) -> NeedInput | None:
-    """The need a reply carries as marker lines, or None. Malformed marker
-    lines are ignored; a reply with no well-formed marker is plain text."""
+    """Parse explicit markers strictly; ordinary replies contain no needs."""
     lines = (line.strip() for line in (reply or "").splitlines())
     return needs_from_tool_calls(
-        line[len(NEED_MARKER) :] for line in lines if line.startswith(NEED_MARKER)
+        line[len("GJALLAR_NEED") :].lstrip()
+        for line in lines
+        if line == "GJALLAR_NEED" or line.startswith(NEED_MARKER)
     )

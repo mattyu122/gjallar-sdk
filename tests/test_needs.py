@@ -52,14 +52,13 @@ class TestBuildingANeed:
         with pytest.raises(ValueError):
             need_input(**bad)
 
-    def test_text_is_cleaned_and_bounded(self):
-        need = need_input("city", "Which\x00 city?​ " + "x" * 300, options=["A\x07", "b" * 100, ""])
-
-        assert (
-            need.needs[0].question.startswith("Which city? x")
-            and len(need.needs[0].question) == 200
-        )
-        assert need.needs[0].options == ("A", "b" * 60)
+    def test_invalid_text_is_rejected_without_cleaning_or_truncating(self):
+        for question in ("x" * 201, "Which\x00 city?", "Which\ncity?", "Which​ city?"):
+            with pytest.raises(ValueError):
+                need_input("city", question)
+        for options in (["b" * 61], [""], ["A\x07"]):
+            with pytest.raises(ValueError):
+                need_input("city", "Where?", kind="choice", options=options)
 
     def test_the_cut_is_by_code_point_so_a_question_never_ends_inside_an_emoji(self):
         need = need_input("city", "x" * 199 + "😀")
@@ -199,11 +198,11 @@ class TestOnTheWire:
         assert take_recorded() is None
 
         def handler(message: str, ctx) -> str:
-            assert "must match" in ask("Bad Field", "?")
+            assert "invalid_format" in ask("Bad Field", "?")
             return "plain reply"
 
-        result = _send(TestClient(_agent(handler).create_app()), "hi").json()["result"]
-        assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+        response = _send(TestClient(_agent(handler).create_app()), "hi").json()
+        assert response["error"]["data"]["reason"] == "invalid_need_input"
 
     def test_the_direct_shape_says_the_state_and_the_needs(self):
         def handler(message: str, ctx) -> str:
@@ -276,17 +275,14 @@ class TestTheToolDefinedOnce:
             with pytest.raises(ValueError):
                 need_input_from_tool_call(bad)
 
-    def test_a_call_nested_past_the_decoders_limit_is_skipped(self):
-        # json.loads raises RecursionError past its depth limit (near 1,000
-        # levels on 3.11, stack-bound on 3.14); it must still be the ValueError
-        # of a malformed call, or one bad call fails the whole task.
+    def test_invalid_arguments_fail_the_whole_batch(self):
         from gjallar.needs import need_input_from_tool_call, needs_from_tool_calls
 
-        deep = "[" * 1_000_000 + "]" * 1_000_000
-        with pytest.raises(ValueError, match="arguments are not JSON"):
+        deep = "[" * 100 + "]" * 100
+        with pytest.raises(ValueError, match="too_deep"):
             need_input_from_tool_call(deep)
-        asked = needs_from_tool_calls([deep, '{"field": "city", "question": "Which city?"}'])
-        assert [n.field for n in asked.needs] == ["city"]
+        with pytest.raises(ValueError):
+            needs_from_tool_calls([deep, {"field": "city", "question": "Which city?"}])
 
     def test_the_tool_spec_in_every_envelope(self):
         from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA, NEED_INPUT_TOOL_NAME
@@ -320,11 +316,12 @@ class TestTheTextProtocol:
             'GJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo", "Osaka"]}\n'
             '  GJALLAR_NEED {"field": "check_in", "question": "When?"}\n'
             'GJALLAR_NEED {"field": "city", "question": "again?"}\n'
-            "GJALLAR_NEED not json at all\n"
         )
         found = parse_marked(reply)
         assert [n.field for n in found.needs] == ["city", "check_in"]
         assert found.needs[0].options == ("Tokyo", "Osaka")
+        with pytest.raises(ValueError):
+            parse_marked(reply + "GJALLAR_NEED not json at all\n")
         assert parse_marked("Which city would you like?") is None
         assert parse_marked("") is None
 
@@ -335,7 +332,7 @@ class TestTheTextProtocol:
         assert text.startswith("hotel please\n\n[GJALLAR]") and text.endswith(INSTRUCTION_BLOCK)
         assert "GJALLAR_NEED {" in INSTRUCTION_BLOCK
 
-    def test_switched_on_the_harness_asks_and_reads_the_marker(self):
+    def test_simple_api_default_asks_and_reads_the_marker(self):
         from gjallar import build_agent
 
         seen: dict = {}
@@ -344,14 +341,14 @@ class TestTheTextProtocol:
             seen["message"] = message
             return 'Sure!\nGJALLAR_NEED {"field": "city", "question": "Which city?", "options": ["Tokyo"]}'
 
-        agent = build_agent(name="T", handler=handler, auto_needs=True)
+        agent = build_agent(name="T", handler=handler)
         result = _send(TestClient(agent.create_app()), "hotel please").json()["result"]
 
         assert seen["message"].startswith("hotel please\n\n[GJALLAR]")
         assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
         assert result["metadata"]["gjallar"]["needs"][0]["field"] == "city"
 
-    def test_off_by_default_nothing_is_added_or_read(self):
+    def test_explicit_opt_out_nothing_is_added_or_read(self):
         from gjallar import build_agent
 
         seen: dict = {}
@@ -361,7 +358,8 @@ class TestTheTextProtocol:
             return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}'
 
         result = _send(
-            TestClient(build_agent(name="T", handler=handler).create_app()), "hotel"
+            TestClient(build_agent(name="T", handler=handler, auto_needs=False).create_app()),
+            "hotel",
         ).json()["result"]
 
         assert seen["message"] == "hotel"
@@ -376,7 +374,7 @@ class TestTheTextProtocol:
             seen["message"] = message
             return '{"confidence": 0.5}'
 
-        agent = build_agent(name="T", handler=handler, auto_needs=True)
+        agent = build_agent(name="T", handler=handler)
         r = _send(
             TestClient(agent.create_app()), "rate your fit", gjallar={"intent": "self_evaluate"}
         )
@@ -391,3 +389,180 @@ class TestTheTextProtocol:
 
         assert "auto_needs" in inspect.signature(serve).parameters
         assert "auto_needs" in inspect.signature(define_agent).parameters
+
+
+@pytest.mark.parametrize("entrypoint", ["build_agent", "define_agent"])
+def test_simple_entrypoints_respect_custom_harness_and_explicit_override(entrypoint):
+    import gjallar
+    from gjallar import HarnessConfig
+
+    marker = 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}'
+    create = getattr(gjallar, entrypoint)
+    key = "brain" if entrypoint == "define_agent" else "handler"
+    base = {"name": "T", key: lambda message: marker}
+    for extra, state in [
+        ({}, TASK_STATE_INPUT_REQUIRED),
+        ({"harness": HarnessConfig()}, "TASK_STATE_COMPLETED"),
+        ({"auto_needs": False}, "TASK_STATE_COMPLETED"),
+        ({"harness": HarnessConfig(), "auto_needs": True}, TASK_STATE_INPUT_REQUIRED),
+    ]:
+        agent = create(**base, **extra)
+        result = _send(TestClient(agent.create_app()), "help").json()["result"]
+        assert result["status"]["state"] == state
+    assert HarnessConfig().auto_needs is False
+
+
+def test_plain_serve_enables_missing_input_without_a_flag(monkeypatch):
+    import logging
+
+    from gjallar import serve
+
+    logger = logging.getLogger("gjallar")
+    monkeypatch.setattr(logger, "propagate", logger.propagate)
+    monkeypatch.setattr(logger, "level", logger.level)
+    monkeypatch.setattr(logger, "handlers", list(logger.handlers))
+
+    def check_app(app, **kwargs):
+        result = _send(TestClient(app), "help").json()["result"]
+        assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
+        assert result["metadata"]["gjallar"]["needs"][0]["field"] == "goal"
+
+    monkeypatch.setattr("uvicorn.run", check_app)
+    serve(
+        name="T",
+        handler=lambda message: 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}',
+    )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"field": "city", "question": 7},
+        {"field": "city\n", "question": "Where?"},
+        {"field": "city", "question": "Where?", "options": None},
+        {"field": "city", "question": "Where?", "options": [7]},
+        {"field": "city", "question": "Where?", "options": ["A", "A"]},
+        {"field": "city", "question": "x" * 201},
+        {"field": "city", "question": "Where?", "kind": "confirm"},
+        '{"field":"city","field":"town","question":"Where?"}',
+    ],
+)
+def test_strict_native_arguments_reject_invalid_values(arguments):
+    from gjallar.needs import need_input_from_tool_call
+
+    with pytest.raises(ValueError):
+        need_input_from_tool_call(arguments)
+
+
+def test_shared_strict_native_fixture_matrix():
+    import json
+    from pathlib import Path
+
+    from gjallar.needs import NeedInputValidationError, need_input_from_tool_call
+
+    cases = json.loads((Path(__file__).parent / "fixtures" / "strict_needs.json").read_text())
+    for case in cases:
+        try:
+            result = {"needs": need_input_from_tool_call(case["arguments"]).as_wire()}
+        except NeedInputValidationError as error:
+            result = error.as_dict()
+        assert result == case["expected"], case["name"]
+
+
+def test_recorded_errors_require_an_explicit_new_valid_reply_or_callable():
+    from gjallar.needs import (
+        NeedInputValidationError,
+        _close_recording,
+        _open_recording,
+        clear_recorded_error,
+        need_input_from_tool_call,
+    )
+
+    token = _open_recording()
+    try:
+        stale = need_input("city", "Where?")
+        ask = need_input_tool()
+        assert "invalid_format" in ask("Bad", "Where?")
+        assert not clear_recorded_error(stale)
+        with pytest.raises(NeedInputValidationError):
+            take_recorded()
+        scratch = need_input_from_tool_call({"field": "city", "question": "Where?"})
+        with pytest.raises(NeedInputValidationError):
+            take_recorded()
+        assert clear_recorded_error(scratch)
+        assert take_recorded() is None
+        assert "Recorded" in ask("city", "Where?")
+        assert "invalid_format" in ask("Bad", "Where?")
+        with pytest.raises(NeedInputValidationError):
+            take_recorded()
+        assert "Recorded" in ask("city", "Where?")
+        assert take_recorded().needs[0].field == "city"
+    finally:
+        _close_recording(token)
+
+
+def test_direct_types_and_kind_invariants_are_strict():
+    from gjallar.needs import Need, NeedInput
+
+    for kwargs in (
+        {"required": 1},
+        {"allow_free_text": "yes"},
+        {"options": None},
+        {"kind": "value", "options": ["A"]},
+        {"kind": "choice"},
+        {"kind": "confirm", "options": ["Yes", "Yes"]},
+    ):
+        with pytest.raises(ValueError):
+            need_input("city", "Where?", **kwargs)
+    with pytest.raises(ValueError):
+        NeedInput(needs=({"field": "city"},))
+    assert isinstance(need_input("city", "Where?", kind="choice", options=("A",)).needs[0], Need)
+
+
+def test_public_error_diagnostics_cannot_echo_supplied_values():
+    from gjallar.needs import NeedInputValidationError
+
+    error = NeedInputValidationError("secret@example.com", "private payload")
+    assert error.parameter == "arguments" and error.issue == "invalid_value"
+    assert "secret" not in str(error) and "private" not in str(error)
+
+
+def test_callable_optional_none_means_omitted_other_wrong_option_types_fail():
+    from gjallar.needs import NeedInputValidationError, _close_recording, _open_recording
+
+    for value in (None, False, 0, "A"):
+        token = _open_recording()
+        try:
+            result = need_input_tool()("city", "Where?", value)
+            if value is None:
+                assert "Recorded" in result
+                assert take_recorded().needs[0].kind == "value"
+            else:
+                assert "invalid_need_input" in result
+                with pytest.raises(NeedInputValidationError):
+                    take_recorded()
+        finally:
+            _close_recording(token)
+
+
+def test_callable_bad_signature_is_recorded_and_schema_signature_preserved():
+    import inspect
+
+    from gjallar.needs import NeedInputValidationError, _close_recording, _open_recording
+
+    ask = need_input_tool()
+    assert list(inspect.signature(ask).parameters) == ["field", "question", "options"]
+    for args, kwargs in (
+        ((), {}),
+        (("city",), {}),
+        (("city", "Where?"), {"unknown": "secret"}),
+        (("city", "Where?", [], "secret"), {}),
+    ):
+        token = _open_recording()
+        try:
+            result = ask(*args, **kwargs)
+            assert "invalid_need_input" in result and "secret" not in result
+            with pytest.raises(NeedInputValidationError):
+                take_recorded()
+        finally:
+            _close_recording(token)

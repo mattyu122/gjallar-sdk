@@ -218,12 +218,13 @@ def build_agent(
 
     # Resolve the harness policy: explicit ``harness=`` config wins; convenience
     # kwargs override individual fields. Secure defaults apply when nothing is
-    # passed. ``rate_limit``/``max_message_bytes`` use a sentinel so that an
-    # explicit ``None`` (which DISABLES the guard) is distinguishable from "not
+    # passed; simple entrypoints enable the missing-input text protocol.
+    # A supplied harness keeps its policy unchanged. ``rate_limit`` and
+    # ``max_message_bytes`` use a sentinel so that an explicit ``None`` (which DISABLES the guard) is distinguishable from "not
     # provided".
     from gjallar.harness import HarnessConfig
 
-    cfg = harness or HarnessConfig()
+    cfg = harness if harness is not None else HarnessConfig(auto_needs=True)
     overrides: dict[str, Any] = {}
     if signature_mode is not None:
         overrides["signature_mode"] = signature_mode
@@ -288,13 +289,7 @@ def define_agent(
     separate increment. ``eval_llm`` is :func:`build_agent`'s, named here
     because every tool-running ``gjallar init`` scaffold passes it.
     """
-    from gjallar.harness import HarnessConfig
-
-    harness = kwargs.pop("harness", None) or HarnessConfig()
-    if public_url is not None:
-        from dataclasses import replace
-
-        harness = replace(harness, public_url=public_url)
+    harness = kwargs.pop("harness", None)
     return build_agent(
         name=name,
         description=description,
@@ -302,6 +297,7 @@ def define_agent(
         capabilities=actions,
         handler=brain,
         harness=harness,
+        public_url=public_url,
         eval_llm=eval_llm,
         auto_needs=auto_needs,
         **kwargs,

@@ -170,10 +170,39 @@ async def handler(message: str, ctx) -> str:
 Each answer names its `source` — `user_confirmed`, `request` or
 `prior_answer`; a `confirm` need (two options, affirmative then negative) is
 never answered on the user's behalf. `claude(...)` and `openai(...)` carry the
-`ask_for_detail` tool automatically; for any other model, `serve(...,
-auto_needs=True)` (which `gjallar init` writes) lets it ask with one reply
-line and no tool wiring, or hand it `need_input_tool()`. Details in
+`ask_for_detail` tool automatically; for any other model, plain `serve(...)`, `build_agent(...)` and
+`define_agent(...)` enable the `GJALLAR_NEED` reply-marker protocol by default,
+with no tool wiring. Set `auto_needs=False` to opt out, or supply a custom
+`HarnessConfig` to retain its policy. You can also hand the model
+`need_input_tool()` for native function calls. This default adds instructions
+and parses explicit markers; it does not infer arbitrary questions or inject
+a native tool into a custom provider. Details in
 `docs/guides/03-examples.md`.
+
+The automatic default and strict validation below require **0.32.3 or later**.
+Install `gjallar>=0.32.3` in Python or `gjallar-sdk@^0.32.3` in TypeScript.
+Older 0.32.0/0.32.1 needs `auto_needs=True` (`autoNeeds: true`) for the
+reply-marker path until you upgrade.
+
+Missing-input requests are validated without coercion or truncation. A native
+`ask_for_detail` call accepts exactly `field`, `question`, and optional
+`options`: a lowercase field slug of at most 32 characters, a nonblank single-line
+question of at most 200 Unicode code points, and at most six distinct nonblank
+single-line option labels of at most 60 code points each. Values must have the
+expected types. Raw JSON `options: null` is rejected; only the callable wrapper
+treats Python `None` / TypeScript `null` as an omitted optional argument. Bounds count the original Unicode text, and option labels are
+distinct by exact string equality; accepted whitespace is preserved. Direct `need_input` / `needInput` supports `value` with no
+options, `choice` with at least one option, or `confirm` with exactly two
+distinct options, affirmative then negative; boolean flags must be booleans.
+
+Raw conversion raises `NeedInputValidationError`; let it propagate or explicitly
+repair and submit a valid request. The callable returns repair instructions and
+records the failure until a valid retry replaces it. Returning ordinary prose
+while ignoring that failure does not complete the task: the SDK reports
+JSON-RPC `-32000` with reason `invalid_need_input` (HTTP 500 for direct invokes).
+Invalid markers and mixed valid/invalid batches are rejected as a whole. No
+automatic model/provider retry is promised. Runtime validation remains
+authoritative even when a provider accepts the tool schema.
 
 ### Let your coding agent do all of this
 

@@ -27,7 +27,7 @@ driving the runtime yourself — reach for ``GjallarAgent``, which is the class
 ``serve()`` builds internally.
 """
 
-__version__ = "0.32.1"
+__version__ = "0.32.3"
 
 from gjallar import history
 from gjallar.agent import GjallarAgent
@@ -58,6 +58,7 @@ from gjallar.needs import (
     NEED_INPUT_TOOL_NAME,
     Need,
     NeedInput,
+    NeedInputValidationError,
     need_input,
     need_input_from_tool_call,
     need_input_tool,
@@ -104,6 +105,7 @@ __all__ = [
     "need_input_from_tool_call",
     "parse_marked",
     "NeedInput",
+    "NeedInputValidationError",
     "Need",
     "NEED_INPUT_TOOL_NAME",
     "NEED_INPUT_TOOL_DESCRIPTION",

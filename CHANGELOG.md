@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.32.3 — Strict missing-input validation and simple defaults (2026-10-05)
+
+Plain Python `serve`, `build_agent`, and `define_agent`, and their TypeScript
+counterparts, now enable the missing-input text protocol when no custom harness
+is supplied. A handler receives the SDK instruction and can return an explicit
+`GJALLAR_NEED {...}` marker to produce an input-required task without an
+`auto_needs=True` / `autoNeeds: true` flag. This does not infer arbitrary
+questions or inject native function tools into custom model clients.
+
+- Explicit false opts out. A supplied `HarnessConfig` retains its own policy;
+  its low-level default remains false. Convenience flags override that policy.
+- Both authoring aliases delegate default resolution to the same builder.
+- Self-evaluation receives no missing-input instruction. Continuation answers
+  and native tool APIs remain available.
+
+Strict validation now applies to direct requests, native arguments, callable
+recordings, and markers. Unknown native keys, wrong types, invalid field slugs,
+blank/multiline/overlong questions, duplicate or malformed option labels,
+invalid kinds and non-boolean flags are rejected without coercion or truncation.
+Questions and labels use Unicode code-point limits (200 and 60); a request has
+at most five distinct fields and six distinct options per field.
+
+- Export `NeedInputValidationError` in both languages; raw conversion throws
+  it. Its safe details identify a parameter path and issue without reflecting
+  rejected customer/model content.
+- A callable returns a repair message and records the error; an accepted valid
+  retry clears it. Ignoring invalid input cannot produce completed prose:
+  JSON-RPC `-32000`, reason `invalid_need_input`, or direct HTTP 500.
+- Reject an invalid marker or mixed valid/invalid batch as a whole. A direct
+  `value` has no options, `choice` at least one, and `confirm` exactly two
+  distinct options. Boolean flags are not coerced.
+- Native schemas remain provider-compatible rather than globally imposing
+  `strict: true`. Runtime validation is authoritative. No automatic provider
+  retry is promised.
+
+Install Python `gjallar>=0.32.3` or npm `gjallar-sdk@^0.32.3` for these
+defaults and strict validation. Older 0.32.0/0.32.1 keeps its explicit
+missing-input opt-in behavior until upgraded.
+
 ## 0.32.1 — npm `gjallar publish` reads the registry's answer the way pip does (2026-10-02)
 
 Only the npm CLI changes. The pip package is the same as 0.32.0; its version

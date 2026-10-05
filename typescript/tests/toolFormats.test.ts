@@ -11,6 +11,14 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { NEED_INPUT_PARAMETERS_SCHEMA } from "../src/needs.js";
+import { needInputToolSpec } from "../src/toolFormats.js";
+
+it("Gemini needs use JSON Schema without dropping runtime constraints", () => {
+  const declaration = (needInputToolSpec("gemini") as any).functionDeclarations[0];
+  expect(declaration.parametersJsonSchema).toBe(NEED_INPUT_PARAMETERS_SCHEMA);
+  expect(declaration).not.toHaveProperty("parameters");
+});
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

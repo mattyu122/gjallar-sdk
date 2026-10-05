@@ -395,7 +395,7 @@ async function runPipeline(agent: GjallarAgent, message: string, isEval = false)
 describe("pipeline auto-recall injection", () => {
   it("prepends the customer's past context to the message — no handler code", async () => {
     const seen: Record<string, string> = {};
-    const agent = buildAgent({
+    const agent = buildAgent({ autoNeeds: false,
       name: "B",
       signatureMode: "open",
       handler: (message: string, _session: unknown) => {
@@ -453,7 +453,7 @@ describe("pipeline auto-recall injection", () => {
       posted.called = true;
       return fakeResponse(200, {});
     };
-    const agent = buildAgent({
+    const agent = buildAgent({ autoNeeds: false,
       name: "B",
       signatureMode: "open",
       handler: (message: string, _session: unknown) => {
@@ -683,4 +683,27 @@ describe("model defaults", () => {
     expect(mem.summary).toBe("");
     expect(mem.snippets).toEqual([]);
   });
+});
+
+it("plain builder combines automatic recall and missing input", async () => {
+  const { NeedInput } = await import("../src/needs.js");
+  let seen = "";
+  const agent = buildAgent({
+    name: "B", signatureMode: "open",
+    handler: (message) => {
+      seen = message;
+      return 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}';
+    },
+  });
+  const cb = grantRecall({ summary: "Prefers concise advice.", snippets: [] });
+  const pipeline = await agent.pipeline();
+  const result = await run(cb, () => pipeline.run({
+    message: "help", ctx: { contextId: "c", taskId: "t" }, clientIp: "127.0.0.1",
+    gjallarMeta: {}, requestId: "r", isEval: false,
+  }));
+  expect(seen).toContain("REMEMBERED CONTEXT");
+  expect(seen).toContain("Prefers concise advice.");
+  expect(seen).toContain("GJALLAR_NEED");
+  expect(result).toBeInstanceOf(NeedInput);
+  expect((result as InstanceType<typeof NeedInput>).needs[0]!.field).toBe("goal");
 });

@@ -146,12 +146,17 @@ def _gemini_envelope(tool: _Tool) -> dict[str, Any]:
     # snake_case keys: the google-genai SDK accepts these directly in
     # GenerateContentConfig(tools=[...]). Raw REST callers need camelCase
     # ("functionDeclarations"); that spelling is on them, not baked in here.
+    # FunctionDeclaration.parameters is Google's restricted OpenAPI Schema.
+    # The need's strict JSON Schema uses additionalProperties/uniqueItems;
+    # preserve those through the mutually exclusive JSON Schema surface.
+    # https://ai.google.dev/api/caching#FunctionDeclaration
+    schema_key = "parameters_json_schema" if tool.name == NEED_INPUT_TOOL_NAME else "parameters"
     return {
         "function_declarations": [
             {
                 "name": tool.name,
                 "description": tool.description,
-                "parameters": tool.schema,
+                schema_key: tool.schema,
             }
         ]
     }

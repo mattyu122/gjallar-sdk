@@ -44,10 +44,11 @@ tsconfig sets "module": "commonjs", which needs the extra tsconfig
 described in phase 4; say so if you hit it.
 
 PHASE 1 — LANGUAGE AND INSTALL
-A pyproject.toml or requirements.txt means Python: pip install gjallar.
-A package.json means TypeScript: npm install gjallar-sdk. Follow only
-that language's notes from here on. Install 0.31 or later: phase 4
-describes the files it writes, and steps g and h need it.
+A pyproject.toml or requirements.txt means Python: pip install "gjallar>=0.32.3".
+A package.json means TypeScript: npm install gjallar-sdk@^0.32.3. Follow only
+that language's notes from here on. Install 0.32.3 or later for the scaffold
+described in phase 4, automatic missing-input instructions and strict
+parameter validation. Step g also explains the older-version fallback.
 
 Install before you run any gjallar command. The CLI is called gjallar
 but the TypeScript package is gjallar-sdk, and a different package owns
@@ -193,11 +194,17 @@ beside the real one is still how a repo ends up deploying the wrong file.
      handler is; pick one and say which in the report:
        - gjallar's own claude(...) or openai(...) brain: nothing to add.
          It carries the ask_for_detail tool on every call.
-       - any other framework or model: the scaffolder wrote
-         auto_needs=True (TypeScript: autoNeeds: true) on the agent
-         definition — keep it. If you upgraded an existing entry point
-         in phase 3, add it there. It appends one instruction to each
-         message and reads a GJALLAR_NEED line out of the reply.
+       - any other framework or model: plain serve/build_agent/define_agent
+         (TypeScript: serve/buildAgent/defineAgent) enables missing-input
+         instructions and the GJALLAR_NEED reply-marker parser by default
+         in SDK 0.32.3+.
+         No auto_needs=True / autoNeeds: true flag is needed. On published
+         0.32.0/0.32.1, keep or add auto_needs=True / autoNeeds: true
+         until upgrading to 0.32.3 or later.
+         Forward the full incoming message to the model. This is a text
+         protocol, not native tool injection or arbitrary question detection.
+         A custom HarnessConfig retains its policy; explicitly set
+         auto_needs=False / autoNeeds: false only to opt out.
        - where my own code can tell that a required detail is missing,
          return need_input("city", "Which city?", kind="choice",
          options=["Tokyo", "Osaka"]) instead of a sentence (TypeScript:
@@ -208,9 +215,18 @@ beside the real one is still how a repo ends up deploying the wrong file.
      prior_answer). Before an action on the customer's behalf — booking,
      paying — ask a confirm: kind="confirm", options=[affirmative,
      negative]; Gjallar never answers one for the customer, so insist on
-     source user_confirmed there. Bounds: field is snake_case, question
-     one line under 200 characters, at most six options, at most five
-     needs per reply.
+     source user_confirmed there. Validate without coercion or truncation:
+     field fully matches ^[a-z][a-z0-9_]{0,31}$; question is nonblank,
+     single-line and at most 200 Unicode code points. At most six distinct
+     nonblank single-line string options, at most 60 code points each;
+     at most five distinct needs. Native arguments accept only field,
+     question, optional options. Direct value forbids options; choice
+     needs at least one; confirm needs exactly two distinct options;
+     required and sensitive must be real booleans. Invalid conversion
+     raises NeedInputValidationError. Callable repair text records an
+     error until a valid retry; ignoring it is an invocation error, not
+     completed prose. Invalid markers or mixed batches are rejected
+     together. Do not promise an automatic model/provider repair call.
   h. Before routing a task, Gjallar asks every candidate "can you do
      this?" — a message/send flagged intent self_evaluate that wants a
      small JSON verdict back. Without eval_llm (TypeScript: evalLlm) it
@@ -296,10 +312,39 @@ Run these. Do not tell me to run them.
 - `confirm` needs two options, affirmative then negative; Gjallar never
   answers one for the customer.
 - `claude(...)` / `openai(...)` from the SDK carry the `ask_for_detail` tool;
-  any other model: `auto_needs=True` / `autoNeeds: true` (the scaffold sets
-  it) or `need_input_tool()`.
-- Bounds: field `^[a-z][a-z0-9_]{0,31}$`, question ≤ 200 chars, ≤ 6 options
-  of ≤ 60 chars, ≤ 5 needs per reply.
+  any other model: plain `serve(...)` enables the `GJALLAR_NEED` marker
+  protocol by default in SDK 0.32.3+, with no flag
+  required. Published 0.32.0/0.32.1 requires `auto_needs=True` /
+  `autoNeeds: true` until that upgrade. Native calls
+  remain optional through `need_input_tool()` / `needInputTool()`. Custom
+  `HarnessConfig` policy is respected; `auto_needs=False` / `autoNeeds: false`
+  explicitly opts out. Self-evaluation does not receive these instructions.
+- Strict validation in 0.32.3: native args are exactly `field`,
+  `question`, optional `options`; reject unknown keys and non-string values.
+  Field fully matches `^[a-z][a-z0-9_]{0,31}$`; question is nonblank and
+  single-line, ≤ 200 Unicode code points. At most six distinct nonblank
+  single-line option strings, ≤ 60 code points each; ≤ 5 distinct needs.
+  Never truncate or coerce. Direct `value` forbids options, `choice` requires
+  at least one, `confirm` exactly two distinct; boolean flags are booleans.
+- Raw helpers throw `NeedInputValidationError`; callable failures return safe
+  repair text and remain recorded until an accepted valid retry. Ignoring the
+  error cannot yield completed prose: JSON-RPC `-32000`, reason
+  `invalid_need_input`, or direct HTTP 500. Reject malformed markers and mixed
+  batches as a whole. Native schema guidance never replaces runtime validation;
+  no automatic model/provider retry is guaranteed.
+
+## Reference: automatic recall
+
+- No developer flag is needed: SDK auto-recall is on by default, but requires
+  a network-issued callback and account-level customer consent, off by default.
+- Recall contains only bounded snippets from the same customer's earlier
+  sessions with this agent. Other agents' conversations and global preference
+  memories are excluded. The callback binds customer and agent scope.
+- The current network implementation ranks a bounded recent candidate set
+  using lexical PostgreSQL search, not embeddings, and returns empty summary.
+- These network changes require deployment and the consent migration. Do not
+  promise recall availability before that rollout. Native model-driven recall
+  tools are optional; the default path needs no manual tool registration.
 
 ## Reference: answering "can you do this?" (SDK 0.30+)
 

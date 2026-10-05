@@ -390,7 +390,7 @@ describe("evalLlm cheap path", () => {
   it("keeps regular messages on the main handler even with evalLlm registered", async () => {
     const mainCalls: string[] = [];
     const cheapCalls: string[] = [];
-    const agent = buildAgent({
+    const agent = buildAgent({ autoNeeds: false,
       name: "Test",
       capabilities: ["x"],
       handler: (m) => {
@@ -465,7 +465,7 @@ describe("evalLlm cheap path", () => {
   });
 
   function routingAgent(mainCalls: string[], evalCalls: string[]): GjallarAgent {
-    return buildAgent({
+    return buildAgent({ autoNeeds: false,
       name: "Test",
       capabilities: ["x"],
       handler: (m) => {

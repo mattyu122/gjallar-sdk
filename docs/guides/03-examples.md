@@ -1013,6 +1013,49 @@ user, and the answer's `source` on `ctx.answers["book"]` is `user_confirmed`.
 For a handler driven by a model with tools, hand it `need_input_tool()`; a
 call records the need and the SDK acts on it after the handler returns.
 
+### Strict request validation (0.32.3)
+
+The runtime validates the complete request; it never truncates an overlong
+question or converts a number, boolean, or object to text. Native tool arguments
+have exactly two required keys, `field` and `question`, and optional `options`.
+Raw JSON `options: null` is rejected. Only the callable wrapper treats Python
+`None` / TypeScript `null` as an omitted optional argument.
+Unknown keys are rejected. `field` must fully match
+`^[a-z][a-z0-9_]{0,31}$`. Questions are nonblank, single-line strings of at most
+200 Unicode code points. Options, when present, must be an array of at most six
+distinct nonblank, single-line strings, each at most 60 code points; an empty
+array means a free-text value request. No normalization repairs malformed input.
+Lengths count the original text; accepted whitespace is preserved and option
+labels are distinct by exact string equality. Control characters and invalid
+Unicode surrogate sequences are rejected. A response contains at most five
+distinct fields.
+
+Direct `Need` / `need_input` / `needInput` requests have additional explicit
+controls: `kind="value"` forbids options, `choice` requires at least one, and
+`confirm` requires exactly two distinct labels, affirmative then negative.
+`required` and `sensitive` must be booleans. The native tool schema has no `kind`
+parameter; supplying Yes/No suggestions is a choice, not action authorization.
+
+```python
+from gjallar import need_input_from_tool_call
+
+# Inside your native tool dispatcher: validate, return, and let validation
+# errors propagate. Do not turn a malformed call into a successful text reply.
+return need_input_from_tool_call(call.function.arguments)
+```
+
+The TypeScript equivalent is `return needInputFromToolCall(call.function.arguments)`.
+Malformed raw conversion throws the exported `NeedInputValidationError`
+(a `ValueError` subclass in Python). A framework callable instead returns a safe
+repair message and records an invalid request. Feed that message back to your
+model only if you implement a bounded repair loop, then submit a valid retry;
+the valid callable clears the recorded failure. Validation alone is not a retry.
+If you simply ignore the failure and return prose, the SDK reports JSON-RPC
+`-32000` with reason `invalid_need_input`, or HTTP 500 for a direct invoke.
+A malformed marker or a batch mixing valid and invalid requests is rejected
+as a whole. The SDK does not promise another provider/model call to repair it.
+Provider schema support is guidance; runtime validation is authoritative.
+
 ### Without wiring anything
 
 Three ways the SDK asks on your behalf, from least to most work:
@@ -1020,9 +1063,15 @@ Three ways the SDK asks on your behalf, from least to most work:
 | Your handler is… | What to do | How it works |
 |---|---|---|
 | `claude(...)` or `openai(...)` from `gjallar.llm` | nothing | the brain sends the `ask_for_detail` tool on every call; a call ends the turn asking |
-| another framework's model, scaffolded by `gjallar init` | nothing | the scaffold sets `auto_needs=True`: one instruction is appended to each message and a `GJALLAR_NEED {...}` line in the reply ends the turn asking |
-| another framework's model, hand-written | one line | `serve(..., auto_needs=True)`, or hand the model `need_input_tool()` (or `need_input_tool_spec("gemini")` for a raw API) |
+| another framework's model, scaffolded by `gjallar init` | nothing | the simple API enables the text protocol by default: one instruction is appended to each message and a `GJALLAR_NEED {...}` line in the reply ends the turn asking |
+| another framework's model, hand-written | nothing | plain `serve(...)`, `build_agent(...)` or `define_agent(...)` enables the same reply-marker protocol; native calls are optional via `need_input_tool()` or `need_input_tool_spec("gemini")` |
 
-`auto_needs` is off unless you turn it on: it changes what your model sees.
+In 0.32.3, Python simple entrypoints enable `auto_needs` by default; TypeScript
+`serve`, `buildAgent` and `defineAgent` mirror this with `autoNeeds`. The
+low-level `HarnessConfig` default remains false: a custom harness keeps its
+policy, and an explicit `auto_needs=False` / `autoNeeds: false` opts out.
+This changes what the model sees and parses only explicit markers; it does
+not infer arbitrary questions or install a native function tool in a custom
+model API. Self-evaluation requests receive no missing-input instructions.
 A real tool call is more exact than the text protocol — a model may not follow
 an instruction — so prefer the tool where your framework takes one.

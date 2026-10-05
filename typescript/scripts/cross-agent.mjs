@@ -29,6 +29,8 @@ const agent = buildAgent({
   name: "Cross Probe",
   capabilities: ["reservations", { id: "menu", name: "Menu" }],
   industry: "restaurant",
+  // Transport-only echo fixture: do not echo model instructions as task output.
+  autoNeeds: false,
   // `ctx.contextId`, not `ctx.id`: `Session.id` became `AgentContext.context_id`
   // in 0.17.0 and this fixture kept reading the old name, so `ctx=undefined`
   // went onto the wire and the "contextId parsed" check has been red ever

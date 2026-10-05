@@ -627,7 +627,7 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
         seen["message"] = message
         return "done"
 
-    agent = build_agent(name="B", handler=handler, signature_mode="open")
+    agent = build_agent(auto_needs=False, name="B", handler=handler, signature_mode="open")
     token = _grant_recall(
         monkeypatch,
         {
@@ -724,7 +724,7 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
         return _FakeResponse(200, {})
 
     monkeypatch.setattr(history.httpx, "post", fake_post)
-    agent = build_agent(name="B", handler=handler, signature_mode="open")
+    agent = build_agent(auto_needs=False, name="B", handler=handler, signature_mode="open")
     token = _set_callback(Callback(url="http://h/history", token="t"))  # no recall_url
     try:
         agent._pipeline().run(
@@ -739,3 +739,32 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
         _reset_callback(token)
     assert seen["message"] == "hi"
     assert posted["called"] is False  # consent gate → never hit the network
+
+
+def test_plain_builder_combines_automatic_recall_and_missing_input(monkeypatch):
+    from gjallar.needs import NeedInput
+
+    seen = {}
+
+    def handler(message):
+        seen["message"] = message
+        return 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}'
+
+    agent = build_agent(name="B", handler=handler, signature_mode="open")
+    token = _grant_recall(monkeypatch, {"summary": "Prefers concise advice.", "snippets": []})
+    try:
+        result = agent._pipeline().run(
+            message="help",
+            ctx=AgentContext(context_id="c", task_id="t"),
+            client_ip="127.0.0.1",
+            gjallar_meta={},
+            request_id="r",
+            is_eval=False,
+        )
+    finally:
+        _reset_callback(token)
+    assert "REMEMBERED CONTEXT" in seen["message"]
+    assert "Prefers concise advice." in seen["message"]
+    assert "GJALLAR_NEED" in seen["message"]
+    assert isinstance(result, NeedInput)
+    assert result.needs[0].field == "goal"

@@ -23,7 +23,13 @@ from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.harness.task_health import RecentTasksFailed
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
-from gjallar.needs import NeedInput, _close_recording, _open_recording, parse_answers
+from gjallar.needs import (
+    NeedInput,
+    NeedInputValidationError,
+    _close_recording,
+    _open_recording,
+    parse_answers,
+)
 
 # Handler dispatch gets its own CapacityLimiter, NOT anyio's process-global
 # default (40 tokens, shared with everything else Starlette offloads):
@@ -149,6 +155,20 @@ if TYPE_CHECKING:
     from gjallar.agent import GjallarAgent
 
 logger = logging.getLogger(__name__)
+
+
+def _need_input_failure(error: NeedInputValidationError, request_id: str) -> dict[str, str]:
+    """Report SDK parameter failures without logging arguments or a traceback."""
+    data = error.as_dict()
+    data["fix"] = "Correct the indicated need_input parameter and retry the tool call."
+    data["request_id"] = request_id
+    logger.warning(
+        "Invalid need_input | req=%s parameter=%s issue=%s",
+        request_id,
+        data["parameter"],
+        data["issue"],
+    )
+    return data
 
 
 def _first_text_part(parts: Any) -> str | None:
@@ -433,6 +453,14 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 },
                 status_code=hr.http_status,
             )
+        except NeedInputValidationError as error:
+            return JSONResponse(
+                {
+                    "error": "Agent produced invalid need_input parameters",
+                    **_need_input_failure(error, request_id),
+                },
+                status_code=500,
+            )
         except Exception as e:
             # Server-side gets the full traceback; the wire body gets the
             # exception class name only. The handler exception body could
@@ -644,6 +672,18 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                     },
                 },
                 status_code=hr.http_status,
+            )
+        except NeedInputValidationError as error:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": -32000,
+                        "message": "Agent produced invalid need_input parameters",
+                        "data": _need_input_failure(error, request_id),
+                    },
+                }
             )
         except Exception as e:
             if isinstance(e, RecentTasksFailed):

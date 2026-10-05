@@ -26,7 +26,6 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Answer } from "./models.js";
-import { parseJsonWithinDepth } from "./pyjson.js";
 
 export const MAX_NEEDS = 5;
 export const MAX_QUESTION_CHARS = 200;
@@ -40,6 +39,63 @@ export type NeedKind = (typeof KINDS)[number];
 const FIELD_RE = /^[a-z][a-z0-9_]{0,31}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
+
+export const MAX_ARGUMENT_BYTES = 16384;
+export const MAX_ARGUMENT_DEPTH = 16;
+
+const ERROR_PARAMETERS = new Set(["arguments", "field", "question", "options", "kind", "required", "allow_free_text", "needs"]);
+const ERROR_ISSUES = new Set(["string_required", "nonblank_required", "too_long", "single_line_required", "array_required", "too_many", "distinct_required", "invalid_format", "invalid_kind", "boolean_required", "value_requires_empty", "choice_requires_options", "confirm_requires_two", "nonempty_array_required", "need_required", "too_large", "invalid_json", "too_deep", "duplicate_key", "object_required", "unknown_parameter", "required", "invalid_value"]);
+
+export class NeedInputValidationError extends Error {
+  readonly reason = "invalid_need_input";
+  readonly code = "invalid_need_input";
+  readonly parameter: string;
+  readonly issue: string;
+  constructor(parameter: string, issue: string) {
+    const safeParameter = ERROR_PARAMETERS.has(parameter) ? parameter : "arguments";
+    const safeIssue = ERROR_ISSUES.has(issue) ? issue : "invalid_value";
+    super(`ask_for_detail: ${safeParameter}: ${safeIssue}. Correct the arguments and retry.`);
+    this.parameter = safeParameter;
+    this.issue = safeIssue;
+    this.name = "NeedInputValidationError";
+  }
+  asDict(): Record<string, string> {
+    return { reason: this.reason, code: this.code, parameter: this.parameter, issue: this.issue };
+  }
+}
+
+function invalid(parameter: string, issue: string): never {
+  const error = new NeedInputValidationError(parameter, issue);
+  const current = recording.getStore();
+  if (current) {
+    current.sequence += 1;
+    current.error = error;
+  }
+  throw error;
+}
+
+function strictText(value: unknown, parameter: string, limit: number): string {
+  if (typeof value !== "string") return invalid(parameter, "string_required");
+  if (Array.from(value).length > limit) return invalid(parameter, "too_long");
+  // No normalization: hidden controls and unpaired surrogates are invalid.
+  const points = Array.from(value);
+  if (points.some((c) => {
+    const point = c.codePointAt(0)!;
+    return point < 32 || point === 127 || (point >= 0xd800 && point <= 0xdfff) ||
+      point === 0x85 || point === 0x2028 || point === 0x2029 || /[​-‏‪-‮⁠-⁤⁦-⁩﻿]/u.test(c);
+  })) return invalid(parameter, "single_line_required");
+  const whitespace = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000";
+  if (points.every((point) => whitespace.includes(point))) return invalid(parameter, "nonblank_required");
+  return value;
+}
+
+function strictOptions(value: unknown): readonly string[] {
+  if (!Array.isArray(value)) return invalid("options", "array_required");
+  if (value.length > MAX_OPTIONS) return invalid("options", "too_many");
+  const options = Array.from(value, (item) => strictText(item, "options", MAX_OPTION_CHARS));
+  if (new Set(options).size !== options.length) return invalid("options", "distinct_required");
+  return options;
+}
 
 export interface NeedInit {
   kind?: NeedKind;
@@ -67,26 +123,29 @@ export class Need {
   readonly allowFreeText: boolean;
 
   constructor(field: string, question: string, init: NeedInit = {}) {
-    if (!FIELD_RE.test(field)) {
-      throw new Error(`needInput: field ${JSON.stringify(field)} must match ^[a-z][a-z0-9_]{0,31}$`);
+    if (typeof field !== "string" || !FIELD_RE.test(field) || field.includes("\n")) {
+      invalid("field", "invalid_format");
     }
-    const cleanQuestion = clean(question, MAX_QUESTION_CHARS);
-    if (!cleanQuestion) throw new Error(`needInput: ${JSON.stringify(field)} needs a question`);
-    const kind = init.kind ?? "value";
-    if (!KINDS.includes(kind)) throw new Error(`needInput: kind ${JSON.stringify(kind)} is not one of ${KINDS.join(", ")}`);
-    // Counted as given: an oversized list is refused before any of it is cleaned.
-    const given = init.options ?? [];
-    if (given.length > MAX_OPTIONS) throw new Error(`needInput: at most ${MAX_OPTIONS} options`);
-    const options = given.map((o) => clean(o, MAX_OPTION_CHARS)).filter(Boolean);
-    if (kind === "confirm" && options.length !== 2) {
-      throw new Error("needInput: a confirm needs exactly two options, [affirmative, negative]");
+    strictText(question, "question", MAX_QUESTION_CHARS);
+    if (!isRecord(init) || Object.keys(init).some((key) => !["kind", "options", "required", "allowFreeText"].includes(key))) {
+      invalid("arguments", "unknown_parameter");
     }
+    const kind = init.kind === undefined ? "value" : init.kind;
+    if (typeof kind !== "string" || !(KINDS as readonly string[]).includes(kind)) invalid("kind", "invalid_kind");
+    const required = init.required === undefined ? true : init.required;
+    const allowFreeText = init.allowFreeText === undefined ? true : init.allowFreeText;
+    if (typeof required !== "boolean") invalid("required", "boolean_required");
+    if (typeof allowFreeText !== "boolean") invalid("allow_free_text", "boolean_required");
+    const options = strictOptions(init.options === undefined ? [] : init.options);
+    if (kind === "value" && options.length) invalid("options", "value_requires_empty");
+    if (kind === "choice" && !options.length) invalid("options", "choice_requires_options");
+    if (kind === "confirm" && options.length !== 2) invalid("options", "confirm_requires_two");
     this.field = field;
-    this.question = cleanQuestion;
-    this.kind = kind;
-    this.options = Object.freeze(options);
-    this.required = init.required ?? true;
-    this.allowFreeText = init.allowFreeText ?? true;
+    this.question = question;
+    this.kind = kind as NeedKind;
+    this.options = Object.freeze([...options]);
+    this.required = required;
+    this.allowFreeText = allowFreeText;
     Object.freeze(this);
   }
 
@@ -114,11 +173,14 @@ export class NeedInput {
   readonly needs: readonly Need[];
 
   constructor(needs: readonly Need[]) {
-    if (needs.length === 0) throw new Error("needInput: at least one need");
-    if (needs.length > MAX_NEEDS) throw new Error(`needInput: at most ${MAX_NEEDS} needs`);
+    if (!Array.isArray(needs) || needs.length === 0) invalid("needs", "nonempty_array_required");
+    if (needs.length > MAX_NEEDS) invalid("needs", "too_many");
+    if (Array.from(needs).some((need) => !(need instanceof Need))) invalid("needs", "need_required");
     const fields = needs.map((n) => n.field);
-    if (new Set(fields).size !== fields.length) throw new Error("needInput: each field once");
+    if (new Set(fields).size !== fields.length) invalid("needs", "distinct_required");
     this.needs = Object.freeze([...needs]);
+    const current = recording.getStore();
+    if (current) validationStamps.set(this, [current, current.sequence]);
     Object.freeze(this);
   }
 
@@ -185,20 +247,34 @@ export function parseAnswers(gjallarMeta: unknown): Record<string, Answer> {
 
 interface Recorded {
   needs: Need[];
+  error: NeedInputValidationError | null;
+  sequence: number;
 }
 
 const recording = new AsyncLocalStorage<Recorded>();
+const validationStamps = new WeakMap<NeedInput, readonly [Recorded, number]>();
 
 /** Internal: the server records the tool form's needs around a handler call. */
 export function runWithNeedRecording<T>(fn: () => T): T {
-  return recording.run({ needs: [] }, fn);
+  return recording.run({ needs: [], error: null, sequence: 0 }, fn);
 }
 
 /** Internal: what the tool form recorded during this invocation, if anything. */
 export function takeRecorded(): NeedInput | null {
   const current = recording.getStore();
+  if (current?.error) throw current.error;
   if (!current || current.needs.length === 0) return null;
   return new NeedInput(current.needs);
+}
+
+/** Internal: only a freshly validated returned need repairs pending failure. */
+export function clearRecordedError(reply: NeedInput): boolean {
+  const current = recording.getStore();
+  const stamp = validationStamps.get(reply);
+  if (!current?.error || !stamp || stamp[0] !== current || stamp[1] < current.sequence) return false;
+  current.error = null;
+  current.needs = [];
+  return true;
 }
 
 /**
@@ -210,24 +286,30 @@ export function takeRecorded(): NeedInput | null {
  * the handler returns, whatever the model wrote after. Never throws inside a
  * handler: a malformed call returns the reason as text the model can act on.
  */
-export function needInputTool(): (field: string, question: string, options?: string[]) => string {
-  return function askForDetail(field: string, question: string, options?: string[]): string {
+export function needInputTool(): (field: string, question: string, options?: string[] | null) => string {
+  return function askForDetail(field: string, question: string, options?: string[] | null): string {
     const current = recording.getStore();
     if (!current) return "Not inside an invocation; ask in your reply instead.";
     let need: Need;
     try {
-      need = needInputFromToolCall({ field, question, options: options ?? [] }).needs[0]!;
+      if (arguments.length > 3) invalid("arguments", "unknown_parameter");
+      need = needInputFromToolCall({ field, question, options: options == null ? [] : options }).needs[0]!;
     } catch (e) {
-      return e instanceof Error ? e.message : String(e);
+      return JSON.stringify({ error: e instanceof NeedInputValidationError ? e.asDict() : new NeedInputValidationError("arguments", "invalid_value").asDict(), fix: "Correct the arguments and retry." });
     }
     // The first question for a field stands: a second call for the same field
     // would fail the "each field once" check when the needs are assembled,
     // after the model has already ended its turn.
     if (current.needs.some((n) => n.field === need.field)) {
+      current.error = null;
       return "Recorded already; the first question for that detail stands.";
     }
-    if (current.needs.length >= MAX_NEEDS) return `Recorded already; at most ${MAX_NEEDS} details per turn.`;
+    if (current.needs.length >= MAX_NEEDS) {
+      try { invalid("needs", "too_many"); }
+      catch (error) { return JSON.stringify({ error: (error as NeedInputValidationError).asDict(), fix: "Correct the arguments and retry." }); }
+    }
     current.needs = [...current.needs, need];
+    current.error = null;
     return "Recorded. End your turn now; Gjallar will get the answer.";
   };
 }
@@ -248,60 +330,91 @@ export const NEED_INPUT_PARAMETERS_SCHEMA = {
   properties: {
     field: {
       type: "string",
+      minLength: 1, maxLength: 32, pattern: "^[a-z][a-z0-9_]{0,31}$",
       description: "A short snake_case name for the detail, e.g. city, check_in, party_size.",
     },
     question: {
       type: "string",
+      minLength: 1, maxLength: 200,
       description: "What to ask the customer, in their language, one line.",
     },
     options: {
       type: "array",
-      items: { type: "string" },
+      items: { type: "string", minLength: 1, maxLength: 60 },
+      maxItems: 6, uniqueItems: true,
       description: "Up to six likely answers, shown as buttons. Omit when there are none.",
     },
   },
   required: ["field", "question"],
+  additionalProperties: false,
 } as const;
 
-/**
- * The need a model asked for through the tool. Throws for a malformed call,
- * with the reason in words the model can act on.
- */
-export function needInputFromToolCall(args: unknown): NeedInput {
-  let parsed: unknown = args;
-  if (typeof args === "string") {
-    try {
-      parsed = parseJsonWithinDepth(args);
-    } catch (e) {
-      throw new Error(`${NEED_INPUT_TOOL_NAME}: arguments are not JSON (${e instanceof Error ? e.message : String(e)})`);
-    }
+/** Decode bounded JSON, refusing duplicate keys before accepting any value. */
+function decodeArguments(text: string): unknown {
+  if (Array.from(text).some((char) => { const point = char.codePointAt(0)!; return point >= 0xd800 && point <= 0xdfff; })) invalid("arguments", "invalid_json");
+  if (Buffer.byteLength(text, "utf8") > MAX_ARGUMENT_BYTES) invalid("arguments", "too_large");
+  const stack: (Set<string> | null)[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '"') {
+      const start = i;
+      let escaped = false;
+      i += 1;
+      for (; i < text.length; i += 1) {
+        if (escaped) { escaped = false; continue; }
+        if (text[i] === "\\") { escaped = true; continue; }
+        if (text[i] === '"') break;
+      }
+      let after = i + 1;
+      while (after < text.length && /\s/.test(text[after]!)) after += 1;
+      if (text[after] === ":") {
+        let key: unknown;
+        try { key = JSON.parse(text.slice(start, i + 1)); }
+        catch { invalid("arguments", "invalid_json"); }
+        const keys = stack[stack.length - 1];
+        if (keys && typeof key === "string") {
+          if (keys.has(key)) invalid("arguments", "duplicate_key");
+          keys.add(key);
+        }
+      }
+    } else if (char === "{" || char === "[") {
+      stack.push(char === "{" ? new Set<string>() : null);
+      if (stack.length > MAX_ARGUMENT_DEPTH) invalid("arguments", "too_deep");
+    } else if (char === "}" || char === "]") stack.pop();
   }
-  if (!isRecord(parsed)) throw new Error(`${NEED_INPUT_TOOL_NAME}: arguments must be an object`);
-  const rawOptions = parsed["options"];
-  const options = Array.isArray(rawOptions) ? rawOptions.map((o) => String(o)) : [];
-  return needInput(String(parsed["field"] ?? ""), String(parsed["question"] ?? ""), {
-    kind: options.length ? "choice" : "value",
-    options,
+  try {
+    return JSON.parse(text, (_key, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value)) invalid("arguments", "invalid_json");
+      return value;
+    });
+  } catch (error) {
+    if (error instanceof NeedInputValidationError) throw error;
+    return invalid("arguments", "invalid_json");
+  }
+}
+
+/** Strict arguments; rejected calls remain pending until explicitly repaired. */
+export function needInputFromToolCall(args: unknown): NeedInput {
+  const parsed: unknown = typeof args === "string" ? decodeArguments(args) : args;
+  if (!isRecord(parsed)) return invalid("arguments", "object_required");
+  if (Object.keys(parsed).some((key) => !["field", "question", "options"].includes(key))) invalid("arguments", "unknown_parameter");
+  if (!Object.hasOwn(parsed, "field")) invalid("field", "required");
+  if (!Object.hasOwn(parsed, "question")) invalid("question", "required");
+  const options = Object.hasOwn(parsed, "options") ? strictOptions(parsed["options"]) : [];
+  return needInput(parsed["field"] as string, parsed["question"] as string, {
+    kind: options.length ? "choice" : "value", options,
   });
 }
 
-/**
- * The needs a model asked for across several tool calls, or null. A
- * malformed call is skipped: the model's text then stands as the reply. A
- * field asked for twice keeps its first question. Past the fifth distinct
- * field the rest are dropped, as the tool form drops them: a model that asks
- * for six details must not turn the request into a 500.
- */
+/** Validate the entire batch; keep the first valid question per field. */
 export function needsFromToolCalls(calls: Iterable<unknown>): NeedInput | null {
   const needs: Need[] = [];
   for (const args of calls) {
-    let need: Need;
-    try {
-      need = needInputFromToolCall(args).needs[0]!;
-    } catch {
-      continue;
+    const need = needInputFromToolCall(args).needs[0]!;
+    if (needs.every((n) => n.field !== need.field)) {
+      if (needs.length >= MAX_NEEDS) invalid("needs", "too_many");
+      needs.push(need);
     }
-    if (needs.length < MAX_NEEDS && needs.every((n) => n.field !== need.field)) needs.push(need);
   }
   return needs.length ? new NeedInput(needs) : null;
 }
@@ -311,8 +424,8 @@ export function needsFromToolCalls(calls: Iterable<unknown>): NeedInput | null {
 // reply, a marker followed by the same JSON the tool takes. The harness
 // (`autoNeeds: true`) appends the instruction to the customer's message and
 // reads the marker out of the reply. Less exact than a real tool call — it
-// depends on the model following the instruction — so it is off unless the
-// operator turns it on, and scaffolded projects turn it on.
+// depends on the model following the instruction. Simple entrypoints enable
+// it by default; custom harness policy and explicit false are respected.
 
 export const NEED_MARKER = "GJALLAR_NEED ";
 
@@ -331,13 +444,13 @@ export function withInstruction(message: string): string {
 }
 
 /**
- * The need a reply carries as marker lines, or null. Malformed marker lines
- * are ignored; a reply with no well-formed marker is plain text.
+ * Parse explicit markers strictly; ordinary replies contain no needs.
  */
 export function parseMarked(reply: string): NeedInput | null {
   const lines = (reply ?? "").split(/\r?\n/).map((line) => line.trim());
   return needsFromToolCalls(
-    lines.filter((line) => line.startsWith(NEED_MARKER)).map((line) => line.slice(NEED_MARKER.length)),
+    lines.filter((line) => line === "GJALLAR_NEED" || line.startsWith(NEED_MARKER))
+      .map((line) => line.slice("GJALLAR_NEED".length).trimStart()),
   );
 }
 

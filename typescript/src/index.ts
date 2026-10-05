@@ -31,7 +31,7 @@
  * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.32.1";
+export const VERSION = "0.32.3";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -62,6 +62,7 @@ export {
   needInputFromToolCall,
   parseMarked,
   NeedInput,
+  NeedInputValidationError,
   Need,
   NEED_INPUT_TOOL_NAME,
   NEED_INPUT_TOOL_DESCRIPTION,

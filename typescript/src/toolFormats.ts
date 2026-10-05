@@ -93,7 +93,15 @@ const FAMILIES: Record<EnvelopeFamily, (tool: Tool) => Record<string, unknown>> 
   // google-genai SDK is the one that takes snake_case; its twin module
   // emits that. Raw REST also uses camelCase.)
   gemini: (tool) => ({
-    functionDeclarations: [{ name: tool.name, description: tool.description, parameters: tool.schema }],
+    functionDeclarations: [{
+      name: tool.name,
+      description: tool.description,
+      // Google's restricted Schema cannot express the need's strict JSON
+      // Schema constraints. Preserve them on its JSON Schema surface.
+      ...(tool.name === NEED_INPUT_TOOL_NAME
+        ? { parametersJsonSchema: tool.schema }
+        : { parameters: tool.schema }),
+    }],
   }),
   bedrock: (tool) => ({
     toolSpec: {

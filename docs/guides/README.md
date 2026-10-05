@@ -169,8 +169,14 @@ stateless. Use `ctx.context_id` as a key for any caching of your own.
 
 ### Cross-conversation memory as a tool (0.18.0)
 
-When a customer has consented, Gjallar already recalls their past
-conversations automatically each turn. If you want your own model to decide
+With account-level customer consent (off by default) and a granted recall
+callback, the SDK automatically recalls bounded snippets from that customer's
+earlier conversations with the same agent. No developer flag is required.
+The current network implementation uses lexical PostgreSQL ranking over bounded
+recent candidates, not semantic embeddings, and returns an empty summary.
+Other agents' conversations and global preference memories are excluded.
+The network must deploy the recall routes and consent migration before it can
+grant this callback; installing the SDK alone does not enable it. If you want your own model to decide
 *when* a lookup is worth doing and *what* to ask, wire recall up as a native
 tool — `recall_tool` emits the right JSON envelope for whichever LLM you use,
 picked by provider or model name:

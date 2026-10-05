@@ -142,7 +142,7 @@ describe("buildAgent — shape, defaults, cap normalization", () => {
 
 describe("handler adapter — sync vs async, 1-arg vs 2-arg", () => {
   it("wraps a sync handler", async () => {
-    const agent = buildAgent({ name: "Test", handler: syncHandler });
+    const agent = buildAgent({ autoNeeds: false, name: "Test", handler: syncHandler });
     await withServer(agent, async (base) => {
       const body = await postA2a(base, "hi");
       expect(body["result"]["artifacts"][0]["parts"][0]["text"]).toBe("sync: hi");
@@ -150,7 +150,7 @@ describe("handler adapter — sync vs async, 1-arg vs 2-arg", () => {
   });
 
   it("wraps an async handler", async () => {
-    const agent = buildAgent({ name: "Test", handler: asyncHandler });
+    const agent = buildAgent({ autoNeeds: false, name: "Test", handler: asyncHandler });
     await withServer(agent, async (base) => {
       const body = await postA2a(base, "hi");
       expect(body["result"]["artifacts"][0]["parts"][0]["text"]).toBe("async: hi");
@@ -158,7 +158,7 @@ describe("handler adapter — sync vs async, 1-arg vs 2-arg", () => {
   });
 
   it("passes the ctx to a 2-arg handler", async () => {
-    const agent = buildAgent({ name: "Test", handler: asyncWithSession });
+    const agent = buildAgent({ autoNeeds: false, name: "Test", handler: asyncWithSession });
     await withServer(agent, async (base) => {
       const body = await postA2a(base, "hi");
       const text = body["result"]["artifacts"][0]["parts"][0]["text"] as string;
@@ -365,7 +365,7 @@ describe("buildAgent — publicUrl from GJALLAR_PUBLIC_URL", () => {
   });
 
   it("stays in warn mode when the env is unset (unsigned calls answered)", async () => {
-    const agent = buildAgent({ name: "E", handler: syncHandler });
+    const agent = buildAgent({ autoNeeds: false, name: "E", handler: syncHandler });
     expect(agent.harnessConfig!.publicUrl).toBeNull();
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await withServer(agent, async (base) => {

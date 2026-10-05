@@ -258,9 +258,11 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
 
   // Resolve the harness policy: explicit `harness` config wins; convenience
   // options override individual fields. Secure defaults apply when nothing
-  // is passed. `rateLimit`/`maxMessageBytes` distinguish an explicit `null`
+  // is passed; simple entrypoints enable the missing-input text protocol.
+  // A supplied harness retains its policy. `rateLimit`/`maxMessageBytes`
+  // distinguish an explicit `null`
   // (which DISABLES the guard) from "not provided" (`undefined`).
-  let cfg = opts.harness ?? new HarnessConfig();
+  let cfg = opts.harness ?? new HarnessConfig({ autoNeeds: true });
   const overrides: Partial<HarnessConfigInit> = {};
   if (opts.signatureMode != null) {
     overrides.signatureMode = opts.signatureMode;
@@ -277,8 +279,8 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   // publicUrl is how signatureMode='auto' resolves to strict — without an
   // option here the flagship serve()/buildAgent() path could never reach
   // enforcement. Mirrors defineAgent's wiring. Precedence: the explicit
-  // option, then a publicUrl already on the harness config (defineAgent
-  // puts its explicit option there), then $GJALLAR_PUBLIC_URL — so a
+  // option, then a publicUrl already on the harness config, then
+  // $GJALLAR_PUBLIC_URL — so a
   // deployment can flip the gate to strict without editing source, and a
   // URL the code names is never overridden by the environment.
   if (opts.publicUrl != null) {
@@ -369,15 +371,12 @@ export const DEFINE_AGENT_OPTION_KEYS: readonly string[] = Object.freeze(
  */
 export function defineAgent(opts: DefineAgentOptions): GjallarAgent {
   const { brain, actions, publicUrl, harness, ...rest } = opts;
-  let cfg = harness ?? new HarnessConfig();
-  if (publicUrl != null) {
-    cfg = replaceHarnessConfig(cfg, { publicUrl });
-  }
   return buildAgent({
     ...rest,
     capabilities: actions ?? null,
     handler: brain,
-    harness: cfg,
+    harness,
+    publicUrl,
   });
 }
 

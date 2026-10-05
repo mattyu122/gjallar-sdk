@@ -240,7 +240,9 @@ def test_claude_without_the_tool_sends_none(monkeypatch):
     assert "tools" not in captured["body"]
 
 
-def test_claude_a_malformed_tool_call_leaves_the_text_as_the_reply(monkeypatch):
+def test_claude_a_malformed_tool_call_fails_instead_of_hiding_behind_text(monkeypatch):
+    from gjallar.needs import NeedInputValidationError
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -258,14 +260,15 @@ def test_claude_a_malformed_tool_call_leaves_the_text_as_the_reply(monkeypatch):
         )
 
     _install_mock_async_client(monkeypatch, handler)
-    assert asyncio.run(claude(api_key="k")("hotel")) == "Which city?"
+    with pytest.raises(NeedInputValidationError) as exc:
+        asyncio.run(claude(api_key="k")("hotel"))
+    assert exc.value.parameter == "question"
+    assert exc.value.issue == "required"
 
 
-def test_claude_keeps_the_first_five_of_six_details_instead_of_failing(monkeypatch):
-    """Six ``ask_for_detail`` calls in one reply used to reach ``NeedInput``'s
-    five-need bound as a ValueError inside the handler: the request ended as
-    a 500 instead of asking for anything."""
-    from gjallar.needs import MAX_NEEDS, NeedInput
+def test_claude_six_details_fail_instead_of_silently_dropping_one(monkeypatch):
+    """An invalid batch fails as a whole instead of asking a partial question."""
+    from gjallar.needs import MAX_NEEDS, NeedInputValidationError
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -284,10 +287,10 @@ def test_claude_keeps_the_first_five_of_six_details_instead_of_failing(monkeypat
         )
 
     _install_mock_async_client(monkeypatch, handler)
-    result = asyncio.run(claude(api_key="k")("hotel"))
-
-    assert isinstance(result, NeedInput)
-    assert [n.field for n in result.needs] == [f"detail_{i}" for i in range(MAX_NEEDS)]
+    with pytest.raises(NeedInputValidationError) as exc:
+        asyncio.run(claude(api_key="k")("hotel"))
+    assert exc.value.parameter == "needs"
+    assert exc.value.issue == "too_many"
 
 
 def test_openai_carries_the_tool_and_a_call_ends_the_turn_asking(monkeypatch):
