@@ -119,6 +119,15 @@ backend until it's published and re-pinned. See the publish-and-pin sequence in
 
 ## Release
 
+Apply [gjallar-sdk-release](docs/skills/gjallar-sdk-release/SKILL.md) whenever
+publishing or completing a production SDK release. Every release must include
+an operator email and a detailed console Notifications notice, including routine
+fixes; both channels use the same release content. Publication alone is
+not workflow completion. Track notification failures and unknown outcomes
+explicitly. This standing email instruction does not authorize commits, pushes,
+package publication, or agent deployment. The skill is a procedure, not a
+background mailer; unattended delivery still needs an email provider and CI wiring.
+
 Two disjoint tag namespaces, both OIDC Trusted Publishing (no stored tokens):
 
 | Tag | Pipeline | Publishes |

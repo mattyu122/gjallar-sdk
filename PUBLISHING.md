@@ -1,5 +1,21 @@
 # Publishing `gjallar`
 
+## Mandatory operator email and console notification
+
+For every production SDK release, apply
+[gjallar-sdk-release](docs/skills/gjallar-sdk-release/SKILL.md). Prepare the
+canonical release notice and operator email before publishing, verify the package
+is actually installable, then publish the detailed notice to the console's
+Notifications tab and send email to current registered operators. Retain separate
+console and email evidence. Routine fixes require both channels. Combine Python/npm updates
+when both are available; if publication is partial, state that truthfully and
+track the remaining announcement. Include version, affected versions, change
+type, full details, upgrade steps, support deadline when applicable, and owned
+deployment status (Unknown without runtime evidence). Unsent, failed, or unknown notifications
+remain outstanding release work. Local installs and TestPyPI rehearsals do not
+trigger production announcements. See the skill for recipient ownership,
+deduplication, retries, and separate deployment authorization.
+
 Four paths, each addressing a different stage of the lifecycle. Pick the
 fastest one that answers your question and move on. All commands run from
 the **repo root** (this is the standalone `gjallar` repo — the package lives

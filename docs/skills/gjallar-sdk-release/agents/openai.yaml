@@ -1,0 +1,6 @@
+interface:
+  display_name: "Gjallar SDK Release"
+  short_description: "Release SDKs with operator email and console notices"
+  default_prompt: "Use $gjallar-sdk-release to coordinate this SDK release, publish the detailed console notice, and send the required operator emails."
+policy:
+  allow_implicit_invocation: true
