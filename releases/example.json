@@ -1,0 +1,14 @@
+{
+  "version": "X.Y.Z",
+  "packages": ["python", "typescript"],
+  "title": "SDK X.Y.Z: describe the main change",
+  "summary": "Explain the practical effect of this release.",
+  "change_type": "bug_fix",
+  "changes": ["Describe each reviewed change."],
+  "affected_versions": null,
+  "upgrade_steps": ["Install the exact published version, test, rebuild, and redeploy the agent."],
+  "release_notes_url": "https://gjallarai.com/docs",
+  "published_at": "YYYY-MM-DDTHH:MM:SSZ",
+  "support_ends_at": null,
+  "action_required": false
+}

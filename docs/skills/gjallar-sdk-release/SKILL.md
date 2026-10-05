@@ -14,9 +14,25 @@ both channels. Package publication, console visibility and email submission are
 separate obligations. Never call the release workflow complete while required
 notification work is pending, failed, or of unknown outcome.
 
-This is an agent workflow, not an installed background mailer. If unattended
-release-triggered delivery is requested, wire the release pipeline to a durable
-notification worker and an email provider; do not claim this file implements it.
+This skill documents the workflow. The separate SDK CI and API integration
+implements unattended Resend delivery after production publication. It requires
+migration 00081, a verified sender, Resend secrets, an enabled production worker
+and the isolated CI notification credential. Read `releases/README.md` in the SDK
+and `docs/operations/sdk-release-emails.md` in the sibling API. Code and this
+skill alone do not establish that those production prerequisites are installed.
+
+The active SDK remote is GitLab. Its npm tag pipeline publishes and then
+notifies. For Python, publish the exact reviewed distribution to PyPI through
+the authorized explicit process first, verify public availability, then push
+its reviewed `vX.Y.Z` production tag to GitLab to trigger the isolated Python
+notification job. It validates the tag/source/record and asks the API to check
+PyPI; it has no package publisher credentials. Protect both `v*` and `ts-v*`
+tags and restrict the shared notification key to its exact environment. A tag
+pushed too early fails notification; retry that job with unchanged reviewed
+metadata after publication is verified. Never republish to recover email.
+The optional GitHub publisher requires an accessible/configured mirror and
+its own isolated notification secret; its absence does not disable the active
+GitLab post-publication path.
 
 ## Scope and authorization
 
@@ -89,9 +105,11 @@ availability update. Never recommend installing an unpublished version.
 
 ## Mandatory operator email
 
-- Snapshot current production operators and group their agents by operator.
-  Send one private email per distinct verified address, with all that operator's
-  relevant agents. Never expose another operator's address or agent inventory.
+- Snapshot current production operators and group their agents by authoritative
+  account. Send one private email for that account's new package availability,
+  with its relevant agents. Exclude simultaneously verified accounts sharing an
+  address as ambiguous; never merge their private inventories or pick one.
+  Never expose another operator's address or agent inventory.
 - Announce every production release to current operators, even when an update
   is optional, their deployed SDK is unknown, or they use another A2A framework.
   Explain that standard A2A agents may require no Gjallar SDK change.
@@ -117,6 +135,13 @@ Adapt language to the operator's known preference. Keep announcements operationa
 
 ## Mandatory console notification
 
+- Prefer the production CI announcement path `POST /api/v1/sdk/releases/announce`
+  with the narrowly scoped `X-Release-Notification-Key`. It independently checks
+  package registries, publishes the available console notice and snapshots its
+  private email queue. A 202 queued result is separate from provider acceptance
+  and delivery. Missing mailer configuration is 503 with the console retained;
+  inspect aggregate `/sdk/releases/{id}/email-status` before retrying the same
+  reviewed metadata. Notification retries must not republish packages.
 - Use the API's admin publication path `POST /api/v1/sdk/releases`; prepare its
   structured metadata from the reviewed changelog. From the sibling API repo,
   `python -m scripts.publish_sdk_notification --file release.json` checks the
@@ -155,6 +180,12 @@ Adapt language to the operator's known preference. Keep announcements operationa
 
 ## Delivery evidence and recovery
 
+- The shared Resend ledger is the API's migration 00081 tables and service-only
+  RPCs. Use it for CI and configured API delivery; do not create a second local
+  ledger for the same production messages. It keys deduplication by environment,
+  authoritative operator account, SDK version and package ecosystem, freezes the
+  request before sending, and reconciles signed provider events. The current
+  verified email is a recipient snapshot, not the stable account identity.
 - Reuse the configured durable ledger. If none exists for an agent-run release,
   establish a private transactional ledger under
   `~/.gjallar/release-notifications/` (directory mode 0700, data files 0600),
@@ -163,10 +194,15 @@ Adapt language to the operator's known preference. Keep announcements operationa
   notification task. CI workers need shared durable storage, not an ephemeral
   runner file. If a suitable ledger cannot be established, retain pending drafts
   and report the missing storage instead of sending without recovery evidence.
-- Use a durable ledger keyed by production environment, verified recipient,
+- Use a durable ledger keyed by production environment, authoritative account,
   package ecosystem, version, and email channel. A combined email resolves both
   package keys. Atomically claim work before sending so concurrent release jobs
   cannot send the same announcement twice. Keep address lists out of public logs.
+  The current verified address is a snapshot, not the permanent deduplication
+  identity. If an address is later reassigned to a different account, that new
+  operator can receive its own availability notice at the same address. The
+  guarantee is per account, not one lifetime message per mailbox. Replaying an
+  existing notice never adds newly registered accounts to its old snapshot.
 - Store recipient-selection time, package availability evidence, content
   revision, send attempt/time, provider message ID, and outcome. Use provider
   idempotency when available. Never print credentials or tokens.

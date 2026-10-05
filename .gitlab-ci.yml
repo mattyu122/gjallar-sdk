@@ -33,6 +33,7 @@
 stages:
   - test
   - publish
+  - notify
 
 default:
   # Trusted Publishing requires Node >= 22.14 (npm docs) — not merely a recent
@@ -50,6 +51,33 @@ variables:
 .npm_changes: &npm_changes
   - typescript/**/*
   - .gitlab-ci.yml
+
+release:prepare:
+  stage: test
+  image: python:3.12-slim
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^ts-v/
+  script:
+    - python scripts/prepare_release_notice.py --tag "$CI_COMMIT_TAG" --trigger-package typescript
+  artifacts:
+    paths:
+      - release-notice.json
+    expire_in: 1 week
+
+# Python is published explicitly to PyPI before this reviewed production tag
+# is pushed. This job has no publisher credentials; the API independently
+# verifies the exact version is already available before accepting a notice.
+release:prepare-python:
+  stage: test
+  image: python:3.12-slim
+  rules: &python_release_rules
+    - if: $CI_COMMIT_TAG =~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
+  script:
+    - python scripts/prepare_release_notice.py --tag "$CI_COMMIT_TAG" --trigger-package python --notification-only
+  artifacts:
+    paths:
+      - release-notice.json
+    expire_in: 1 week
 
 npm:test:
   stage: test
@@ -98,6 +126,8 @@ npm:publish:
   needs:
     - job: npm:test
       artifacts: true
+    - job: release:prepare
+      artifacts: false
   rules:
     # Tag-driven only: a ts-v* tag is the single trigger for a real publish.
     - if: $CI_COMMIT_TAG =~ /^ts-v/
@@ -191,3 +221,113 @@ python:test:
     - pip install -e ".[dev]"
     - python --version
     - python -m pytest -x -q
+
+# Configure SDK_RELEASE_NOTIFICATION_KEY as a masked/protected project variable
+# scoped ONLY to environment sdk-release-notifications. Protect v* and ts-v* tags.
+# No release key belongs in test/publish jobs, public variables, or artifacts.
+.release-notify:
+  stage: notify
+  image: python:3.12-slim
+  # Per-socket waits do not bound a response that trickles bytes indefinitely.
+  timeout: 2m
+  variables:
+    GIT_STRATEGY: none
+  environment:
+    name: sdk-release-notifications
+  script:
+    - |
+      python3 -I - <<'PY'
+      import json
+      import os
+      import re
+      import time
+      import urllib.error
+      import urllib.request
+      from pathlib import Path
+      from uuid import UUID
+
+      class NoRedirect(urllib.request.HTTPRedirectHandler):
+          def redirect_request(self, *args, **kwargs):
+              return None
+
+      def announce():
+          package = os.environ.get("SDK_RELEASE_TRIGGER_PACKAGE", "")
+          prefix = {"python": "v", "typescript": "ts-v"}.get(package)
+          tag = os.environ.get("CI_COMMIT_TAG", "")
+          key = os.environ.get("SDK_RELEASE_NOTIFICATION_KEY", "")
+          try:
+              if prefix is None or not key or not re.fullmatch(prefix + r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+                  raise ValueError("Missing configuration or exact release tag")
+              body = Path("release-notice.json").read_bytes()
+              if len(body) > 128_000:
+                  raise ValueError("Oversized release metadata")
+              payload = json.loads(body)
+              version = tag.removeprefix(prefix)
+              if not isinstance(payload, dict) or payload.get("version") != version or payload.get("trigger_package") != package:
+                  raise ValueError("Release artifact does not match this publication")
+          except (OSError, ValueError):
+              print("Notification preparation/configuration failed; no request sent.")
+              return 1
+          opener = urllib.request.build_opener(NoRedirect())
+          for attempt in range(3):
+              request = urllib.request.Request(
+                  "https://api.gjallarai.com/api/v1/sdk/releases/announce",
+                  data=body,
+                  headers={"Content-Type": "application/json", "X-Release-Notification-Key": key},
+                  method="POST",
+              )
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      if response.status != 202:
+                          raise ValueError("Unexpected queue acknowledgement status")
+                      result = json.loads(response.read(128_000))
+                  notice = result.get("notification") if isinstance(result, dict) else None
+                  if result.get("status") != "queued" or result.get("email_worker_configured") is not True or not isinstance(notice, dict):
+                      raise ValueError("Unverified queue acknowledgement")
+                  notice_id = str(UUID(notice["id"]))
+                  packages = notice.get("packages")
+                  if notice.get("version") != version or not isinstance(packages, list) or package not in packages or any(item not in payload["packages"] for item in packages):
+                      raise ValueError("Acknowledgement does not match release availability")
+                  print(json.dumps({"status": "queued", "id": notice_id, "version": version, "packages": packages}))
+                  print("Email delivery is tracked server-side; queued does not mean sent or delivered.")
+                  return 0
+              except urllib.error.HTTPError as error:
+                  if error.code not in (429, 500, 502, 503, 504):
+                      print(f"Notification request rejected: HTTP {error.code}; resolve before retrying.")
+                      return 1
+              except (urllib.error.URLError, TimeoutError, ConnectionError):
+                  pass
+              except (ValueError, KeyError, TypeError, AttributeError):
+                  print("Notification acknowledgement is unverified; inspect server state before retrying.")
+                  return 1
+              if attempt < 2:
+                  time.sleep(2 ** (attempt + 1))
+          print("Notification request unresolved after three attempts; reconcile server state before retrying this job.")
+          return 1
+
+      if __name__ == "__main__":
+          raise SystemExit(announce())
+      PY
+
+release:notify:
+  extends: .release-notify
+  variables:
+    SDK_RELEASE_TRIGGER_PACKAGE: typescript
+  needs:
+    - job: npm:publish
+      artifacts: false
+    - job: release:prepare
+      artifacts: true
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^ts-v/
+
+release:notify-python:
+  extends: .release-notify
+  variables:
+    SDK_RELEASE_TRIGGER_PACKAGE: python
+  needs:
+    - job: python:test
+      artifacts: false
+    - job: release:prepare-python
+      artifacts: true
+  rules: *python_release_rules

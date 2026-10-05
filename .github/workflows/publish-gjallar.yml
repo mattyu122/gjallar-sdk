@@ -52,11 +52,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Verify reviewed production release metadata and source versions
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+        run: |
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            echo "Production publication requires an exact version tag and reviewed release JSON." >&2
+            exit 1
+          fi
+          python scripts/prepare_release_notice.py --tag "$GITHUB_REF_NAME" --trigger-package python --check-source
+
       - name: Install build backend
         run: python -m pip install --upgrade build
 
       - name: Build wheel and sdist
         run: python -m build
+
+      - name: Prepare immutable notification artifact and verify the built wheel
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+        run: python scripts/prepare_release_notice.py --tag "$GITHUB_REF_NAME" --trigger-package python --wheel-dir dist/
 
       - name: Run tests against the built package
         run: |
@@ -68,6 +81,14 @@ jobs:
         with:
           name: gjallar-dist
           path: dist/*
+
+      - name: Upload reviewed notification JSON
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-release-notice
+          path: release-notice.json
+          if-no-files-found: error
 
   publish-testpypi:
     name: Publish to TestPyPI
@@ -129,3 +150,94 @@ jobs:
           name: "gjallar ${{ github.ref_name }}"
           generate_release_notes: true
           files: dist/*
+
+  notify-release:
+    name: Queue console and operator email notifications
+    needs: [build, publish-pypi]
+    runs-on: ubuntu-latest
+    # Bound the whole job as well as each socket wait: a slow response can
+    # otherwise keep resetting the HTTP timeout without completing.
+    timeout-minutes: 2
+    environment: sdk-release-notifications
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-release-notice
+      - name: Submit reviewed release metadata
+        env:
+          SDK_RELEASE_NOTIFICATION_KEY: ${{ secrets.SDK_RELEASE_NOTIFICATION_KEY }}
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          import time
+          import urllib.error
+          import urllib.request
+          from pathlib import Path
+          from uuid import UUID
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          def announce():
+              package = "python"
+              prefix = "v"
+              tag = os.environ.get("GITHUB_REF_NAME", "")
+              key = os.environ.get("SDK_RELEASE_NOTIFICATION_KEY", "")
+              try:
+                  if not key or not re.fullmatch(prefix + r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
+                      raise ValueError("Missing configuration or exact release tag")
+                  body = Path("release-notice.json").read_bytes()
+                  if len(body) > 128_000:
+                      raise ValueError("Oversized release metadata")
+                  payload = json.loads(body)
+                  version = tag.removeprefix(prefix)
+                  if not isinstance(payload, dict) or payload.get("version") != version or payload.get("trigger_package") != package:
+                      raise ValueError("Release artifact does not match this publication")
+              except (OSError, ValueError):
+                  print("Notification preparation/configuration failed; no request sent.")
+                  return 1
+              opener = urllib.request.build_opener(NoRedirect())
+              for attempt in range(3):
+                  request = urllib.request.Request(
+                      "https://api.gjallarai.com/api/v1/sdk/releases/announce",
+                      data=body,
+                      headers={"Content-Type": "application/json", "X-Release-Notification-Key": key},
+                      method="POST",
+                  )
+                  try:
+                      with opener.open(request, timeout=15) as response:
+                          if response.status != 202:
+                              raise ValueError("Unexpected queue acknowledgement status")
+                          result = json.loads(response.read(128_000))
+                      notice = result.get("notification") if isinstance(result, dict) else None
+                      if result.get("status") != "queued" or result.get("email_worker_configured") is not True or not isinstance(notice, dict):
+                          raise ValueError("Unverified queue acknowledgement")
+                      notice_id = str(UUID(notice["id"]))
+                      packages = notice.get("packages")
+                      if notice.get("version") != version or not isinstance(packages, list) or package not in packages or any(item not in payload["packages"] for item in packages):
+                          raise ValueError("Acknowledgement does not match release availability")
+                      print(json.dumps({"status": "queued", "id": notice_id, "version": version, "packages": packages}))
+                      print("Email delivery is tracked server-side; queued does not mean sent or delivered.")
+                      return 0
+                  except urllib.error.HTTPError as error:
+                      if error.code not in (429, 500, 502, 503, 504):
+                          print(f"Notification request rejected: HTTP {error.code}; resolve before retrying.")
+                          return 1
+                  except (urllib.error.URLError, TimeoutError, ConnectionError):
+                      pass
+                  except (ValueError, KeyError, TypeError, AttributeError):
+                      print("Notification acknowledgement is unverified; inspect server state before retrying.")
+                      return 1
+                  if attempt < 2:
+                      time.sleep(2 ** (attempt + 1))
+              print("Notification request unresolved after three attempts; reconcile server state before retrying this job.")
+              return 1
+
+          if __name__ == "__main__":
+              raise SystemExit(announce())
+          PY

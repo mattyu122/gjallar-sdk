@@ -2468,9 +2468,12 @@ def test_ensure_login_network_error_suppresses_the_dev_hint_when_overridden(
 # in the way of it.
 
 
-def test_a_newer_version_is_announced():
+def test_a_newer_version_is_announced(monkeypatch):
     from gjallar._update_check import update_notice
 
+    # Exercise the interactive behavior even when pytest itself runs in CI.
+    for variable in ("GJALLAR_NO_UPDATE_CHECK", "NO_UPDATE_NOTIFIER", "CI"):
+        monkeypatch.delenv(variable, raising=False)
     out = update_notice(current="0.24.0", latest="0.25.0")
     assert "0.24.0 → 0.25.0" in out
     assert "pip install -U gjallar" in out
@@ -2495,10 +2498,13 @@ def test_an_unreachable_registry_says_nothing(monkeypatch, tmp_path):
     assert _update_check.latest_version(fetch=_boom) == ""
 
 
-def test_the_check_is_opt_out(monkeypatch):
+@pytest.mark.parametrize("variable", ["GJALLAR_NO_UPDATE_CHECK", "NO_UPDATE_NOTIFIER", "CI"])
+def test_the_check_is_opt_out(monkeypatch, variable):
     from gjallar._update_check import update_notice
 
-    monkeypatch.setenv("GJALLAR_NO_UPDATE_CHECK", "1")
+    for option in ("GJALLAR_NO_UPDATE_CHECK", "NO_UPDATE_NOTIFIER", "CI"):
+        monkeypatch.delenv(option, raising=False)
+    monkeypatch.setenv(variable, "1")
     assert update_notice(current="0.1.0", latest="9.9.9") == ""
 
 

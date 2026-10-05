@@ -16,6 +16,15 @@ remain outstanding release work. Local installs and TestPyPI rehearsals do not
 trigger production announcements. See the skill for recipient ownership,
 deduplication, retries, and separate deployment authorization.
 
+Production workflows now require a reviewed `releases/X.Y.Z.json` and notify
+the API through a separate job after actual package publication. See
+[release records and CI configuration](releases/README.md). The API queues a
+private Resend email from the same console notice; a queued acknowledgement is
+not proof of delivery. Activate migration 00081, the verified sending domain,
+provider secrets and isolated CI credential before the next production release.
+The sibling API's `docs/operations/sdk-release-emails.md` documents setup and
+recovery. Installing these changes does not announce historical versions.
+
 Four paths, each addressing a different stage of the lifecycle. Pick the
 fastest one that answers your question and move on. All commands run from
 the **repo root** (this is the standalone `gjallar` repo — the package lives
@@ -28,7 +37,7 @@ at the root, not under `packages/`).
 | [3. Publish to TestPyPI](#3-publish-to-testpypi) | Dress rehearsal before the real release | 5 min |
 | [4. Publish to PyPI](#4-publish-to-pypi-real) | Ship a release to the world | 5 min + 1× setup |
 
-Plus: [automated release via GitHub Actions](#5-automated-release-via-github-actions).
+Plus: [active GitLab notifications and optional GitHub publication](#5-active-gitlab-python-notifications-and-optional-github-publication).
 
 ---
 
@@ -111,7 +120,16 @@ pip install \
 
 ## 4. Publish to PyPI (real)
 
-**Prefer the automated workflow in section 5.** Manual path:
+**Use the active publication and notification sequence in section 5.** Explicit upload:
+
+Manual publication still requires the reviewed `releases/X.Y.Z.json`, exact
+production version tag, and source/wheel preparation described in
+[release records](releases/README.md). Run those checks before uploading.
+Uploading with Twine does not run a notification job. After verifying the
+published version in PyPI, submit the unchanged prepared announcement through
+the controlled API announcement path and verify console visibility and email
+outcomes. The release remains incomplete until those steps are recorded; do
+not republish a package to recover its notifications.
 
 ```bash
 rm -rf dist/
@@ -128,7 +146,21 @@ gjallar --version
 
 ---
 
-## 5. Automated release via GitHub Actions
+## 5. Active GitLab Python notifications and optional GitHub publication
+
+The active repository is GitLab. Its Python path automates notification after
+explicit PyPI publication; it does not introduce a PyPI publisher. Prepare the
+reviewed release record and validate source/wheel identity before the authorized
+Twine upload. Verify the exact version is available, then push its reviewed
+`vX.Y.Z` production tag to GitLab to run source checks, the Python test matrix,
+and the isolated console/email notification job. Follow
+[the published-first/tag-second sequence](releases/README.md). Tagging before
+publication fails notification until registry availability is verified; retry
+that notification job with unchanged reviewed content afterwards.
+
+GitHub Actions is an optional publication path for an accessible, configured
+mirror. Configure its trusted publisher and notification environment before
+using it; its workflow is not executed by GitLab.
 
 The repo ships a workflow at
 [`.github/workflows/publish-gjallar.yml`](.github/workflows/publish-gjallar.yml)
