@@ -218,13 +218,13 @@ def build_agent(
 
     # Resolve the harness policy: explicit ``harness=`` config wins; convenience
     # kwargs override individual fields. Secure defaults apply when nothing is
-    # passed; simple entrypoints enable the missing-input text protocol.
-    # A supplied harness keeps its policy unchanged. ``rate_limit`` and
+    # passed, and the missing-input text protocol is on unless the flag or
+    # the harness says otherwise. A supplied harness keeps its policy unchanged. ``rate_limit`` and
     # ``max_message_bytes`` use a sentinel so that an explicit ``None`` (which DISABLES the guard) is distinguishable from "not
     # provided".
     from gjallar.harness import HarnessConfig
 
-    cfg = harness if harness is not None else HarnessConfig(auto_needs=True)
+    cfg = harness if harness is not None else HarnessConfig()
     overrides: dict[str, Any] = {}
     if signature_mode is not None:
         overrides["signature_mode"] = signature_mode
@@ -234,6 +234,10 @@ def build_agent(
         overrides["max_message_bytes"] = max_message_bytes
     if auto_needs is not _UNSET:
         overrides["auto_needs"] = bool(auto_needs)
+    elif cfg.auto_needs is None:
+        # A harness passed for another setting leaves this unset: the simple
+        # API's default applies, rather than switching the protocol off.
+        overrides["auto_needs"] = True
     # public_url is how signature_mode='auto' resolves to strict — without a
     # kwarg here the flagship serve()/build_agent() path could never reach
     # enforcement (and guide 05's serve(public_url=...) snippet raised

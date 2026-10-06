@@ -194,7 +194,7 @@ export function composePipeline(
       }
       // The text protocol: any model, no tool wired. Not on an eval probe,
       // which is routing-only and must never ask for anything.
-      const textProtocol = cfg.autoNeeds && !args.isEval;
+      const textProtocol = Boolean(cfg.autoNeeds) && !args.isEval;
       if (textProtocol) ctx.message = withInstruction(ctx.message);
       if (args.isEval) {
         const reply =

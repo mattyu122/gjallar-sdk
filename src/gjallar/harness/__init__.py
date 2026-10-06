@@ -77,10 +77,13 @@ class HarnessConfig:
     auto_recall: bool = True  # auto-inject consented cross-session memory (L3) into the message
     # Let ANY model say what it needs with no tool wired: the instruction is
     # appended to the customer's message and a GJALLAR_NEED line in the reply
-    # ends the invocation asking for it (see gjallar.needs). Off by default —
-    # it changes what an existing agent's model sees; `gjallar init` turns it
-    # on for new projects.
-    auto_needs: bool = False
+    # ends the invocation asking for it (see gjallar.needs). None leaves the
+    # choice to the entrypoint: serve()/build_agent()/define_agent() turn it on;
+    # GjallarAgent used directly leaves it off, because it changes the message
+    # an existing handler sees. True or False decides everywhere. (A False
+    # default here once switched the simple API's protocol off whenever a
+    # harness was passed for any other setting.)
+    auto_needs: bool | None = None
     # Decline Gjallar's "can you do this?" while this agent's recent tasks keep
     # failing (see gjallar.harness.task_health). None switches it off.
     task_health: TaskHealth | None = field(default_factory=TaskHealth)
@@ -241,7 +244,7 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
                     guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
             # The text protocol: any model, no tool wired. Not on an eval
             # probe, which is routing-only and must never ask for anything.
-            text_protocol = cfg.auto_needs and not is_eval
+            text_protocol = bool(cfg.auto_needs) and not is_eval
             if text_protocol:
                 guard_ctx.message = needs.with_instruction(guard_ctx.message)
             if is_eval:

@@ -669,7 +669,7 @@ def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
     agent = build_agent(
         name="B",
         handler=handler,
-        harness=HarnessConfig(signature_mode="open", auto_recall=False),
+        harness=HarnessConfig(signature_mode="open", auto_recall=False, auto_needs=False),
     )
     token = _grant_recall(monkeypatch, {"summary": "must not appear", "snippets": []})
     try:

@@ -194,8 +194,8 @@ Each answer names its `source` — `user_confirmed`, `request` or
 never answered on the user's behalf. `claude(...)` and `openai(...)` carry the
 `ask_for_detail` tool automatically; for any other model, plain `serve(...)`, `build_agent(...)` and
 `define_agent(...)` enable the `GJALLAR_NEED` reply-marker protocol by default,
-with no tool wiring. Set `auto_needs=False` to opt out, or supply a custom
-`HarnessConfig` to retain its policy. You can also hand the model
+with no tool wiring. Set `auto_needs=False` (here or on a `HarnessConfig`) to
+opt out; a `HarnessConfig` passed for other settings leaves it on. You can also hand the model
 `need_input_tool()` for native function calls. This default adds instructions
 and parses explicit markers; it does not infer arbitrary questions or inject
 a native tool into a custom provider. Details in

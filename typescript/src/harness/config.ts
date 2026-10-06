@@ -93,11 +93,14 @@ export interface HarnessConfigInit {
   /**
    * Let ANY model say what it needs with no tool wired: the instruction is
    * appended to the customer's message and a GJALLAR_NEED line in the reply
-   * ends the invocation asking for it (see needs.ts). Off by default — it
-   * changes what an existing agent's model sees; `gjallar init` turns it on
-   * for new projects.
+   * ends the invocation asking for it (see needs.ts). null (unset) leaves the
+   * choice to the entrypoint: serve/buildAgent/defineAgent turn it on;
+   * GjallarAgent used directly leaves it off, because it changes the message
+   * an existing handler sees. true or false decides everywhere. (A false
+   * default here once switched the simple API's protocol off whenever a
+   * harness was passed for any other setting.)
    */
-  autoNeeds?: boolean;
+  autoNeeds?: boolean | null;
   /**
    * Decline Gjallar's "can you do this?" while this agent's recent tasks keep
    * failing (see taskHealth.ts). `null` switches it off.
@@ -143,7 +146,7 @@ export class HarnessConfig {
   readonly publicUrl: string | null;
   readonly rootPath: string | null;
   readonly autoRecall: boolean;
-  readonly autoNeeds: boolean;
+  readonly autoNeeds: boolean | null;
   readonly taskHealth: TaskHealth | null;
 
   constructor(init: HarnessConfigInit = {}) {
@@ -159,7 +162,7 @@ export class HarnessConfig {
     this.publicUrl = init.publicUrl !== undefined ? init.publicUrl : null;
     this.rootPath = init.rootPath !== undefined ? init.rootPath : null;
     this.autoRecall = init.autoRecall ?? true;
-    this.autoNeeds = init.autoNeeds ?? false;
+    this.autoNeeds = init.autoNeeds ?? null;
     this.taskHealth = taskHealthFrom(init.taskHealth);
 
     // Fail at construction, not first request: a typo'd rate spec would

@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+A `HarnessConfig` passed to `serve`, `build_agent` or `define_agent` (npm:
+`serve`, `buildAgent`, `defineAgent`) to change another setting no longer
+switches the missing-input text protocol off. Since 0.32.3 those entrypoints
+enabled it by default, but `HarnessConfig`'s own default was false, so
+`harness=HarnessConfig(rate_limit="120/min")` silently turned it off and the
+model stopped receiving the instruction.
+
+- `HarnessConfig.auto_needs` / `autoNeeds` is now unset (`None` / `null`) by
+  default. The simple entrypoints read unset as on. `GjallarAgent` used
+  directly reads it as off, as before, because the instruction changes the
+  message an existing handler sees.
+- `True` / `False` on the harness or as the flag decides everywhere, and the
+  flag wins over the harness, as before.
+- Behaviour change: 0.32.3 said a supplied harness kept a false default. A
+  handler behind such a harness now receives the `[GJALLAR]` instruction
+  after the customer's message; if it matches message text exactly, set
+  `auto_needs=False` / `autoNeeds: false`.
+- npm: `HarnessConfig.autoNeeds` is now typed `boolean | null`; code that
+  read it into a `boolean` needs to handle `null` (unset).
+- npm only: applying an option to a supplied harness (`rateLimit`,
+  `publicUrl`, ...) rebuilt it without its `taskHealth`, so
+  `taskHealth: null` came back on and a custom `TaskHealth` lost its
+  settings. The rebuild now keeps it, as Python's `dataclasses.replace`
+  always did.
+
 ## 0.32.4 — Coding-agent upgrade guidance (2026-10-06)
 
 Both Python `gjallar` and npm `gjallar-sdk` ship an updated `gjallar-agent`

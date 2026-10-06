@@ -1068,8 +1068,10 @@ Three ways the SDK asks on your behalf, from least to most work:
 
 In 0.32.3, Python simple entrypoints enable `auto_needs` by default; TypeScript
 `serve`, `buildAgent` and `defineAgent` mirror this with `autoNeeds`. The
-low-level `HarnessConfig` default remains false: a custom harness keeps its
-policy, and an explicit `auto_needs=False` / `autoNeeds: false` opts out.
+low-level `HarnessConfig` leaves it unset, so a harness passed for other
+settings keeps it on (0.32.3 and 0.32.4 switched it off for such a harness); an explicit `auto_needs=False` / `autoNeeds: false`,
+as the flag or on the harness, opts out. `GjallarAgent` used directly turns it
+on only with `HarnessConfig(auto_needs=True)`.
 This changes what the model sees and parses only explicit markers; it does
 not infer arbitrary questions or install a native function tool in a custom
 model API. Self-evaluation requests receive no missing-input instructions.

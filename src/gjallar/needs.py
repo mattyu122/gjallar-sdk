@@ -545,7 +545,8 @@ def needs_from_tool_calls(calls: Iterable[Any]) -> NeedInput | None:
 # (``HarnessConfig(auto_needs=True)``) appends the instruction to the customer's
 # message and reads the marker out of the reply. Less exact than a real tool
 # call — it depends on the model following the instruction. Simple entrypoints
-# enable it by default; custom harness policy and explicit false are respected.
+# enable it by default, also with a harness that leaves it unset; an explicit
+# false, as the flag or on the harness, is respected.
 
 NEED_MARKER = "GJALLAR_NEED "
 
