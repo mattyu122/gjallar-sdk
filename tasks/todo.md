@@ -1,3 +1,12 @@
+# Authorized production release completed — 2026-10-06
+
+Publication evidence: ../gjallar-api/tasks/coordinated-release-2026-10-06.md.
+SDK7d9a916/main+v0.32.4+ts-v0.32.4 publishedbothregistries; bothreleasepipelines
+successafterreconcilednotificationretry. Mandatory Consoleprompt andoperator
+emails verified. Web205cc57 deployedVercelproduction, canonicalassets/auth/API
+origins checked andauthenticatednotice/renderedprompt confirmed. Liveclipboard
+byteparity unavailable; priorChromiumcopytests passed. No secondcommit/push.
+
 # SDK 0.32.4 release preparation (2026-10-06)
 
 Owner authorized committing/pushing all repositories and publishing the SDK if
