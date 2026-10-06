@@ -10,6 +10,7 @@ import { SignatureGate } from "./signature.js";
 import { HarnessReject } from "./errors.js";
 import { TaskHealthMonitor, answerWhileTripped, errorName } from "./taskHealth.js";
 import { NeedInput, clearRecordedError, parseMarked, takeRecorded, withInstruction } from "../needs.js";
+import { runWithSignatureVerdict } from "../guard.js";
 import type { SignatureGateDeps } from "./signature.js";
 
 /**
@@ -146,6 +147,49 @@ export function composePipeline(
     requestId: args.requestId,
   });
 
+  /** Everything after the signature gate: task health, input, recall, handler. */
+  const afterSignature = async (ctx: GuardContext, args: PipelineRunArgs): Promise<string | NeedInput> => {
+    // Task health: while this agent's recent tasks keep failing, the
+    // question is answered here — the decline, or RecentTasksFailed for
+    // registration's probe — and reaches neither evalLlm nor the handler.
+    // It is answered before input validators run, on the text as it came off
+    // the wire: the answer uses none of the text but the probe word, and a
+    // validator that threw, hid the probe or rewrote a question into it would
+    // turn the decline into an error, which Gjallar reads as "yes".
+    if (args.isEval && health !== null && health.declining()) {
+      return answerWhileTripped(args.message);
+    }
+    ctx.message = inp.apply(ctx);
+    // Automatic cross-session memory (L3): when the network granted recall
+    // (the customer consented), retrieve the relevant past memory and
+    // prepend it so the agent "just knows" — no history.recall() call in
+    // the handler. Skipped for eval probes (routing-only, not a real
+    // customer turn) and best-effort (a recall failure never breaks it).
+    if (cfg.autoRecall && !args.isEval) {
+      // history.ts is owned by another module (see DESIGN.md); resolved
+      // lazily to mirror Python's in-function `from gjallar import history`.
+      const history = (await import("../history.js")) as unknown as {
+        recallContext(query: string): string | Promise<string>;
+      };
+      const block = await history.recallContext(ctx.message);
+      if (block) {
+        ctx.message = `${block}\n\n${ctx.message}`;
+      }
+    }
+    // The text protocol: any model, no tool wired. Not on an eval probe,
+    // which is routing-only and must never ask for anything.
+    const textProtocol = cfg.autoNeeds && !args.isEval;
+    if (textProtocol) ctx.message = withInstruction(ctx.message);
+    if (args.isEval) {
+      const reply =
+        routesToEvaluator(agent, args.isEval)
+          ? await agent.handleEvalInvoke(ctx.message, args.ctx)
+          : await agent.handleInvoke(ctx.message, args.ctx);
+      return finish(reply, textProtocol);
+    }
+    return runTask(ctx.message, args, textProtocol);
+  };
+
   return {
     checkCheap(args: PipelineCallArgs): void {
       const ctx = makeCtx(args);
@@ -164,46 +208,19 @@ export function composePipeline(
         size.check(ctx);
         rate.check(ctx);
       }
-      await sig.check(ctx);
-      // Task health: while this agent's recent tasks keep failing, the
-      // question is answered here — the decline, or RecentTasksFailed for
-      // registration's probe — and reaches neither evalLlm nor the handler.
-      // It is answered before input validators run, on the text as it came off
-      // the wire: the answer uses none of the text but the probe word, and a
-      // validator that threw, hid the probe or rewrote a question into it would
-      // turn the decline into an error, which Gjallar reads as "yes".
-      if (args.isEval && health !== null && health.declining()) {
-        return answerWhileTripped(args.message);
-      }
-      ctx.message = inp.apply(ctx);
-      // Automatic cross-session memory (L3): when the network granted recall
-      // (the customer consented), retrieve the relevant past memory and
-      // prepend it so the agent "just knows" — no history.recall() call in
-      // the handler. Skipped for eval probes (routing-only, not a real
-      // customer turn) and best-effort (a recall failure never breaks it).
-      if (cfg.autoRecall && !args.isEval) {
-        // history.ts is owned by another module (see DESIGN.md); resolved
-        // lazily to mirror Python's in-function `from gjallar import history`.
-        const history = (await import("../history.js")) as unknown as {
-          recallContext(query: string): string | Promise<string>;
-        };
-        const block = await history.recallContext(ctx.message);
-        if (block) {
-          ctx.message = `${block}\n\n${ctx.message}`;
-        }
-      }
-      // The text protocol: any model, no tool wired. Not on an eval probe,
-      // which is routing-only and must never ask for anything.
-      const textProtocol = cfg.autoNeeds && !args.isEval;
-      if (textProtocol) ctx.message = withInstruction(ctx.message);
-      if (args.isEval) {
-        const reply =
-          routesToEvaluator(agent, args.isEval)
-            ? await agent.handleEvalInvoke(ctx.message, args.ctx)
-            : await agent.handleInvoke(ctx.message, args.ctx);
-        return finish(reply, textProtocol);
-      }
-      return runTask(ctx.message, args, textProtocol);
+      const verified = await sig.check(ctx);
+      // Guarded tools act only on a verified call, and only with a consent
+      // receipt verified here with the gate's own issuer key (guard.ts).
+      return runWithSignatureVerdict(
+        {
+          verified,
+          gjallarMeta: args.gjallarMeta,
+          issuerDid: cfg.issuerDid,
+          agentDid: sig.agentDid(),
+          issuerKey: () => sig.issuerKey(),
+        },
+        () => afterSignature(ctx, args),
+      );
     },
   };
 }

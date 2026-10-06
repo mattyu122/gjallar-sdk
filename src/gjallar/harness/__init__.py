@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from gjallar import needs
+from gjallar import guard, needs
 from gjallar.harness.task_health import TaskHealth
 
 _RATE_UNIT_SECONDS = {
@@ -216,7 +216,14 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             if not skip_cheap_guards:
                 size.check(guard_ctx)
                 rate.check(guard_ctx)
-            sig.check(guard_ctx)
+            # Whether the proof was verified decides whether a guarded tool
+            # may act, and whether a consent receipt is even looked at.
+            guard._admit(
+                sig.check(guard_ctx),
+                gjallar_meta,
+                issuer_did=cfg.issuer_did,
+                agent_did=sig.agent_did(),
+            )
             # Task health: while this agent's recent tasks keep failing, the
             # question is answered here — the decline, or RecentTasksFailed for
             # registration's probe — and reaches neither eval_llm nor the handler.

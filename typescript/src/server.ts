@@ -22,6 +22,7 @@ import {
   resolveMethod,
 } from "./a2aWire.js";
 import { isSelfEvaluation } from "./evaluation.js";
+import { runWithInvocation } from "./guard.js";
 import { HarnessReject } from "./harness/errors.js";
 import { routesToEvaluator } from "./harness/pipeline.js";
 import { RecentTasksFailed } from "./harness/taskHealth.js";
@@ -538,16 +539,20 @@ async function handleDirectMessage(
   let responseText: string | NeedInput;
   try {
     // The tool form of needInput records into an AsyncLocalStorage opened
-    // around dispatch (see needs.ts).
-    responseText = await runWithNeedRecording(() =>
-      dispatchThroughPipeline(agent, {
-        message,
-        ctx,
-        clientIp,
-        gjallarMeta: {},
-        requestId,
-        isEval: false,
-      }),
+    // around dispatch (see needs.ts); guarded tools read the request's
+    // record from another (guard.ts). This shape carries no Gjallar
+    // metadata, so no proof and no receipt: its side-effecting tools never run.
+    responseText = await runWithInvocation({ isEval: false, taskId: ctx.taskId }, () =>
+      runWithNeedRecording(() =>
+        dispatchThroughPipeline(agent, {
+          message,
+          ctx,
+          clientIp,
+          gjallarMeta: {},
+          requestId,
+          isEval: false,
+        }),
+      ),
     );
   } catch (e) {
     if (e instanceof HarnessReject) {
@@ -855,17 +860,20 @@ async function handleMessageSend(
   try {
     // The composed harness pipeline runs the signature gate and routes eval
     // vs task internally before invoking the handler. The tool form of
-    // needInput records into an AsyncLocalStorage opened here (needs.ts).
+    // needInput records into an AsyncLocalStorage opened here (needs.ts), and
+    // guarded tools read this request's record from another (guard.ts).
     responseText = await runWithCallback(callback, () =>
-      runWithNeedRecording(() =>
-        dispatchThroughPipeline(agent, {
-          message: text,
-          ctx,
-          clientIp,
-          gjallarMeta,
-          requestId,
-          isEval,
-        }),
+      runWithInvocation({ isEval, taskId: ctx.taskId, ...(ctx.answers ? { answers: ctx.answers } : {}) }, () =>
+        runWithNeedRecording(() =>
+          dispatchThroughPipeline(agent, {
+            message: text,
+            ctx,
+            clientIp,
+            gjallarMeta,
+            requestId,
+            isEval,
+          }),
+        ),
       ),
     );
   } catch (e) {

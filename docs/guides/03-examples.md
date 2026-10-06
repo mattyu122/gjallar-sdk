@@ -1005,13 +1005,87 @@ serve(name="HotelBot", description="Finds hotels", handler=handler)
 ```
 
 Two details missing? Say so once: `need_input(...).also("check_in", "…")`.
-Before you act on the user's behalf — book, pay — ask a `confirm`:
-`need_input("book", "Book the Tokyo Grand for 2–5 Oct?", kind="confirm",
-options=["Book it", "Leave it"])`. Gjallar never answers a confirm for the
-user, and the answer's `source` on `ctx.answers["book"]` is `user_confirmed`.
+A yes-or-no question is a `confirm`:
+`need_input("window", "Is a window seat fine?", kind="confirm",
+options=["Yes", "No"])`. Gjallar never answers a confirm for the user, and
+the answer's `source` on `ctx.answers["window"]` is `user_confirmed`. Before
+you act on the user's behalf — book, pay, send, delete — use a guarded tool
+instead (below): a plain confirm ties the user's yes to nothing in particular.
 
 For a handler driven by a model with tools, hand it `need_input_tool()`; a
 call records the need and the SDK acts on it after the handler returns.
+
+### Actions: guarded tools and consent receipts
+
+Wrap every tool that does something on the user's behalf with `@guarded`.
+The SDK then decides in code, not in your prompt, whether the call may run:
+
+```python
+from gjallar import guarded, idempotency_key, need_input_tool
+
+@guarded(
+    effect="pay",                          # read | write | pay | send | delete
+    requires={"hotel_id": "Which hotel?", "check_in": "What check-in date (YYYY-MM-DD)?"},
+    amount=("amount_minor", "currency"),   # the two arguments holding the amount
+    counterparty="hotel_name",             # the argument naming who it is with
+    reversible=False,
+)
+def book_hotel(hotel_id: str, check_in: str, nights: int,
+               amount_minor: int, currency: str, hotel_name: str) -> str:
+    """Book a hotel room."""
+    return provider.book(hotel_id, check_in, nights, idempotency_key=idempotency_key())
+
+tools = [book_hotel, need_input_tool()]   # hand both to your model
+```
+
+What happens when the model calls it:
+
+1. During Gjallar's "can you do this?" question, or after a question for the
+   customer was already recorded in this run, it does not run — not even a
+   `read` tool.
+2. A detail in `requires` that is missing, None or empty becomes a question
+   for the customer instead.
+3. Any effect other than `read` needs a request whose signature the SDK
+   verified, which means `public_url` is set. Without it the tool answers that
+   actions are disabled.
+4. The first call does not run: it asks the customer to approve exactly this
+   call — the tool, its arguments, the amount, the counterparty, whether it can
+   be undone. Gjallar shows that as a card with Approve and Decline.
+5. On Approve, Gjallar sends a signed single-use receipt with the next
+   message. When the model calls the tool again with the same arguments, the
+   SDK checks the receipt, redeems it with Gjallar, and runs the function
+   once. A second call with the same approval is told it was already used;
+   Decline gets "declined"; a new message from the customer cancels the
+   approval and the tool asks again.
+
+Each refusal comes back as the tool's result, a sentence telling the model
+what to do (end its turn, or tell the customer it was not done), so nothing
+is raised inside your model loop. Arguments must be JSON-safe for the card:
+strings, integers, booleans, None and short lists of those; a float such as
+`12.5` is refused, so pass money in minor units. Strings may not carry
+control or invisible characters (newlines, zero-width or bidi characters),
+because the customer could not see them on the card. `async def` tools are
+wrapped the same way. Pass `idempotency_key()` to your provider so a retry
+can never charge twice on their side either. The wire details are in the
+[spec](../protocols/GJALLAR-spec.md#consent-receipts-approval-for-exactly-one-action).
+
+**Every argument is shown to the customer and stored by Gjallar.** All of a
+guarded tool's arguments (except `self` / `cls`) go into the approval card,
+and Gjallar keeps that proposal with the approval. So never take a secret —
+an API key, a token, a password, a card number — as a guarded tool's
+argument. Read secrets inside the function, from your own configuration.
+
+**Limitations.**
+
+- In a plain `def` tool, redeeming the approval is a blocking HTTP call of
+  up to about 5 seconds, made on whatever thread your framework runs the
+  tool on. If that is an event loop, the loop waits too; write the tool as
+  `async def` and the redeem runs off the loop.
+- The approval is spent when it is redeemed, before your function runs. If
+  your function then raises, the approval is still used: the customer has to
+  approve again, and a retry with the same approval is refused. Pass
+  `idempotency_key()` to your provider so you can tell whether the action
+  actually happened.
 
 ### Strict request validation (0.32.3)
 

@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 
 from gjallar import a2a_wire
 from gjallar.evaluation import is_self_evaluation
+from gjallar.guard import _close_invocation, _open_invocation
 from gjallar.harness import routes_to_evaluator
 from gjallar.harness.errors import HarnessReject as _HarnessReject
 from gjallar.harness.task_health import RecentTasksFailed
@@ -431,6 +432,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         client_ip = request.client.host if request.client else "unknown"
 
         needs_reset = _open_recording()
+        invocation_reset = _open_invocation(is_eval=False, task_id=ctx.task_id, answers=ctx.answers)
         try:
             response_text = await _dispatch_through_pipeline(
                 agent,
@@ -472,6 +474,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 status_code=500,
             )
         finally:
+            _close_invocation(invocation_reset)
             _close_recording(needs_reset)
 
         if isinstance(response_text, NeedInput):
@@ -629,9 +632,13 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         client_ip = request.client.host if request.client else "unknown"
         callback = _extract_callback(gjallar_meta)
         cb_reset = _set_callback(callback)
-        # The tool form of need_input records into this; opened before
+        # The tool form of need_input records into this, and guarded tools
+        # read what this request is (gjallar.guard); both are opened before
         # dispatch because the handler runs in a copied context.
         needs_reset = _open_recording()
+        invocation_reset = _open_invocation(
+            is_eval=is_eval, task_id=ctx.task_id, answers=ctx.answers
+        )
         try:
             # The composed harness pipeline runs the signature gate and routes
             # eval vs task internally before invoking the handler.
@@ -714,6 +721,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                 }
             )
         finally:
+            _close_invocation(invocation_reset)
             _close_recording(needs_reset)
             _reset_callback(cb_reset)
 

@@ -121,15 +121,24 @@ class SignatureGate:
             self._warned_unenforced = True
         return "warn"
 
-    def _agent_did(self) -> str:
+    def agent_did(self) -> str:
+        """This agent's own did:web, from ``public_url``; "" when it is unset."""
         from gjallar.signing import _did_web_from_url
 
         return _did_web_from_url(self.cfg.public_url or "")
 
-    def check(self, ctx) -> None:
+    def check(self, ctx) -> bool:
+        """True only when an invocation proof was verified on this request.
+
+        False when the call was let through unchecked: open mode, or warn
+        mode with a missing or failing proof. A strict-mode failure raises
+        HarnessReject, as it always has; the verdict changes nothing about
+        what is accepted. Guarded tools read it (see gjallar.guard): an
+        unverified call can still ask, but never act.
+        """
         mode = self._mode()
         if mode == "open":
-            return
+            return False
 
         from gjallar.signing import _HAS_CRYPTO
 
@@ -191,7 +200,7 @@ class SignatureGate:
             proof,
             message=ctx.message,
             task_id=task_id,
-            agent_did=self._agent_did(),
+            agent_did=self.agent_did(),
             resolved_key=key,
             seen_nonces=self._nonces,
             message_id=message_id,
@@ -205,13 +214,14 @@ class SignatureGate:
                 "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
                 ctx,
             )
+        return True
 
-    def _fail_or_warn(self, mode, reason, what, why, fix, ctx) -> None:
+    def _fail_or_warn(self, mode, reason, what, why, fix, ctx) -> bool:
         if mode == "warn":
             logger.warning(
                 "[gjallar] signature %s (allowed in warn mode) req=%s", reason, ctx.request_id
             )
-            return
+            return False
         raise HarnessReject(
             http_status=401,
             rpc_code=-32001,

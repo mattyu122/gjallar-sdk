@@ -42,6 +42,7 @@ from gjallar.evaluation import (
     is_self_evaluation,
     verdict_from_reply,
 )
+from gjallar.guard import guarded, idempotency_key
 from gjallar.harness import HarnessConfig, TaskHealth
 from gjallar.harness.task_health import RecentTasksFailed
 from gjallar.llm import claude, echo, openai
@@ -122,6 +123,11 @@ __all__ = [
     "InvalidVerdict",
     "EVALUATION_UNAVAILABLE",
     "DEFAULT_EVALUATION_PROMPT",
+    # Tools that act only on the customer's approval of exactly that action,
+    # redeemed once with Gjallar — gjallar.guard / gjallar.consent. The npm
+    # package's root exports guardedTool and idempotencyKey.
+    "guarded",
+    "idempotency_key",
     # Conversation-history pull (Phase 3) — gjallar.history.fetch()
     "history",
     # Local probe helper. ``check_agent`` is the name to use; ``test_agent``

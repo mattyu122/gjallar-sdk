@@ -890,3 +890,109 @@ languages (`gjallar.needs` / `needs.ts`) — and a text form for a model with no
 tool wired: a reply line `GJALLAR_NEED {"field": …, "question": …, "options": […]}`
 that the SDK turns into the same `input-required` task. Neither is part of the
 wire between Gjallar and the agent; both end in the task above.
+
+## Consent receipts: approval for exactly one action
+
+A `confirm` answer alone does not bind the customer's yes to the action that
+runs. For an action with an effect — writing, paying, sending, deleting — the
+agent attaches the action itself, as a structured *proposal*, to the confirm
+need. Gjallar shows the customer a card built only from the proposal and, on
+approval, sends a signed single-use *receipt* for exactly that proposal. The
+agent acts only after redeeming the receipt with Gjallar, once.
+
+### The proposal, on a confirm need
+
+```json
+{"field": "consent_af8e820bb1192c8c24e626f8", "question": "Approve book_hotel (pay)?",
+ "kind": "confirm", "options": ["Approve", "Decline"], "required": true,
+ "allow_free_text": false,
+ "proposal": {"v": 1, "action": "pay", "tool": "book_hotel",
+              "params": {"hotel_id": "h_123", "check_in": "2026-10-07", "nights": 2},
+              "amount": {"minor": 90000, "currency": "HKD"},
+              "counterparty": "Hotel A", "reversible": false}}
+```
+
+- `v` is exactly 1; `action` is `write`, `pay`, `send` or `delete`; `tool`
+  matches `^[A-Za-z][A-Za-z0-9_.-]{0,63}$`; `reversible` is a boolean, always
+  present.
+- `params` is an object of at most 12 keys, each matching
+  `^[A-Za-z][A-Za-z0-9_]{0,31}$`. A value is a string of at most 200
+  characters, an integer with |n| <= 2^53 - 1, a boolean, null, or a list of at
+  most 10 of those. No floats anywhere, and nothing nested inside a list.
+- `amount`, when present, is `{"minor": <integer >= 0>, "currency":
+  "^[A-Z]{3}$"}`; `counterparty`, when present, is a string of 1 to 80
+  characters. Neither is ever null: absent means absent.
+- No string — a value, a list item, the counterparty — carries a character
+  of Unicode general category `Cc`, `Cf`, `Cs`, `Zl` or `Zp`: no control
+  characters, newlines, bidi overrides, zero-width or tag characters, or lone
+  surrogates. The customer must see every character the action carries.
+- No other keys, and the canonical form is at most 4096 bytes.
+
+The canonical form is `json.dumps(proposal, sort_keys=True, separators=(",",
+":"), ensure_ascii=True, allow_nan=False)`, ASCII-encoded. Its hash is
+`act = "sha256:" + hex(sha256(canonical))`, and the need's `field` is
+`"consent_"` followed by the first 24 hex characters of the digest. A need with
+a proposal is always a `confirm`, and its field is always the derived one.
+Gjallar ignores the agent's question and options for it, shows its own
+summary, and accepts only a tap on Approve or Decline for that exact
+proposal; a typed "yes" never approves an action.
+
+### The receipt, on the next send
+
+After an approval, the continuation of the same task carries the answer as
+usual (`consent_…: Approve`, source `user_confirmed`) and, on that send only:
+
+```json
+"metadata": {"gjallar": {"consent": {"receipt": "<compact>", "proposal": {...}}}}
+```
+
+`receipt` is `b64url(canonical(claims)) + "." + b64url(signature)`, unpadded,
+where the signature is Ed25519 by Gjallar's network key over the claim bytes.
+The claims:
+
+| Claim | Value |
+|-------|-------|
+| `typ` | `gjallar-consent/v1` |
+| `iss` | Gjallar's DID, e.g. `did:web:gjallarai.com` |
+| `aud` | this agent's DID, the same `agentDid` its invocation proofs carry |
+| `sub` | this agent's id |
+| `taskId` | the task being continued |
+| `act` | the approved proposal's hash |
+| `tool` | the proposal's `tool` |
+| `jti` | the receipt's id, a UUID |
+| `iat` / `exp` | unix seconds; the receipt lives a few minutes |
+| `rdm` | the redeem URL |
+
+An agent looks at a receipt only on a request whose invocation proof it
+verified. It checks the signature over the claim bytes exactly as received,
+with the key resolved from Gjallar's DID; then `typ`, `iss`, `aud` equal to
+its own DID, `taskId` equal to the request's task, `iat <= now + 60`, `now <
+exp`; then that `act` is the hash of the `proposal` sent beside it, that
+`tool` is the proposal's, and that the proposal follows the rules above. A
+receipt that fails any check is ignored, and the agent asks again.
+
+### Redeem
+
+Before acting, the agent spends the receipt: `POST <rdm>` with body
+`{"receipt": "<compact>"}`, https only (plain http only on a loopback host),
+no other credential. Gjallar answers HTTP 200 with `{"status": …}`:
+
+| `status` | Meaning |
+|----------|---------|
+| `redeemed` | this call consumed it: act now, once |
+| `already_redeemed` | consumed earlier: do not act again |
+| `revoked` | a newer message from the customer cancelled it: ask again |
+| `expired` | past `exp`: ask again |
+| `unknown` | no such receipt: do not act |
+
+A malformed body or a bad signature gets HTTP 400 `{"status": "invalid"}`.
+Any answer other than `redeemed`, and any network failure, means the action
+is not done. Every new message from the customer revokes the conversation's
+outstanding receipts.
+
+The SDKs do all of this for a tool wrapped as a guarded tool (`gjallar.guarded`
+/ `guardedTool`): it never runs during the evaluation question, while another
+question is pending, without its required details, or — for any effect other
+than `read` — without a verified request and a redeemed receipt for exactly
+this call. While it runs, `idempotency_key()` / `idempotencyKey()` returns the
+receipt's `jti`.

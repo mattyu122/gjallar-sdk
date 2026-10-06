@@ -77,6 +77,8 @@ This does not impose universal `strict: true` on other providers.
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations), and `parseJsonWithinDepth` (`JSON.parse` with the same 1000-level cap, counted before parsing; reads the `/a2a` body and a model's `ask_for_detail` arguments) |
+| `consent.ts` | `consent.py` | Action consent (gjallar-api `docs/design/specs/2026-10-06-action-consent-receipts.md`): `validateProposal` (returns a frozen copy; Python's check order and `ProposalError.reason` strings word for word; a string holding a Cc, Cf, Cs, Zl or Zp character is refused with "a string with a control or invisible character", the rule the api and web apply too), `proposalCanonical` / `proposalAct` (`sha256:` over `jcsCanonical`), `consentField`, `verifyReceipt(consent, {issuerKey, issuerDid, agentDid, taskId, now?})` (signature over the claim bytes as received; Python's `ReceiptRejected` reason codes and check order), `redeemReceipt(rdm, compact)` (https, or http on a loopback host; 5 s; no redirects; at most 4 KB of answer read, a cap Python's httpx call does not have; Python's log lines; `REDEEM_STATUSES` is Python's seven). Pinned with Python and the api by `../tests/vectors/consent_receipt.json` |
+| `guard.ts` | `guard.py` | `guardedTool(spec, fn)` (Python `@guarded`), `idempotencyKey()`, the nine tool-result strings (byte-identical, pinned by `tests/guard.test.ts` and `tests/test_guard.py`). The per-request record (`runWithInvocation`, opened by server.ts for both request shapes) and the gate's verdict (`runWithSignatureVerdict`, Python `_admit`) live in AsyncLocalStorage; needs a guarded tool raises go into needs.ts' recording, the same one `ask_for_detail` writes. After a redeem the tool runs on a frozen arguments object rebuilt from the approved proposal, never the caller's live one; a redeem status outside `REDEEM_STATUSES` is logged as `other` |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks, `verify-a2a-card.ts` is `_verify_a2a_card.py`'s A2A discovery card check (0.31.0), and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`, and `card-choice.ts` is `_card_choice.py`'s rule for which card publish submits and verify's footer names (0.32.0); shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
@@ -271,6 +273,11 @@ Self-evaluation skips both automatic recall and missing-input instructions.
 - Replay: NonceCache.addIfAbsent is the ONE check-and-record step; plain
   `Set` fallback accepted for injected `seenNonces` (mirror Python's duck
   typing: use `addIfAbsent` when present, else has/add).
+- `SignatureGate.check` returns the verdict (Python returns a bool): true
+  only when a proof was actually verified; false in open mode and for a call
+  warn mode let through; accept/reject behaviour is unchanged. Guarded tools
+  act only on true, and only then is `metadata.gjallar.consent` verified,
+  with the gate's own issuer-key resolver (`SignatureGate.issuerKey()`).
 - Gate mode rules, strict preflights (publicUrl required; crypto always
   available in Node so the `crypto_missing` branch is not applicable — note it
   in a comment), warn-mode one-time "signatures NOT enforced" log: copy from
@@ -471,6 +478,29 @@ These are intentional and do not affect conformant Gjallar traffic:
 - **The need recorder is an `AsyncLocalStorage`** (`runWithNeedRecording`),
   the port of Python's ContextVar opened before dispatch, for the same reason
   the history callback is: the handler runs in its own async scope.
+- **Guarded tools take one arguments object and are always async.** Python
+  wraps a function and binds its signature: `self`/`cls` and `*args` are
+  handled at decoration, defaults are applied, and a requires/amount/
+  counterparty name that is not a parameter fails there. JavaScript has no
+  parameter names to read, so `guardedTool({ name, ... }, fn)` takes the name
+  explicitly, `fn(args)` takes the call's arguments object as the framework
+  passes it (Vercel AI SDK, LangChain, Anthropic's tool runner), those name
+  checks cannot happen at definition, and the proposal's `params` are the
+  object's own members (an `undefined` one is left out, as JSON would) minus
+  the amount and counterparty arguments. The wrapper is async because the
+  redeem call is `fetch`; Python's is sync or async as the function is.
+  A declared amount or counterparty argument that is absent or null is
+  refused (`BAD_ARGUMENTS`), as Python refuses `None`; in Python an absent
+  one never gets that far, because binding fails as calling the function
+  would.
+- **An integral JavaScript number is an integer in a proposal.** Python
+  refuses `2.0` (a float) where this port cannot tell it from `2`, so it is
+  accepted here and hashed as `2`. No receipt can approve the difference:
+  the api refuses floats, so it never signs an `act` over one.
+- **The idempotency key is a nested AsyncLocalStorage scope, and the gate's
+  verdict narrows the request record in a nested scope** rather than
+  mutating it, which is what Python's ContextVar-plus-mutable-record does;
+  two guarded calls running at once never see each other's key in either.
 - **No always-on `ask_for_detail` tool here**, because there is no
   `claude()`/`openai()` brain here (the LLM helper is out of scope, above).
   `needInputToolSpec()`, `needInputTool()` and `autoNeeds` are the Node
