@@ -1,3 +1,86 @@
+# SDK 0.32.4 release preparation (2026-10-06)
+
+Owner authorized committing/pushing all repositories and publishing the SDK if
+needed. Registry checks found Python and npm both at 0.32.3; 0.32.4 absent.
+The updated bundled developer skill requires a new paired package distribution.
+Root release coordinator owns all publication, tags, notifications and deployment.
+
+- [x] Read instructions, publication rules and complete release skill.
+- [x] Verify actual PyPI/npm availability before choosing a paired patch.
+- [x] Prepare paired version stamps/lockfile, shared changelog and packaged notes.
+- [x] Prepare canonical 0.32.4 console/email record with reviewed upgrade prompt.
+- [x] Run fresh Python gates, npm gates, wheel/sdist and tarball checks.
+- [x] Verify skill bytes in both built packages and Python/npm wire parity.
+- [x] Independent review and record evidence for root publication coordinator.
+
+## Verification — SDK 0.32.4 preparation
+
+- Public registry checks: PyPI gjallar and npm gjallar-sdk were both 0.32.3;
+  Python 0.32.4 was absent before preparation. No upload was performed here.
+- `.venv/bin/python -m pytest tests/ -q`: 1774 passed, one existing warning.
+- Fresh `/tmp/gjallar-sdk-0324-fresh` environment with editable `[dev]`:
+  1774 passed, two dependency deprecation warnings, 14.79 seconds.
+- `.venv/bin/ruff check .`: all checks passed;
+  `.venv/bin/ruff format --check .`: 100 files already formatted.
+- npm `typecheck`, `build` passed; `npm test`: 1593 passed, 40 test files.
+- `uv build --out-dir /tmp/gjallar-sdk-0324-dist`: wheel and sdist built.
+- `uvx --from twine twine check` on wheel and sdist: both passed.
+- Release preparation accepts exact Python `v0.32.4` source/wheel and
+  TypeScript `ts-v0.32.4` metadata; both prepared notices retain canonical prompt.
+- Actual wheel installed in an isolated smoke environment reports 0.32.4.
+  Actual npm tarball exports VERSION 0.32.4; both CLI `skill show` outputs
+  preserve the bundled skill plus the existing CLI print newline.
+- Source skills, wheel, sdist and npm tarball skills are byte-identical.
+- API-venv `typescript/scripts/cross_check.py`: signed A2A dialects, card parity,
+  evaluation dispatch, unsigned/replay/lifted-proof rejection all passed.
+- Review corrected a nonexistent TypeScript changelog reference, source-only
+  future-release wording, and unsafe custom-skill preservation claims. Matching
+  frontmatter copies are overwritten, so docs/prompt now require inspection,
+  backup and manual merging of custom copies. Bundled mirrors remain equal.
+- Independent code and Python reviewers approved the final source, canonical
+  prompt and built package contents; no remaining critical/high findings.
+- No runtime/wire changes. Existing containers remain compatible with 0.32.3;
+  no support deadline or blanket fleet update is required by this patch.
+- Publication, remote tags, console visibility and email outcomes remain owned
+  by the root release coordinator. Migration 00082 and matching API/web builds
+  are prerequisites to notifying with the new reviewed prompt field.
+
+# Developer SDK upgrade prompts and skill (2026-10-05)
+
+Request: every future release includes a reviewed coding-agent upgrade prompt,
+and the existing developer skill helps upgrade an agent to the released SDK.
+No runtime changes, version bump, publication, commits, pushes or deployment.
+
+- [x] Read SDK instructions, seam rules, existing skill packaging and release paths.
+- [x] Baseline: focused release/skill tests 92 passed.
+- [x] Require reviewed coding_agent_prompt in future release preparation.
+- [x] Update release example, release workflow and install/source-copy docs.
+- [x] Add upgrade mode to existing gjallar-agent skill and identical npm mirror.
+- [x] Verify Python tooling/skill tests, npm tests/build and skill validation.
+- [x] Independent code/Python review approved; record verification evidence.
+
+## Verification — developer upgrade prompts and skill
+
+- Baseline focused tests: 92 passed.
+- `.venv/bin/python -m pytest tests/test_prepare_release_notice.py tests/test_skill.py -q`: 99 passed.
+- `.venv/bin/python -m pytest tests/ -q`: 1774 passed, one existing Pydantic deprecation warning.
+- `.venv/bin/ruff check .`: all checks passed.
+- `.venv/bin/ruff format --check .`: 100 files already formatted.
+- npm `typecheck`, `build`: passed; focused skill suite 15 passed; full `npm test`: 1593 passed across 40 files.
+- skill-creator `quick_validate.py`: gjallar-agent and gjallar-sdk-release valid.
+- Python/npm skill copies byte-identical; onboarding prompt marker block byte-identical to HEAD, so the web onboarding prompt needs no sync.
+- New preparation gate rejects missing/null/blank/non-text/oversized prompts; accepts 12000 Unicode characters and preserves leading whitespace, internal blank lines and a trailing newline.
+- `git diff --check`: passed.
+
+Runtime source and SDK package versions remain unchanged. The updated bundled
+skill reaches external installations with the next authorized package release;
+source-copy instructions allow earlier use by developers with source access.
+API migration 00082 and matching API/web consumers must precede SDK CI rollout.
+No package was published, no remote was changed, no agent was deployed, and no
+release email was sent. Independent code and Python reviewers approved the implementation. The API task
+coordinates final cross-repo evidence; this SDK verification does not prove
+production rollout.
+
 # Integration — every parallel worktree into main (2026-10-01)
 
 Owner request: fold every worktree and `claude/*` branch of gjallar-api,

@@ -1,14 +1,22 @@
 {
   "version": "X.Y.Z",
-  "packages": ["python", "typescript"],
+  "packages": [
+    "python",
+    "typescript"
+  ],
   "title": "SDK X.Y.Z: describe the main change",
   "summary": "Explain the practical effect of this release.",
   "change_type": "bug_fix",
-  "changes": ["Describe each reviewed change."],
+  "changes": [
+    "Describe each reviewed change."
+  ],
   "affected_versions": null,
-  "upgrade_steps": ["Install the exact published version, test, rebuild, and redeploy the agent."],
+  "upgrade_steps": [
+    "Install the exact published version, test, rebuild, and redeploy the agent."
+  ],
   "release_notes_url": "https://gjallarai.com/docs",
   "published_at": "YYYY-MM-DDTHH:MM:SSZ",
   "support_ends_at": null,
-  "action_required": false
+  "action_required": false,
+  "coding_agent_prompt": "Upgrade this existing agent to Gjallar SDK X.Y.Z using $gjallar-agent if installed. This is a template: replace every placeholder with reviewed facts before publishing.\n\nRelease: X.Y.Z. Intended packages: Python gjallar and npm gjallar-sdk; verify this exact version is published for this project's ecosystem before installing. A paired notice may announce only one available package; do not install its pending counterpart.\nChanges: describe each actual release change and how it affects this agent. Affected versions: state the reviewed range or unknown. Support deadline: include only if one exists. Release notes: replace with the official release-specific HTTPS URL.\n\nRead this project's instructions, existing adapter, dependencies, lockfiles, Docker/build pins and tests. Update the exact verified package with its existing package manager; modify the adapter in place only for applicable migrations. Preserve unrelated edits, business logic, agent identity, capability IDs, public URL and security checks. For a standard A2A agent using neither package, check protocol compatibility rather than adding the SDK automatically.\n\nRun relevant tests, type/lint checks and builds; test representative tasks, applicable missing-input continuation and self-evaluation. Use the installed target's gjallar spec for protocol details. Refresh the bundled skill with gjallar skill install (npm: npx --no-install gjallar skill install). Report files changed, migration decisions, version evidence, test results and remaining checks. Provide rebuild/redeploy and rollback steps; do not commit, push, register or deploy without authorization. Local SDK installation and card versions do not prove the deployed SDK version; report unknown if unobserved."
 }

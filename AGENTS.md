@@ -128,6 +128,12 @@ explicitly. This standing email instruction does not authorize commits, pushes,
 package publication, or agent deployment. The skill is a procedure, not a
 background mailer; unattended delivery still needs an email provider and CI wiring.
 
+Every future reviewed release record requires a release-specific
+`coding_agent_prompt` shown in both channels. Keep the developer-facing
+`skills/gjallar-agent/SKILL.md` upgrade workflow current and its npm copy identical.
+The developer skill is separate from the maintainer release workflow; its
+installer refreshes from the installed package, never a remote latest copy.
+
 Two disjoint tag namespaces, both OIDC Trusted Publishing (no stored tokens):
 
 | Tag | Pipeline | Publishes |

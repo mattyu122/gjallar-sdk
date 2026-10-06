@@ -1,5 +1,27 @@
 # gjallar-sdk
 
+## Release 0.32.4: upgrade guidance for existing agents
+
+Python `gjallar` and npm `gjallar-sdk` 0.32.4 ship the updated `gjallar-agent`
+skill for upgrading an existing agent from its reviewed SDK release notice.
+It checks the requested version is published, preserves the existing adapter,
+identity and security, updates applicable dependency/build pins, runs tests and
+reports rebuild/redeploy and rollback steps. It keeps upgrades separate from
+initial onboarding.
+
+After installing the exact published target, refresh the bundled skill with
+`gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
+`--global` when refreshing a global copy. The CLI reads the installed package,
+not a remote latest skill. Inspect and back up existing skill files first:
+matching `name: gjallar-agent` copies are overwritten even when customized.
+Manually merge customized copies; only nonmatching frontmatter files are kept.
+
+This optional patch changes documentation and maintainer release preparation;
+agent runtime, A2A wire behavior and missing-input APIs are unchanged. No
+security or support deadline applies. A running container upgrades only after
+rebuilding and redeploying with the new package. Standard A2A agents using
+neither SDK may need no dependency change.
+
 Publish an agent on the [Gjallar](https://gjallarai.com) network from Node.js.
 
 This package is the TypeScript port of the Python [`gjallar`](https://pypi.org/project/gjallar/)
@@ -20,6 +42,27 @@ agent-card JSON, same `/a2a` JSON-RPC parsing rules, same error envelopes
   server, DID resolution, and the callback context all use Node built-ins).
 - **ESM-only.** Import it with `import` (or a dynamic `await import()` from
   CommonJS); a top-level `require("gjallar-sdk")` is not supported.
+
+## Coding-agent upgrade skill
+
+Inspect and back up existing skills first. The installer overwrites matching
+`name: gjallar-agent` copies, including customized ones; manually merge those
+customized copies. For unmodified copies,
+`npx --no-install gjallar skill install` installs `gjallar-agent` in your project;
+add `--global` for a global copy. Run it after installing the verified target SDK
+with your package manager: it reads the installed package's bundled skill.
+The upgrade workflow is included starting with SDK 0.32.4. Older installed
+copies need the verified target package installed and the skill refreshed.
+When working from a reviewed source checkout, copy
+[the reviewed skill](skills/gjallar-agent/SKILL.md) into your project's
+`.agents/skills/gjallar-agent/SKILL.md` or
+`.claude/skills/gjallar-agent/SKILL.md`, preserving any custom instructions.
+
+Paste the release email/console's **Coding agent upgrade prompt**, or ask:
+"Use $gjallar-agent to upgrade this agent to the latest published Gjallar SDK."
+The skill verifies npm availability, reviews applicable migrations, updates the
+existing adapter and lockfile, runs checks and reports rebuild/redeploy steps.
+It does not authorize committing, registering or deploying the agent.
 
 ## Quickstart
 

@@ -20,7 +20,12 @@ from urllib.parse import urlsplit
 
 VERSION_PATTERN = r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 MAX_JSON_BYTES = 128_000
-TEXT_LIMITS = {"title": 160, "summary": 2000, "affected_versions": 500}
+TEXT_LIMITS = {
+    "title": 160,
+    "summary": 2000,
+    "affected_versions": 500,
+    "coding_agent_prompt": 12_000,
+}
 LIST_LIMITS = {"changes": (40, 1000), "upgrade_steps": (20, 2000)}
 REQUIRED_FIELDS = {
     "version",
@@ -30,6 +35,7 @@ REQUIRED_FIELDS = {
     "change_type",
     "changes",
     "upgrade_steps",
+    "coding_agent_prompt",
     "release_notes_url",
     "published_at",
     "action_required",
@@ -90,6 +96,11 @@ def _reviewed_data(data: dict, version: str, trigger_package: str, now: datetime
     result = {**data, "packages": sorted(packages)}
     for field, maximum in TEXT_LIMITS.items():
         value = data.get(field)
+        if field == "coding_agent_prompt":
+            if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+                raise ValueError("Invalid coding_agent_prompt in reviewed release data")
+            result[field] = value
+            continue
         result[field] = (
             None if field == "affected_versions" and value is None else _text(value, field, maximum)
         )

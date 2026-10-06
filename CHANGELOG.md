@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.32.4 — Coding-agent upgrade guidance (2026-10-06)
+
+Both Python `gjallar` and npm `gjallar-sdk` ship an updated `gjallar-agent`
+skill with an upgrade workflow for an existing agent. It reads the reviewed
+release notice, verifies registry availability for the requested version,
+updates the existing adapter and dependency/build pins in place, preserves
+agent identity and security, and reports tests plus deployment/rollback steps.
+Upgrade requests do not run the initial onboarding/scaffolding workflow.
+
+Refresh the bundled skill after installing this exact published version with
+`gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
+`--global` for a global copy. The installer reads the installed package and
+overwrites copies beginning with `name: gjallar-agent`, including customized
+ones. Inspect and back up first; manually merge customized copies. Files with
+nonmatching frontmatter are kept and need manual review/merge.
+
+Future release preparation also requires a reviewed, release-specific
+`coding_agent_prompt` for the console notice and operator email. Maintainers
+must deploy migration 00082 and matching API/web notification consumers before
+using these records. Operator agents do not apply platform database migrations.
+
+This is an optional documentation/tooling patch: no runtime, missing-input,
+A2A wire, signature, provider-model or public API behavior changes. No support
+or security deadline is introduced. Older SDKs remain compatible; installations
+before 0.32.4 lack this new bundled upgrade guidance. Dependency installation
+alone does not upgrade an already running container.
+
 ## 0.32.3 — Strict missing-input validation and simple defaults (2026-10-05)
 
 Plain Python `serve`, `build_agent`, and `define_agent`, and their TypeScript

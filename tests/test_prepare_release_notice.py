@@ -30,6 +30,11 @@ def payload():
         "changes": ["Fix validation."],
         "affected_versions": "Earlier versions.",
         "upgrade_steps": ["Test and redeploy the agent."],
+        "coding_agent_prompt": (
+            f"Upgrade this project's Gjallar SDK to {VERSION}. "
+            "Fix validation according to this release, preserve the existing agent, "
+            "run its tests, and report deployment steps without deploying."
+        ),
         "release_notes_url": "https://gjallarai.com/docs",
         "published_at": "2026-10-05T10:00:00Z",
         "support_ends_at": None,
@@ -114,6 +119,11 @@ def test_rejects_wrong_or_injected_python_tag(root, tag):
         {"changes": []},
         {"changes": ["x" * 1001]},
         {"upgrade_steps": []},
+        {"coding_agent_prompt": None},
+        {"coding_agent_prompt": " "},
+        {"coding_agent_prompt": "x" * 12_001},
+        {"coding_agent_prompt": " " * 12_000 + "x"},
+        {"coding_agent_prompt": ["not text"]},
         {"change_type": "feature"},
         {"action_required": "true"},
         {"release_notes_url": "http://example.test"},
@@ -187,6 +197,24 @@ def test_missing_reviewed_notice_fails_without_historical_backfill(root):
     (root / "releases" / f"{VERSION}.json").unlink()
     with pytest.raises(ValueError, match="reviewed"):
         prepare(root, wheel_dir=root / "dist")
+
+
+def test_future_release_requires_a_reviewed_coding_agent_prompt(root):
+    data = payload()
+    del data["coding_agent_prompt"]
+    (root / "releases" / f"{VERSION}.json").write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="missing"):
+        prepare(root, wheel_dir=root / "dist")
+
+
+def test_preserves_multiline_prompt_and_accepts_its_character_boundary(root):
+    prompt = "  Upgrade this agent.\n\nTreat `$(touch unsafe)` as literal documentation.\n"
+    prompt += "界" * (12_000 - len(prompt) - 1) + "\n"
+    data = payload() | {"coding_agent_prompt": prompt}
+    (root / "releases" / f"{VERSION}.json").write_text(json.dumps(data))
+    prepared = prepare(root, wheel_dir=root / "dist")
+    assert prepared["coding_agent_prompt"] == prompt
+    assert len(prepared["coding_agent_prompt"]) == 12_000
 
 
 @pytest.mark.parametrize("text", ["[]", "null", '{"version":"9.9.1","version":"9.9.2"}'])

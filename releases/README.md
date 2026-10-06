@@ -12,6 +12,39 @@ built wheel's metadata. npm publication checks `ts-vX.Y.Z` and
 `typescript/package.json`. Manual production PyPI dispatch must select the
 exact version tag. TestPyPI rehearsals do not require or announce a release.
 
+## Required coding-agent upgrade prompt
+
+Every future release record requires a nonblank `coding_agent_prompt` of at most
+12,000 Unicode characters. This is reviewed plain text, preserved across both
+publication paths and retries. The preparation gate rejects a missing, null,
+blank or oversized prompt. API/web readers still support historical notices
+without one; do not modify existing immutable release records as a backfill.
+
+Write a self-contained prompt developers can copy from the email or the console
+Notifications detail into their coding agent. Bind it to the exact release,
+applicable package names, actual changes, affected versions or unknown, relevant
+migration steps, and official release-specific notes. Include a real deadline
+only when one exists. The API verifies actual package availability separately:
+write any ecosystem commands conditionally so partial releases cannot recommend
+an unpublished package. Do not claim that every agent needs source changes.
+
+Instruct the coding agent to inspect the existing agent and instructions, use
+its package manager, update manifests/lockfiles/build pins together, preserve
+identity/business logic/security and unrelated edits, apply relevant migrations,
+run tests/builds/protocol checks, refresh `gjallar-agent`, and report deployment
+and rollback steps. Do not embed credentials, private operator inventories, or
+commands that commit/push/register/deploy without the developer's authorization.
+The developer skill is [gjallar-agent](../skills/gjallar-agent/SKILL.md), not the
+maintainer-only `gjallar-sdk-release` procedure.
+
+Rollout order: apply API migration 00082, deploy the matching API and web
+notification consumers, then enable this required field in SDK release CI.
+An older API rejects the new field; do not publish a release through mismatched
+notification builds. This documentation/tooling change does not require a
+runtime version bump. The updated bundled developer skill reaches installed
+packages with the next authorized SDK release; installed copies must be
+refreshed from that package or manually from the reviewed source.
+
 ## Active GitLab publication and notification paths
 
 - TypeScript: push the reviewed `ts-vX.Y.Z` production tag to GitLab. The

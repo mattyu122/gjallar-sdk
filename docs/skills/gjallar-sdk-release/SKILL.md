@@ -1,6 +1,6 @@
 ---
 name: gjallar-sdk-release
-description: Coordinate Gjallar Python and TypeScript SDK releases, mandatory operator email and console notifications, and verified deployment updates. Use when publishing or completing a Gjallar SDK release, updating the deployed agent fleet, or recovering pending release notifications.
+description: Coordinate Gjallar Python and TypeScript SDK releases, mandatory operator email and console notifications with reviewed coding-agent upgrade prompts, and verified deployment updates. Use when publishing or completing a Gjallar SDK release, updating the deployed agent fleet, or recovering pending release notifications.
 ---
 
 # Gjallar SDK Release
@@ -9,7 +9,8 @@ description: Coordinate Gjallar Python and TypeScript SDK releases, mandatory op
 
 The owner requires both an operator email announcement and a detailed release
 notice in the operator console's Notifications tab for every production SDK
-release, including routine fixes. Use one canonical release announcement for
+release, including routine fixes. Every future notice includes a reviewed prompt
+developers can paste into their coding agent to upgrade their own agent. Use one canonical release announcement for
 both channels. Package publication, console visibility and email submission are
 separate obligations. Never call the release workflow complete while required
 notification work is pending, failed, or of unknown outcome.
@@ -102,6 +103,42 @@ one publishes, do not leave its announcement waiting indefinitely: announce
 that package's verified availability, state the other is pending, and track
 the outstanding package announcement. When it publishes, send only the new
 availability update. Never recommend installing an unpublished version.
+
+## Mandatory developer upgrade prompt
+
+Every future reviewed `releases/X.Y.Z.json` must contain `coding_agent_prompt`,
+a nonblank plain-text prompt of at most 12,000 Unicode characters. Prepare and
+review it before publication; both SDK preparation and API publication enforce
+it for new releases. Historical console records may omit it and must not be
+silently rewritten. Read `releases/README.md` for schema and rollout order.
+
+Make the prompt useful when pasted alone into a developer's coding agent:
+include the exact version, relevant package names, reviewed release changes,
+affected range or unknown, applicable migration instructions, release-specific
+HTTPS notes and a deadline only if real. Commands must be conditional on the
+package's verified availability; a partial release cannot promise both packages.
+Link documentation external developers can access; a private SDK repository
+alone is not a usable migration reference. Include the needed migration detail
+in the prompt when no public version-specific documentation is available.
+Give instructions to inspect the existing project, preserve its agent identity,
+business logic and security, update manifests/lockfiles/build pins, adapt only
+applicable code, run relevant tests/builds/protocol checks and report any missing
+evidence. A source update never proves a running deployment upgraded.
+
+Reference the existing developer skill `$gjallar-agent`, distributed from
+`skills/gjallar-agent/SKILL.md` and its identical npm mirror. Update that skill
+whenever release changes affect developer upgrade guidance and check both
+copies. The CLI's `gjallar skill install` refreshes from the installed package,
+not a remote latest skill; explain the need to install the verified target first.
+Do not instruct external developers to invoke this maintainer release skill.
+Do not include secrets or private account data in shared prompts, or treat a
+prompt as permission to commit, push, register or deploy the developer's agent.
+
+Show the full canonical prompt in both HTML/plain-text email and console detail.
+Verify console copying preserves its complete multiline content; email needs a
+selectable plain-text block and a link to the console copy control. Retry with
+unchanged release content. Publishing or sending a notice without its reviewed
+prompt leaves the release workflow incomplete.
 
 ## Mandatory operator email
 

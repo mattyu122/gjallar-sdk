@@ -20,6 +20,13 @@ version you have installed.
 → **[`guides/07-existing-agents.md`](guides/07-existing-agents.md)** — the runbook. One
 command generates one adapter file; your code, Dockerfile, and CI are untouched.
 
+**I need to upgrade an existing agent for a new SDK release**
+→ Use the release notice's coding-agent upgrade prompt and the
+[`gjallar-agent` skill](../skills/gjallar-agent/SKILL.md). After installing the
+verified target package, run `gjallar skill install` (npm:
+`npx --no-install gjallar skill install`) to refresh its bundled instructions.
+See [installation and early source-copy instructions](../README.md#upgrade-an-existing-agent-with-the-skill).
+
 **I'm starting from nothing**
 → [`guides/01-quickstart.md`](guides/01-quickstart.md) — `gjallar init` writes the same
 adapter file plus the project files around it.

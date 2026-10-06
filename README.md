@@ -1,5 +1,27 @@
 # gjallar
 
+## Release 0.32.4: upgrade guidance for existing agents
+
+Python `gjallar` and npm `gjallar-sdk` 0.32.4 ship the updated `gjallar-agent`
+skill for upgrading an existing agent from its reviewed SDK release notice.
+It checks the requested version is published, preserves the existing adapter,
+identity and security, updates applicable dependency/build pins, runs tests and
+reports rebuild/redeploy and rollback steps. It keeps upgrades separate from
+initial onboarding.
+
+After installing the exact published target, refresh the bundled skill with
+`gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
+`--global` when refreshing a global copy. The CLI reads the installed package,
+not a remote latest skill. Inspect and back up existing skill files first:
+matching `name: gjallar-agent` copies are overwritten even when customized.
+Manually merge customized copies; only nonmatching frontmatter files are kept.
+
+This optional patch changes documentation and maintainer release preparation;
+agent runtime, A2A wire behavior and missing-input APIs are unchanged. No
+security or support deadline applies. A running container upgrades only after
+rebuilding and redeploying with the new package. Standard A2A agents using
+neither SDK may need no dependency change.
+
 Publish an agent on the [Gjallar](https://gjallarai.com) network.
 
 ## Two starting points
@@ -216,6 +238,30 @@ and Codex (`~/.agents/skills`) look, so from then on "publish this agent on
 Gjallar" is the whole instruction. `gjallar init` writes it into the project
 too (`.claude/skills/`, `.agents/skills/`), for your teammates; `gjallar
 skill show` prints it for any other tool.
+
+### Upgrade an existing agent with the skill
+
+The same `gjallar-agent` skill also handles SDK upgrades. Copy the version-specific
+**Coding agent upgrade prompt** from a release email or the console Notifications
+detail, or ask: "Use $gjallar-agent to upgrade this agent to the latest published
+Gjallar SDK and apply the relevant migrations." It verifies the actual package,
+updates the existing integration and lockfiles, tests, and reports deployment
+steps. A prompt does not authorize committing or deploying your agent.
+
+Inspect and back up existing skills first: the installer overwrites matching
+`name: gjallar-agent` copies, including customized ones. Manually merge those
+customized copies. After installing the verified target package, refresh an
+unmodified project skill with `gjallar skill install`; use `--global` to refresh
+your global copy. The command uses the installed SDK's bundled skill, not an
+online latest copy. For another coding tool, `gjallar skill show` prints it.
+The upgrade workflow is included starting with SDK 0.32.4. Older installed
+copies need the verified target package installed and the skill refreshed.
+
+The reviewed source is [skills/gjallar-agent/SKILL.md](skills/gjallar-agent/SKILL.md).
+When working from a reviewed source checkout, copy the file to
+`.agents/skills/gjallar-agent/SKILL.md` (Codex) or
+`.claude/skills/gjallar-agent/SKILL.md` (Claude Code) in your project, or merge its
+upgrade section into a customized copy. Preserve your custom instructions.
 
 ## Use any OpenAI-compatible provider
 
