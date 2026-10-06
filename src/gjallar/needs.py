@@ -22,6 +22,7 @@ after the handler returns, whatever the model wrote.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Iterable
@@ -29,6 +30,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from gjallar import consent
 from gjallar.models import Answer
 
 MAX_NEEDS = 5
@@ -37,6 +39,9 @@ MAX_OPTIONS = 6
 MAX_OPTION_CHARS = 60
 KINDS = ("value", "choice", "confirm")
 SOURCES = ("user_confirmed", "request", "prior_answer")
+# What a tool that recorded a need tells the model (ask_for_detail, and a
+# guarded tool that asked for something; see gjallar.guard).
+RECORDED = "Recorded. End your turn now; Gjallar will get the answer."
 
 _FIELD_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩﻿]")
@@ -47,7 +52,17 @@ MAX_ARGUMENT_DEPTH = 16
 
 
 _ERROR_PARAMETERS = frozenset(
-    {"arguments", "field", "question", "options", "kind", "required", "allow_free_text", "needs"}
+    {
+        "arguments",
+        "field",
+        "question",
+        "options",
+        "kind",
+        "required",
+        "allow_free_text",
+        "needs",
+        "proposal",
+    }
 )
 _ERROR_ISSUES = frozenset(
     {
@@ -74,6 +89,8 @@ _ERROR_ISSUES = frozenset(
         "unknown_parameter",
         "required",
         "invalid_value",
+        "confirm_required",
+        "field_mismatch",
     }
 )
 
@@ -150,6 +167,13 @@ class Need:
     or ``confirm`` (a yes or no, with exactly two ``options`` in the order
     ``[affirmative, negative]``; the user's "yes" maps to the first and "no"
     to the second, and Gjallar never answers a confirm on the user's behalf).
+
+    ``proposal`` is the action a ``confirm`` asks approval for, in the shape
+    :mod:`gjallar.consent` defines; ``field`` must then be the field derived
+    from its hash. Gjallar shows the customer a card built from it and, on
+    approval, sends a consent receipt for exactly that action. The guarded
+    tools (:mod:`gjallar.guard`) build it; a hand-written one follows the
+    same rules. The need keeps its own copy.
     """
 
     field: str
@@ -158,6 +182,7 @@ class Need:
     options: tuple[str, ...] = ()
     required: bool = True
     allow_free_text: bool = True
+    proposal: dict[str, Any] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.field, str) or not _FIELD_RE.fullmatch(self.field):
@@ -177,9 +202,11 @@ class Need:
         if self.kind == "confirm" and len(options) != 2:
             _invalid("options", "confirm_requires_two")
         object.__setattr__(self, "options", options)
+        if self.proposal is not None:
+            object.__setattr__(self, "proposal", _checked_proposal(self))
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "field": self.field,
             "question": self.question,
             "kind": self.kind,
@@ -187,6 +214,22 @@ class Need:
             "required": self.required,
             "allow_free_text": self.allow_free_text,
         }
+        if self.proposal is not None:
+            data["proposal"] = copy.deepcopy(self.proposal)
+        return data
+
+
+def _checked_proposal(need: Need) -> dict[str, Any]:
+    """The need's own copy of a valid proposal, on a confirm, under its field."""
+    if need.kind != "confirm":
+        _invalid("proposal", "confirm_required")
+    try:
+        consent.validate_proposal(need.proposal)
+    except consent.ProposalError:
+        _invalid("proposal", "invalid_value")
+    if need.field != consent.consent_field(consent.proposal_act(need.proposal)):
+        _invalid("proposal", "field_mismatch")
+    return copy.deepcopy(need.proposal)
 
 
 @dataclass(frozen=True)
@@ -373,7 +416,7 @@ def need_input_tool():
                 )
         current.needs = [*current.needs, need]
         current.error = None
-        return "Recorded. End your turn now; Gjallar will get the answer."
+        return RECORDED
 
     # Bind before execution so caught framework argument errors cannot become
     # successful task replies. wraps preserves the schema-facing signature.

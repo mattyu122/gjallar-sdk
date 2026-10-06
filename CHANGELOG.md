@@ -27,6 +27,37 @@ model stopped receiving the instruction.
   settings. The rebuild now keeps it, as Python's `dataclasses.replace`
   always did.
 
+Guarded tools and consent receipts. Python gains `gjallar.guarded` and `gjallar.idempotency_key` (npm:
+`guardedTool` and `idempotencyKey`). A guarded tool is an operator tool the
+SDK refuses to run, returning a fixed sentence as the tool result instead:
+
+- during Gjallar's evaluation question, for every effect including `read`;
+- after a question for the customer was recorded in the same run
+  (`ask_for_detail`, or another guarded tool);
+- without the details named in `requires`, which become `value` needs;
+- for `write`, `pay`, `send` and `delete`, on a request whose invocation proof
+  was not verified (set `public_url`), and without a consent receipt for
+  exactly this call.
+
+The first call of an action records a `confirm` need carrying a structured
+`proposal` (tool, arguments, amount, counterparty, reversibility). Gjallar
+shows the customer a card built from it and, on Approve, sends a signed
+single-use receipt under `metadata.gjallar.consent` on the next send. The SDK
+verifies the receipt only on a verified request, redeems it once with Gjallar,
+and runs the tool with `idempotency_key()` set to the receipt's id. A redeemed
+receipt is never run twice; a declined, revoked or expired one is not run.
+
+Every argument of a guarded tool is shown to the customer and stored by
+Gjallar, so a guarded tool must never take a secret as an argument. An
+approval is spent when redeemed, before the function runs: if the function
+raises, the customer approves again.
+
+`Need` gains an optional `proposal` (confirm only). Without one, the wire
+output of every need is byte-identical to before. The signature gate now
+reports whether it verified a proof; what it accepts and rejects is unchanged.
+The spec gains a "Consent receipts" section. Needs a Gjallar api with consent
+support: against an older api, side-effecting guarded tools never run.
+
 ## 0.32.4 — Coding-agent upgrade guidance (2026-10-06)
 
 Both Python `gjallar` and npm `gjallar-sdk` ship an updated `gjallar-agent`

@@ -25,6 +25,8 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ProposalError, consentField, proposalAct, proposalForWire, validateProposal } from "./consent.js";
+import type { Proposal } from "./consent.js";
 import type { Answer } from "./models.js";
 
 export const MAX_NEEDS = 5;
@@ -43,8 +45,8 @@ const CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩�
 export const MAX_ARGUMENT_BYTES = 16384;
 export const MAX_ARGUMENT_DEPTH = 16;
 
-const ERROR_PARAMETERS = new Set(["arguments", "field", "question", "options", "kind", "required", "allow_free_text", "needs"]);
-const ERROR_ISSUES = new Set(["string_required", "nonblank_required", "too_long", "single_line_required", "array_required", "too_many", "distinct_required", "invalid_format", "invalid_kind", "boolean_required", "value_requires_empty", "choice_requires_options", "confirm_requires_two", "nonempty_array_required", "need_required", "too_large", "invalid_json", "too_deep", "duplicate_key", "object_required", "unknown_parameter", "required", "invalid_value"]);
+const ERROR_PARAMETERS = new Set(["arguments", "field", "question", "options", "kind", "required", "allow_free_text", "proposal", "needs"]);
+const ERROR_ISSUES = new Set(["string_required", "nonblank_required", "too_long", "single_line_required", "array_required", "too_many", "distinct_required", "invalid_format", "invalid_kind", "boolean_required", "value_requires_empty", "choice_requires_options", "confirm_requires_two", "nonempty_array_required", "need_required", "too_large", "invalid_json", "too_deep", "duplicate_key", "object_required", "unknown_parameter", "required", "invalid_value", "confirm_required", "field_mismatch"]);
 
 export class NeedInputValidationError extends Error {
   readonly reason = "invalid_need_input";
@@ -102,7 +104,15 @@ export interface NeedInit {
   options?: readonly string[];
   required?: boolean;
   allowFreeText?: boolean;
+  /**
+   * The action this confirm asks approval for (consent.ts). Only with
+   * `kind: "confirm"`, and `field` must be the one its hash derives
+   * (`consentField(proposalAct(proposal))`). Guarded tools build these.
+   */
+  proposal?: Proposal | Record<string, unknown> | null;
 }
+
+const NEED_INIT_KEYS = ["kind", "options", "required", "allowFreeText", "proposal"];
 
 /**
  * One detail the agent cannot go on without.
@@ -112,7 +122,9 @@ export interface NeedInit {
  * text still allowed unless `allowFreeText` is false) or `confirm` (a yes or
  * no, with exactly two `options` in the order `[affirmative, negative]`; the
  * user's "yes" maps to the first and "no" to the second, and Gjallar never
- * answers a confirm on the user's behalf).
+ * answers a confirm on the user's behalf). A confirm may carry a `proposal`:
+ * Gjallar then shows the customer a card built from it, and a tap on Approve
+ * comes back with a signed consent receipt (see consent.ts and guard.ts).
  */
 export class Need {
   readonly field: string;
@@ -121,13 +133,14 @@ export class Need {
   readonly options: readonly string[];
   readonly required: boolean;
   readonly allowFreeText: boolean;
+  readonly proposal?: Proposal;
 
   constructor(field: string, question: string, init: NeedInit = {}) {
     if (typeof field !== "string" || !FIELD_RE.test(field) || field.includes("\n")) {
       invalid("field", "invalid_format");
     }
     strictText(question, "question", MAX_QUESTION_CHARS);
-    if (!isRecord(init) || Object.keys(init).some((key) => !["kind", "options", "required", "allowFreeText"].includes(key))) {
+    if (!isRecord(init) || Object.keys(init).some((key) => !NEED_INIT_KEYS.includes(key))) {
       invalid("arguments", "unknown_parameter");
     }
     const kind = init.kind === undefined ? "value" : init.kind;
@@ -140,17 +153,19 @@ export class Need {
     if (kind === "value" && options.length) invalid("options", "value_requires_empty");
     if (kind === "choice" && !options.length) invalid("options", "choice_requires_options");
     if (kind === "confirm" && options.length !== 2) invalid("options", "confirm_requires_two");
+    const proposal = init.proposal == null ? undefined : confirmProposal(field, kind as NeedKind, init.proposal);
     this.field = field;
     this.question = question;
     this.kind = kind as NeedKind;
     this.options = Object.freeze([...options]);
     this.required = required;
     this.allowFreeText = allowFreeText;
+    if (proposal !== undefined) this.proposal = proposal;
     Object.freeze(this);
   }
 
   asDict(): Record<string, unknown> {
-    return {
+    const wire = {
       field: this.field,
       question: this.question,
       kind: this.kind,
@@ -158,7 +173,23 @@ export class Need {
       required: this.required,
       allow_free_text: this.allowFreeText,
     };
+    // Present only when set, so a need without one is on the wire as before.
+    return this.proposal === undefined ? wire : { ...wire, proposal: proposalForWire(this.proposal) };
   }
+}
+
+/** A confirm's proposal, validated, under the field its hash derives. */
+function confirmProposal(field: string, kind: NeedKind, value: unknown): Proposal {
+  if (kind !== "confirm") invalid("proposal", "confirm_required");
+  let proposal: Proposal;
+  try {
+    proposal = validateProposal(value);
+  } catch (error) {
+    if (error instanceof ProposalError) invalid("proposal", "invalid_value");
+    throw error;
+  }
+  if (field !== consentField(proposalAct(proposal))) invalid("proposal", "field_mismatch");
+  return proposal;
 }
 
 /**
@@ -259,6 +290,43 @@ export function runWithNeedRecording<T>(fn: () => T): T {
   return recording.run({ needs: [], error: null, sequence: 0 }, fn);
 }
 
+/**
+ * Internal: whether a question is already pending in this invocation — a
+ * need recorded, or an `ask_for_detail` call refused and not yet repaired
+ * (the turn fails on it unless the model fixes it). `null` outside one.
+ */
+export function questionPending(): boolean | null {
+  const current = recording.getStore();
+  if (!current) return null;
+  return current.needs.length > 0 || current.error !== null;
+}
+
+/**
+ * Internal: record needs raised in code (guarded tools) beside the tool
+ * form's, so the pipeline ends the invocation asking for them. A field
+ * already recorded keeps its first question, and the record never grows past
+ * MAX_NEEDS (Python `guard._record`). False outside an invocation.
+ */
+export function recordNeeds(needs: readonly Need[]): boolean {
+  const current = recording.getStore();
+  if (!current) return false;
+  const asked = new Set(current.needs.map((n) => n.field));
+  const fresh: Need[] = [];
+  for (const need of needs) {
+    if (asked.has(need.field)) continue;
+    asked.add(need.field);
+    fresh.push(need);
+  }
+  current.needs = [...current.needs, ...fresh].slice(0, MAX_NEEDS);
+  return true;
+}
+
+/** Internal: run `fn` outside any invocation's recording, so a validation
+ * failure in it cannot fail the invocation (used at tool definition). */
+export function outsideNeedRecording<T>(fn: () => T): T {
+  return recording.exit(fn);
+}
+
 /** Internal: what the tool form recorded during this invocation, if anything. */
 export function takeRecorded(): NeedInput | null {
   const current = recording.getStore();
@@ -276,6 +344,9 @@ export function clearRecordedError(reply: NeedInput): boolean {
   current.needs = [];
   return true;
 }
+
+/** What a tool that recorded a need answers the model — pinned with Python. */
+export const RECORDED = "Recorded. End your turn now; Gjallar will get the answer.";
 
 /**
  * The need as a plain function a model can call — schema from its parameters
@@ -310,7 +381,7 @@ export function needInputTool(): (field: string, question: string, options?: str
     }
     current.needs = [...current.needs, need];
     current.error = null;
-    return "Recorded. End your turn now; Gjallar will get the answer.";
+    return RECORDED;
   };
 }
 

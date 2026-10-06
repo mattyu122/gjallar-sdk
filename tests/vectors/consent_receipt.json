@@ -1,0 +1,47 @@
+{
+  "description": "Consent receipt v1 shared vector. canonical = json.dumps(sort_keys=True, separators=(',', ':'), ensure_ascii=True, allow_nan=False). act = 'sha256:' + hex(sha256(canonical(proposal))). field = 'consent_' + first 24 hex chars of act. receipt = b64url(canonical(claims)) + '.' + b64url(ed25519_sign(canonical(claims))), unpadded. Verify the signature over the decoded claim BYTES as received; never re-canonicalize claims.",
+  "issuer_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "issuer_public_key_b64url": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "proposal": {
+    "v": 1,
+    "action": "pay",
+    "tool": "book_hotel",
+    "params": {
+      "hotel_id": "h_123",
+      "check_in": "2026-10-07",
+      "nights": 2,
+      "guest_name": "陳大文",
+      "note": "😀 sea view",
+      "breakfast": true,
+      "tags": [
+        "sea_view",
+        "late"
+      ],
+      "promo": null
+    },
+    "amount": {
+      "minor": 90000,
+      "currency": "HKD"
+    },
+    "counterparty": "Hotel A 海景酒店",
+    "reversible": false
+  },
+  "proposal_canonical": "{\"action\":\"pay\",\"amount\":{\"currency\":\"HKD\",\"minor\":90000},\"counterparty\":\"Hotel A \\u6d77\\u666f\\u9152\\u5e97\",\"params\":{\"breakfast\":true,\"check_in\":\"2026-10-07\",\"guest_name\":\"\\u9673\\u5927\\u6587\",\"hotel_id\":\"h_123\",\"nights\":2,\"note\":\"\\ud83d\\ude00 sea view\",\"promo\":null,\"tags\":[\"sea_view\",\"late\"]},\"reversible\":false,\"tool\":\"book_hotel\",\"v\":1}",
+  "act": "sha256:af8e820bb1192c8c24e626f895eb9fc220a4ae6a1113737d7a8065c83c38285a",
+  "field": "consent_af8e820bb1192c8c24e626f8",
+  "claims": {
+    "typ": "gjallar-consent/v1",
+    "iss": "did:web:gjallarai.com",
+    "aud": "did:web:hotel.example.com",
+    "sub": "11111111-2222-4333-8444-555555555555",
+    "taskId": "task-abc-123",
+    "act": "sha256:af8e820bb1192c8c24e626f895eb9fc220a4ae6a1113737d7a8065c83c38285a",
+    "tool": "book_hotel",
+    "jti": "9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f",
+    "iat": 1791000000,
+    "exp": 1791000180,
+    "rdm": "https://api.gjallarai.com/api/v1/consent/redeem"
+  },
+  "receipt": "eyJhY3QiOiJzaGEyNTY6YWY4ZTgyMGJiMTE5MmM4YzI0ZTYyNmY4OTVlYjlmYzIyMGE0YWU2YTExMTM3MzdkN2E4MDY1YzgzYzM4Mjg1YSIsImF1ZCI6ImRpZDp3ZWI6aG90ZWwuZXhhbXBsZS5jb20iLCJleHAiOjE3OTEwMDAxODAsImlhdCI6MTc5MTAwMDAwMCwiaXNzIjoiZGlkOndlYjpnamFsbGFyYWkuY29tIiwianRpIjoiOWYxYzJkM2UtNGI1YS00YzZkLThlN2YtMGExYjJjM2Q0ZTVmIiwicmRtIjoiaHR0cHM6Ly9hcGkuZ2phbGxhcmFpLmNvbS9hcGkvdjEvY29uc2VudC9yZWRlZW0iLCJzdWIiOiIxMTExMTExMS0yMjIyLTQzMzMtODQ0NC01NTU1NTU1NTU1NTUiLCJ0YXNrSWQiOiJ0YXNrLWFiYy0xMjMiLCJ0b29sIjoiYm9va19ob3RlbCIsInR5cCI6ImdqYWxsYXItY29uc2VudC92MSJ9.UV8YqUC7C5TofoBOpRmk08FHqbPAWMZrQn38PFL4wRwL0fxOJr33Q1aP_cvsNRtFchKxegS07OQFOd4JL6xtAw",
+  "verify_at": 1791000100
+}

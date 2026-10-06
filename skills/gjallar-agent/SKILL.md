@@ -290,9 +290,12 @@ beside the real one is still how a repo ends up deploying the wrong file.
      ctx.answer("city") in Python, answerFor(ctx, "city") in TypeScript;
      each answer names its source (user_confirmed, request,
      prior_answer). Before an action on the customer's behalf — booking,
-     paying — ask a confirm: kind="confirm", options=[affirmative,
-     negative]; Gjallar never answers one for the customer, so insist on
-     source user_confirmed there. Validate without coercion or truncation:
+     paying, sending, deleting — wrap the tool that does it with
+     guarded(effect=...) (TypeScript: guardedTool({...}, fn)): it asks
+     the customer to approve that exact call and runs it once, only with
+     Gjallar's single-use consent receipt. A kind="confirm" answer alone
+     is not an approval, and a guarded tool's arguments are shown to the
+     customer, so never pass a secret as one. Validate without coercion or truncation:
      field fully matches ^[a-z][a-z0-9_]{0,31}$; question is nonblank,
      single-line and at most 200 Unicode code points. At most six distinct
      nonblank single-line string options, at most 60 code points each;
@@ -388,6 +391,12 @@ Run these. Do not tell me to run them.
   answer's `source` is `user_confirmed`, `request` or `prior_answer`.
 - `confirm` needs two options, affirmative then negative; Gjallar never
   answers one for the customer.
+- Side effects (SDK 0.33+): `guarded(effect="write"|"pay"|"send"|"delete", ...)`
+  / `guardedTool({...}, fn)` asks the customer to approve the exact call on a
+  card Gjallar writes, then runs it once with Gjallar's single-use consent
+  receipt (`idempotency_key()` / `idempotencyKey()` is that receipt's id).
+  It never runs during self-evaluation, while a question is pending, or on a
+  request whose Gjallar signature was not verified (set `public_url`).
 - `claude(...)` / `openai(...)` from the SDK carry the `ask_for_detail` tool;
   any other model: plain `serve(...)` enables the `GJALLAR_NEED` marker
   protocol by default in SDK 0.32.3+, with no flag

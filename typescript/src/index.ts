@@ -70,6 +70,49 @@ export {
 } from "./needs.js";
 export { needInputToolSpec } from "./toolFormats.js";
 export type { NeedInit, NeedKind } from "./needs.js";
+// Guarded tools and consent receipts (action consent) — guard.ts,
+// consent.ts. The Python package's root exports `guarded` and
+// `idempotency_key`.
+export {
+  guardedTool,
+  idempotencyKey,
+  GUARD_EFFECTS,
+  RECORDED,
+  NOT_IN_REQUEST,
+  EVALUATION,
+  QUESTION_PENDING,
+  UNVERIFIED,
+  BAD_ARGUMENTS,
+  DECLINED,
+  ALREADY_DONE,
+  CONSENT_UNAVAILABLE,
+} from "./guard.js";
+export type { GuardEffect, GuardedTool, GuardedToolSpec } from "./guard.js";
+export {
+  validateProposal,
+  proposalCanonical,
+  proposalAct,
+  consentField,
+  verifyReceipt,
+  redeemReceipt,
+  ProposalError,
+  CONSENT_OPTIONS,
+  CONSENT_RECEIPT_TYPE,
+  PROPOSAL_ACTIONS,
+  REDEEM_STATUSES,
+} from "./consent.js";
+export type {
+  Proposal,
+  ProposalAction,
+  ProposalScalar,
+  ProposalValue,
+  ReceiptRejection,
+  ReceiptVerification,
+  RedeemOptions,
+  RedeemStatus,
+  VerifiedReceipt,
+  VerifyReceiptOptions,
+} from "./consent.js";
 // Gjallar's "can you do this?" question, answered by a model and checked in
 // code (0.30.0) — evaluation.ts. The Python package's root exports the same
 // names (src/gjallar/__init__.py), snake_cased.

@@ -165,13 +165,27 @@ export class SignatureGate {
     return "warn";
   }
 
-  private agentDid(): string {
+  /** This agent's own did:web, from publicUrl; "" when it is unset. The
+   * proof's agentDid and a consent receipt's aud must both equal it. */
+  agentDid(): string {
     return didWebFromUrl(this.cfg.publicUrl || "");
   }
 
-  async check(ctx: GuardContext): Promise<void> {
+  /** The issuer's key, through the same resolver the gate checks proofs with
+   * (the consent receipt is verified with it; see guard.ts). */
+  async issuerKey(): Promise<Uint8Array> {
+    return this.resolveKey(this.cfg.issuerDid);
+  }
+
+  /**
+   * Verify the call's invocation proof per the mode. Throws HarnessReject
+   * where the mode refuses the call; otherwise returns the verdict: true only
+   * when a proof was actually verified (never in open mode, nor for a call
+   * warn mode let through unverified). Guarded tools act only on true.
+   */
+  async check(ctx: GuardContext): Promise<boolean> {
     const mode = this.mode();
-    if (mode === "open") return;
+    if (mode === "open") return false;
 
     // Python rejects here with reason "crypto_missing" (HTTP 500) when strict
     // mode has no `cryptography` package. Node always has node:crypto — N/A.
@@ -201,7 +215,7 @@ export class SignatureGate {
         "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'",
         ctx,
       );
-      return;
+      return false;
     }
 
     let key: Uint8Array;
@@ -219,7 +233,7 @@ export class SignatureGate {
         "check network access to the issuer DID, or set signature_mode='warn'",
         ctx,
       );
-      return;
+      return false;
     }
 
     // The call's ids, which the proof's binding claims must equal: taskId
@@ -243,7 +257,9 @@ export class SignatureGate {
         "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
         ctx,
       );
+      return false;
     }
+    return true;
   }
 
   private failOrWarn(

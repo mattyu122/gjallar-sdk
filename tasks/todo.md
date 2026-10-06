@@ -990,3 +990,11 @@ first; this round is the SDK primitive, both languages at once.
       mirror; behaviour unchanged (pytest 830, vitest 633, cross_check OK).
       Nine `cli.py` re-exports have no consumer anywhere — a follow-up may
       drop them
+
+## Review — action consent receipts (2026-10-06)
+
+- [x] Implemented per gjallar-api docs/design/specs/2026-10-06-action-consent-receipts.md
+  (worktree ~/gjallar-worktrees/consent-sdk, branch feat/consent-receipts, uncommitted).
+- [x] SDK py 2013 / ts 1682 tests; spec copies and skill copies byte-identical; CHANGELOG Unreleased entry; version not bumped.
+- [x] Independent review findings fixed; cross-repo e2e with the api passes.
+- [ ] Commit, release and deploy — each needs explicit permission.
