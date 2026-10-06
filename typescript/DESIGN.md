@@ -231,16 +231,19 @@ build since the 1.0 migration sends `1.0` with the legacy name):
 `maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
 signatureMode "auto", issuerDid "did:web:gjallarai.com", inputValidators [],
 outputFilters [], maxOutputBytes 65_536, nonceCacheTtlS 300, publicUrl null,
-autoRecall true, autoNeeds false, taskHealth {tripAfter 3, minConversations 2, minSpanS 60,
+autoRecall true, autoNeeds null, taskHealth {tripAfter 3, minConversations 2, minSpanS 60,
 retryAfterS 120, maxRetryAfterS 1800}` (`taskHealth: null` switches it off).
 Eager validation: rate units {sec, second, min, minute, hour,
 day} → error naming grammar on anything else / non-positive / malformed count;
 publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 `../tests/vectors/task_health.json` pins it.
 
-Simple entrypoints `buildAgent`, `defineAgent` and `serve` create the default
-harness with `autoNeeds: true` (Python mirrors this). A supplied harness keeps
-its policy; an explicit convenience flag overrides that field. The builder is
+`autoNeeds: null` means unset: the simple entrypoints `buildAgent`, `defineAgent`
+and `serve` read it as `true`, whether the harness is their default or a supplied
+one; `GjallarAgent` used directly reads it as `false` (Python mirrors this). A
+supplied harness keeps every field it sets, and applying an option rebuilds it
+with all of them (`taskHealth` included); an explicit convenience flag overrides
+that field. The builder is
 the sole source of this simple-API default. This appends and parses the explicit
 `GJALLAR_NEED` text protocol, not arbitrary questions or native tool injection.
 Self-evaluation skips both automatic recall and missing-input instructions.

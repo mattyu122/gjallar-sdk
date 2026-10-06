@@ -275,10 +275,12 @@ beside the real one is still how a repo ends up deploying the wrong file.
          in SDK 0.32.3+.
          No auto_needs=True / autoNeeds: true flag is needed. On published
          0.32.0/0.32.1, keep or add auto_needs=True / autoNeeds: true
-         until upgrading to 0.32.3 or later.
+         until upgrading to 0.32.3 or later. On 0.32.3/0.32.4, a
+         HarnessConfig passed for any other setting switches it off: set
+         auto_needs=True / autoNeeds: true on it, or upgrade past 0.32.4.
          Forward the full incoming message to the model. This is a text
          protocol, not native tool injection or arbitrary question detection.
-         A custom HarnessConfig retains its policy; explicitly set
+         An explicit auto_needs on a HarnessConfig is respected; set
          auto_needs=False / autoNeeds: false only to opt out.
        - where my own code can tell that a required detail is missing,
          return need_input("city", "Which city?", kind="choice",
@@ -390,10 +392,11 @@ Run these. Do not tell me to run them.
   any other model: plain `serve(...)` enables the `GJALLAR_NEED` marker
   protocol by default in SDK 0.32.3+, with no flag
   required. Published 0.32.0/0.32.1 requires `auto_needs=True` /
-  `autoNeeds: true` until that upgrade. Native calls
-  remain optional through `need_input_tool()` / `needInputTool()`. Custom
-  `HarnessConfig` policy is respected; `auto_needs=False` / `autoNeeds: false`
-  explicitly opts out. Self-evaluation does not receive these instructions.
+  `autoNeeds: true` until that upgrade; on 0.32.3/0.32.4 so does a
+  `HarnessConfig` passed for other settings. Native calls
+  remain optional through `need_input_tool()` / `needInputTool()`. An explicit
+  `auto_needs` on a `HarnessConfig` is respected; `auto_needs=False` /
+  `autoNeeds: false` opts out. Self-evaluation does not receive these instructions.
 - Strict validation in 0.32.3: native args are exactly `field`,
   `question`, optional `options`; reject unknown keys and non-string values.
   Field fully matches `^[a-z][a-z0-9_]{0,31}$`; question is nonblank and

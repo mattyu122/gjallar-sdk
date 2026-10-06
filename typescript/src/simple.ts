@@ -163,27 +163,14 @@ export interface BuildAgentOptions {
 }
 
 /** Rebuild a (frozen) HarnessConfig with field overrides — the port of
- * Python's `dataclasses.replace`. Re-runs eager validation by construction. */
+ * Python's `dataclasses.replace`. Re-runs eager validation by construction.
+ * Every field is carried by the spread: a hand-kept list once forgot
+ * `taskHealth`, so `taskHealth: null` came back on after any option. */
 function replaceHarnessConfig(
   cfg: HarnessConfig,
   overrides: Partial<HarnessConfigInit>,
 ): HarnessConfig {
-  return new HarnessConfig({
-    maxBodyBytes: cfg.maxBodyBytes,
-    maxMessageBytes: cfg.maxMessageBytes,
-    rateLimit: cfg.rateLimit,
-    signatureMode: cfg.signatureMode,
-    issuerDid: cfg.issuerDid,
-    inputValidators: cfg.inputValidators,
-    outputFilters: cfg.outputFilters,
-    maxOutputBytes: cfg.maxOutputBytes,
-    nonceCacheTtlS: cfg.nonceCacheTtlS,
-    publicUrl: cfg.publicUrl,
-    rootPath: cfg.rootPath,
-    autoRecall: cfg.autoRecall,
-    autoNeeds: cfg.autoNeeds,
-    ...overrides,
-  });
+  return new HarnessConfig({ ...cfg, ...overrides });
 }
 
 /**
@@ -258,11 +245,11 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
 
   // Resolve the harness policy: explicit `harness` config wins; convenience
   // options override individual fields. Secure defaults apply when nothing
-  // is passed; simple entrypoints enable the missing-input text protocol.
-  // A supplied harness retains its policy. `rateLimit`/`maxMessageBytes`
+  // is passed, and the missing-input text protocol is on unless the option or
+  // the harness says otherwise. A supplied harness retains its policy. `rateLimit`/`maxMessageBytes`
   // distinguish an explicit `null`
   // (which DISABLES the guard) from "not provided" (`undefined`).
-  let cfg = opts.harness ?? new HarnessConfig({ autoNeeds: true });
+  let cfg = opts.harness ?? new HarnessConfig();
   const overrides: Partial<HarnessConfigInit> = {};
   if (opts.signatureMode != null) {
     overrides.signatureMode = opts.signatureMode;
@@ -272,6 +259,10 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
   }
   if (opts.autoNeeds !== undefined) {
     overrides.autoNeeds = opts.autoNeeds;
+  } else if (cfg.autoNeeds == null) {
+    // A harness passed for another setting leaves this unset: the simple
+    // API's default applies, rather than switching the protocol off.
+    overrides.autoNeeds = true;
   }
   if (opts.maxMessageBytes !== undefined) {
     overrides.maxMessageBytes = opts.maxMessageBytes;

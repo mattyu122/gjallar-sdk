@@ -392,7 +392,10 @@ class TestTheTextProtocol:
 
 
 @pytest.mark.parametrize("entrypoint", ["build_agent", "define_agent"])
-def test_simple_entrypoints_respect_custom_harness_and_explicit_override(entrypoint):
+def test_a_supplied_harness_keeps_missing_input_on_unless_it_opts_out(entrypoint):
+    """A harness passed to change another setting must not switch the
+    missing-input protocol off: only an explicit false opts out, on the
+    harness or as the flag, and the flag wins over the harness."""
     import gjallar
     from gjallar import HarnessConfig
 
@@ -402,14 +405,38 @@ def test_simple_entrypoints_respect_custom_harness_and_explicit_override(entrypo
     base = {"name": "T", key: lambda message: marker}
     for extra, state in [
         ({}, TASK_STATE_INPUT_REQUIRED),
-        ({"harness": HarnessConfig()}, "TASK_STATE_COMPLETED"),
+        ({"harness": HarnessConfig()}, TASK_STATE_INPUT_REQUIRED),
+        ({"harness": HarnessConfig(rate_limit="120/min")}, TASK_STATE_INPUT_REQUIRED),
+        ({"harness": HarnessConfig(auto_needs=False)}, "TASK_STATE_COMPLETED"),
         ({"auto_needs": False}, "TASK_STATE_COMPLETED"),
-        ({"harness": HarnessConfig(), "auto_needs": True}, TASK_STATE_INPUT_REQUIRED),
+        ({"harness": HarnessConfig(), "auto_needs": False}, "TASK_STATE_COMPLETED"),
+        (
+            {"harness": HarnessConfig(auto_needs=False), "auto_needs": True},
+            TASK_STATE_INPUT_REQUIRED,
+        ),
     ]:
         agent = create(**base, **extra)
         result = _send(TestClient(agent.create_app()), "help").json()["result"]
-        assert result["status"]["state"] == state
-    assert HarnessConfig().auto_needs is False
+        assert result["status"]["state"] == state, extra
+    assert HarnessConfig().auto_needs is None, "unset: the entrypoint decides"
+
+
+def test_the_class_used_directly_keeps_the_protocol_off_until_its_harness_turns_it_on():
+    """``GjallarAgent`` built by hand is left as it was: the instruction would
+    change the message an existing handler sees. Its harness decides."""
+    from gjallar import HarnessConfig
+
+    def state(harness):
+        agent = GjallarAgent(name="T", capabilities=[{"id": "x", "name": "X"}])
+        agent._harness_config = harness
+        agent.invoke(
+            lambda message, ctx: 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}'
+        )
+        return _send(TestClient(agent.create_app()), "help").json()["result"]["status"]["state"]
+
+    assert state(None) == "TASK_STATE_COMPLETED"
+    assert state(HarnessConfig()) == "TASK_STATE_COMPLETED"
+    assert state(HarnessConfig(auto_needs=True)) == TASK_STATE_INPUT_REQUIRED
 
 
 def test_plain_serve_enables_missing_input_without_a_flag(monkeypatch):

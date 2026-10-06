@@ -660,3 +660,21 @@ def test_public_url_env_reaches_define_agent_when_nothing_explicit(monkeypatch):
     agent = define_agent(name="E", brain=_sync_handler)
     assert agent._harness_config.public_url == "https://env.example.com"
     assert _gate_mode(agent) == "strict"
+
+
+def test_a_supplied_harness_keeps_its_task_health_when_an_option_is_applied():
+    """Mirrors the npm rebuild test: applying an option to a supplied harness
+    must not reset a field the option does not name."""
+    from gjallar import HarnessConfig, TaskHealth
+
+    off = build_agent(
+        name="T",
+        handler=lambda m: "ok",
+        rate_limit="1/min",
+        harness=HarnessConfig(task_health=None),
+    )
+    assert off._harness_config.task_health is None
+
+    custom = HarnessConfig(task_health=TaskHealth(min_span_s=0))
+    kept = build_agent(name="T", handler=lambda m: "ok", harness=custom)
+    assert kept._harness_config.task_health == custom.task_health

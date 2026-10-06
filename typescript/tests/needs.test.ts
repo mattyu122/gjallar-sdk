@@ -322,24 +322,48 @@ describe("the text protocol", () => {
 
 
 describe("simple API missing-input defaults", () => {
-  it.each(["build", "define"])("%s respects custom harness and explicit override", async (entrypoint) => {
+  // A harness passed to change another setting must not switch the
+  // missing-input protocol off: only an explicit false opts out, on the
+  // harness or as the flag, and the flag wins over the harness.
+  it.each(["build", "define"])("%s keeps missing input on with a supplied harness unless it opts out", async (entrypoint) => {
     const { defineAgent } = await import("../src/simple.js");
     const { HarnessConfig } = await import("../src/harness/config.js");
     const handler = () => 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}';
     for (const [extra, state] of [
       [{}, TASK_STATE_INPUT_REQUIRED],
-      [{ harness: new HarnessConfig() }, "TASK_STATE_COMPLETED"],
+      [{ harness: new HarnessConfig() }, TASK_STATE_INPUT_REQUIRED],
+      [{ harness: new HarnessConfig({ rateLimit: "120/min" }) }, TASK_STATE_INPUT_REQUIRED],
+      [{ harness: new HarnessConfig({ autoNeeds: false }) }, "TASK_STATE_COMPLETED"],
       [{ autoNeeds: false }, "TASK_STATE_COMPLETED"],
-      [{ harness: new HarnessConfig(), autoNeeds: true }, TASK_STATE_INPUT_REQUIRED],
+      [{ harness: new HarnessConfig(), autoNeeds: false }, "TASK_STATE_COMPLETED"],
+      [{ harness: new HarnessConfig({ autoNeeds: false }), autoNeeds: true }, TASK_STATE_INPUT_REQUIRED],
     ] as const) {
       const agent = entrypoint === "define"
         ? defineAgent({ name: "T", brain: handler, ...extra })
         : buildAgent({ name: "T", handler, ...extra });
       await withServer(agent, async (base) => {
+        expect((await send(base, "help")).json["result"]["status"]["state"], JSON.stringify(extra)).toBe(state);
+      });
+    }
+    expect(new HarnessConfig().autoNeeds).toBeNull(); // unset: the entrypoint decides
+  });
+
+  // GjallarAgent built by hand is left as it was: the instruction would change
+  // the message an existing handler sees. Its harness decides.
+  it("the class used directly keeps the protocol off until its harness turns it on", async () => {
+    const { HarnessConfig } = await import("../src/harness/config.js");
+    for (const [harness, state] of [
+      [null, "TASK_STATE_COMPLETED"],
+      [new HarnessConfig(), "TASK_STATE_COMPLETED"],
+      [new HarnessConfig({ autoNeeds: true }), TASK_STATE_INPUT_REQUIRED],
+    ] as const) {
+      const agent = new GjallarAgent({ name: "T", capabilities: [{ id: "x", name: "X" }] });
+      agent.harnessConfig = harness;
+      agent.invoke(() => 'GJALLAR_NEED {"field": "goal", "question": "What is your goal?"}');
+      await withServer(agent, async (base) => {
         expect((await send(base, "help")).json["result"]["status"]["state"]).toBe(state);
       });
     }
-    expect(new HarnessConfig().autoNeeds).toBe(false);
   });
 });
 

@@ -470,3 +470,20 @@ describe("defineAgent", () => {
     expect(cap["description"]).toBe("Show the menu");
   });
 });
+
+describe("a supplied harness keeps every field an option does not name", () => {
+  // The simple API rebuilds a supplied harness to apply an option. A field
+  // the rebuild forgot fell back to its default: taskHealth: null (switched
+  // off) came back on, and a custom TaskHealth lost its settings.
+  it("keeps taskHealth through the rebuild", () => {
+    const off = buildAgent({
+      name: "T", handler: () => "ok", rateLimit: "1/min",
+      harness: new HarnessConfig({ taskHealth: null }),
+    });
+    expect(off.harnessConfig?.taskHealth).toBeNull();
+
+    const custom = new HarnessConfig({ taskHealth: { minSpanS: 0 } });
+    const kept = buildAgent({ name: "T", handler: () => "ok", harness: custom });
+    expect(kept.harnessConfig?.taskHealth).toEqual(custom.taskHealth);
+  });
+});
