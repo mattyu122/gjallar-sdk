@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 — Guarded tools, consent receipts and a missing-input fix (2026-10-06)
 
 A `HarnessConfig` passed to `serve`, `build_agent` or `define_agent` (npm:
 `serve`, `buildAgent`, `defineAgent`) to change another setting no longer

@@ -1,26 +1,35 @@
 # gjallar
 
-## Release 0.32.4: upgrade guidance for existing agents
+## Release 0.33.0: guarded tools and consent receipts
 
-Python `gjallar` and npm `gjallar-sdk` 0.32.4 ship the updated `gjallar-agent`
-skill for upgrading an existing agent from its reviewed SDK release notice.
-It checks the requested version is published, preserves the existing adapter,
-identity and security, updates applicable dependency/build pins, runs tests and
-reports rebuild/redeploy and rollback steps. It keeps upgrades separate from
-initial onboarding.
+Python `gjallar` and npm `gjallar-sdk` 0.33.0 add guarded tools:
+`gjallar.guarded` and `gjallar.idempotency_key` (npm: `guardedTool` and
+`idempotencyKey`). A guarded tool declares its effect (`read`, `write`, `pay`,
+`send` or `delete`) and the details it requires. For `write`, `pay`, `send`
+and `delete`, the first call becomes a question for the customer: Gjallar
+shows an Approve/Decline card it writes itself from the call's proposal, and
+an approval arrives as a signed single-use consent receipt. The SDK verifies
+the receipt only on a request whose invocation proof was verified (set
+`public_url` or `GJALLAR_PUBLIC_URL`), redeems it once, and runs the tool with
+`idempotency_key()` set to the receipt's id. Every argument of a side-effecting
+guarded tool is shown to the customer and stored by Gjallar, so it must never
+take a secret.
+
+It also fixes a 0.32.3/0.32.4 bug: a `HarnessConfig` passed to `serve`,
+`build_agent` or `define_agent` (npm: `serve`, `buildAgent`, `defineAgent`) to
+change another setting silently switched the `GJALLAR_NEED` missing-input
+protocol off. It now stays on unless `auto_needs=False` (npm:
+`autoNeeds: false`); `GjallarAgent` used directly is unchanged. A handler behind
+such a harness now receives the missing-input instruction; one that matches
+message text exactly should opt out. Protocol details, including consent
+receipts, are in the packaged spec (`gjallar spec`).
 
 After installing the exact published target, refresh the bundled skill with
 `gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
-`--global` when refreshing a global copy. The CLI reads the installed package,
-not a remote latest skill. Inspect and back up existing skill files first:
-matching `name: gjallar-agent` copies are overwritten even when customized.
-Manually merge customized copies; only nonmatching frontmatter files are kept.
-
-This optional patch changes documentation and maintainer release preparation;
-agent runtime, A2A wire behavior and missing-input APIs are unchanged. No
-security or support deadline applies. A running container upgrades only after
-rebuilding and redeploying with the new package. Standard A2A agents using
-neither SDK may need no dependency change.
+`--global` when refreshing a global copy. Inspect and back up existing skill
+files first: matching `name: gjallar-agent` copies are overwritten even when
+customized. A running container upgrades only after rebuilding and
+redeploying with the new package.
 
 Publish an agent on the [Gjallar](https://gjallarai.com) network.
 
