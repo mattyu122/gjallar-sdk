@@ -59,11 +59,32 @@ export interface AgentContext {
 export interface Answer {
   value: string;
   source: string;
+  /**
+   * Every option picked for a need asked with `multiple: true`, in the
+   * options' order; `value` is then those picks joined by `", "`. For any
+   * other answer it is `[value]`. `parseAnswers` always sets it; it is
+   * optional so an answer written by hand stays valid (Python's default) —
+   * read it through `answerValuesFor`, which supplies the default.
+   */
+  values?: readonly string[];
 }
 
 /** The value Gjallar sent for `field`, or null. */
 export function answerFor(ctx: AgentContext, field: string): string | null {
   return ctx.answers?.[field]?.value ?? null;
+}
+
+/**
+ * Every option the user picked for `field`, or null. For a need asked with
+ * `multiple: true`; a single answer is a one-item list, so this reads any
+ * need, and copes with a Gjallar that answered a multi-choice need with one
+ * pick.
+ */
+export function answerValuesFor(ctx: AgentContext, field: string): readonly string[] | null {
+  const found = ctx.answers?.[field];
+  if (!found) return null;
+  if (found.values?.length) return found.values;
+  return Object.freeze(found.value ? [found.value] : []);
 }
 
 /**

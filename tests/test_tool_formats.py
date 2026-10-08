@@ -247,22 +247,33 @@ def _ts_joined_string(src: str, name: str) -> str:
     return "".join(parts)
 
 
-def _ts_parameters_schema(src: str) -> dict:
-    """Normalise the TypeScript object literal into the JSON it describes."""
-    m = re.search(r"export const PARAMETERS_SCHEMA = (\{[\s\S]*?\n\}) as const;", src)
-    assert m, "PARAMETERS_SCHEMA not found in toolFormats.ts"
+def _ts_schema_literal(src: str, name: str, substitutions: dict[str, str] | None = None) -> dict:
+    """Normalise the TypeScript object literal ``name`` into the JSON it describes.
+
+    ``substitutions`` maps an identifier the literal references to its string
+    value; they go in AFTER the keys are quoted, so free prose is never rewritten.
+    """
+    m = re.search(rf"export const {name} = (\{{[\s\S]*?\n\}}) as const;", src)
+    assert m, f"{name} not found in the TypeScript source"
     block = m.group(1)
     # TS permits the trailing comma JSON forbids.
     block = re.sub(r",(\s*[}\]])", r"\1", block)
-    # Bare keys -> quoted, BEFORE the description is substituted in, so free
-    # prose is never rewritten. The lookbehind leaves an already-quoted key alone.
+    # Bare keys -> quoted. The lookbehind leaves an already-quoted key alone.
     block = re.sub(r'(?<!")\b(\w+):', r'"\1":', block)
-    block = block.replace(
-        "QUERY_DESCRIPTION", json.dumps(_ts_joined_string(src, "QUERY_DESCRIPTION"))
-    )
+    for identifier, value in (substitutions or {}).items():
+        block = block.replace(identifier, json.dumps(value))
     # json.loads raising IS the guard: a mis-extraction fails loudly rather than
     # comparing two things that happen to both be empty.
     return json.loads(block)
+
+
+def _ts_parameters_schema(src: str) -> dict:
+    """The recall tool's schema as the TypeScript twin declares it."""
+    return _ts_schema_literal(
+        src,
+        "PARAMETERS_SCHEMA",
+        {"QUERY_DESCRIPTION": _ts_joined_string(src, "QUERY_DESCRIPTION")},
+    )
 
 
 def _ts_provider_formats(src: str) -> dict[str, str]:
@@ -384,3 +395,12 @@ class TestTheSecondToolIsPinnedAcrossBuildsToo:
         for prop, spec in NEED_INPUT_PARAMETERS_SCHEMA["properties"].items():
             assert spec["description"] in ts, f"{prop} description differs"
         assert 'required: ["field", "question"]' in ts
+
+    def test_schema_is_the_same_json_in_both_builds(self):
+        """Names and descriptions alone would let a type or a bound drift: a
+        ``multiple`` typed ``boolean`` on one side and ``string`` on the other."""
+        from gjallar.needs import NEED_INPUT_PARAMETERS_SCHEMA
+
+        ts = _ts_schema_literal(self._ts_needs(), "NEED_INPUT_PARAMETERS_SCHEMA")
+        assert ts == NEED_INPUT_PARAMETERS_SCHEMA
+        assert NEED_INPUT_PARAMETERS_SCHEMA["properties"]["multiple"]["type"] == "boolean"

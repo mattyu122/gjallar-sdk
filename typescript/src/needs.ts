@@ -45,8 +45,8 @@ const CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f​-‏‪-‮⁠-⁤⁦-⁩�
 export const MAX_ARGUMENT_BYTES = 16384;
 export const MAX_ARGUMENT_DEPTH = 16;
 
-const ERROR_PARAMETERS = new Set(["arguments", "field", "question", "options", "kind", "required", "allow_free_text", "proposal", "needs"]);
-const ERROR_ISSUES = new Set(["string_required", "nonblank_required", "too_long", "single_line_required", "array_required", "too_many", "distinct_required", "invalid_format", "invalid_kind", "boolean_required", "value_requires_empty", "choice_requires_options", "confirm_requires_two", "nonempty_array_required", "need_required", "too_large", "invalid_json", "too_deep", "duplicate_key", "object_required", "unknown_parameter", "required", "invalid_value", "confirm_required", "field_mismatch"]);
+const ERROR_PARAMETERS = new Set(["arguments", "field", "question", "options", "kind", "required", "allow_free_text", "proposal", "needs", "multiple"]);
+const ERROR_ISSUES = new Set(["string_required", "nonblank_required", "too_long", "single_line_required", "array_required", "too_many", "distinct_required", "invalid_format", "invalid_kind", "boolean_required", "value_requires_empty", "choice_requires_options", "confirm_requires_two", "nonempty_array_required", "need_required", "too_large", "invalid_json", "too_deep", "duplicate_key", "object_required", "unknown_parameter", "required", "invalid_value", "confirm_required", "field_mismatch", "choice_required"]);
 
 export class NeedInputValidationError extends Error {
   readonly reason = "invalid_need_input";
@@ -110,9 +110,14 @@ export interface NeedInit {
    * (`consentField(proposalAct(proposal))`). Guarded tools build these.
    */
   proposal?: Proposal | Record<string, unknown> | null;
+  /**
+   * The customer may pick several of the options. Only with `kind: "choice"`;
+   * the answer then carries every pick (`answerValuesFor(ctx, field)`).
+   */
+  multiple?: boolean;
 }
 
-const NEED_INIT_KEYS = ["kind", "options", "required", "allowFreeText", "proposal"];
+const NEED_INIT_KEYS = ["kind", "options", "required", "allowFreeText", "proposal", "multiple"];
 
 /**
  * One detail the agent cannot go on without.
@@ -125,6 +130,11 @@ const NEED_INIT_KEYS = ["kind", "options", "required", "allowFreeText", "proposa
  * answers a confirm on the user's behalf). A confirm may carry a `proposal`:
  * Gjallar then shows the customer a card built from it, and a tap on Approve
  * comes back with a signed consent receipt (see consent.ts and guard.ts).
+ *
+ * `multiple` lets the customer pick several of a `choice`'s options; the
+ * answer then carries every pick. Only on a `choice`, so never on a confirm
+ * or with a proposal. A Gjallar that predates it asks a single choice, and the
+ * picks are then that one answer.
  */
 export class Need {
   readonly field: string;
@@ -133,6 +143,7 @@ export class Need {
   readonly options: readonly string[];
   readonly required: boolean;
   readonly allowFreeText: boolean;
+  readonly multiple: boolean;
   readonly proposal?: Proposal;
 
   constructor(field: string, question: string, init: NeedInit = {}) {
@@ -149,10 +160,13 @@ export class Need {
     const allowFreeText = init.allowFreeText === undefined ? true : init.allowFreeText;
     if (typeof required !== "boolean") invalid("required", "boolean_required");
     if (typeof allowFreeText !== "boolean") invalid("allow_free_text", "boolean_required");
+    const multiple = init.multiple === undefined ? false : init.multiple;
+    if (typeof multiple !== "boolean") invalid("multiple", "boolean_required");
     const options = strictOptions(init.options === undefined ? [] : init.options);
     if (kind === "value" && options.length) invalid("options", "value_requires_empty");
     if (kind === "choice" && !options.length) invalid("options", "choice_requires_options");
     if (kind === "confirm" && options.length !== 2) invalid("options", "confirm_requires_two");
+    if (multiple && kind !== "choice") invalid("multiple", "choice_required");
     const proposal = init.proposal == null ? undefined : confirmProposal(field, kind as NeedKind, init.proposal);
     this.field = field;
     this.question = question;
@@ -160,6 +174,7 @@ export class Need {
     this.options = Object.freeze([...options]);
     this.required = required;
     this.allowFreeText = allowFreeText;
+    this.multiple = multiple;
     if (proposal !== undefined) this.proposal = proposal;
     Object.freeze(this);
   }
@@ -172,6 +187,8 @@ export class Need {
       options: [...this.options],
       required: this.required,
       allow_free_text: this.allowFreeText,
+      // Present only when set, so a single pick is on the wire as before.
+      ...(this.multiple ? { multiple: true } : {}),
     };
     // Present only when set, so a need without one is on the wire as before.
     return this.proposal === undefined ? wire : { ...wire, proposal: proposalForWire(this.proposal) };
@@ -261,10 +278,29 @@ export function parseAnswers(gjallarMeta: unknown): Record<string, Answer> {
     const value = clean(entry["value"], MAX_QUESTION_CHARS);
     const source = entry["source"];
     if (value && typeof source === "string" && (SOURCES as readonly string[]).includes(source)) {
-      answers[key] = { value, source };
+      answers[key] = { value, values: picks(entry["values"], value), source };
     }
   }
   return answers;
+}
+
+/**
+ * The options picked for a multi-choice need: `values` when it is a list of
+ * strings, each cleaned like `value`, blanks dropped, at most one per option.
+ * Otherwise `value` is the one pick, which is also what an older Gjallar's
+ * answer to a multi-choice need is.
+ */
+function picks(raw: unknown, value: string): readonly string[] {
+  if (Array.isArray(raw) && raw.every((item) => typeof item === "string")) {
+    const found: string[] = [];
+    for (const item of raw as string[]) {
+      if (found.length >= MAX_OPTIONS) break;
+      const pick = clean(item, MAX_OPTION_CHARS);
+      if (pick) found.push(pick);
+    }
+    if (found.length) return Object.freeze(found);
+  }
+  return Object.freeze([value]);
 }
 
 // -- the tool form ------------------------------------------------------------
@@ -357,14 +393,16 @@ export const RECORDED = "Recorded. End your turn now; Gjallar will get the answe
  * the handler returns, whatever the model wrote after. Never throws inside a
  * handler: a malformed call returns the reason as text the model can act on.
  */
-export function needInputTool(): (field: string, question: string, options?: string[] | null) => string {
-  return function askForDetail(field: string, question: string, options?: string[] | null): string {
+export function needInputTool(): (field: string, question: string, options?: string[] | null, multiple?: boolean | null) => string {
+  return function askForDetail(field: string, question: string, options?: string[] | null, multiple?: boolean | null): string {
     const current = recording.getStore();
     if (!current) return "Not inside an invocation; ask in your reply instead.";
     let need: Need;
     try {
-      if (arguments.length > 3) invalid("arguments", "unknown_parameter");
-      need = needInputFromToolCall({ field, question, options: options == null ? [] : options }).needs[0]!;
+      if (arguments.length > 4) invalid("arguments", "unknown_parameter");
+      need = needInputFromToolCall({
+        field, question, options: options == null ? [] : options, ...(multiple == null ? {} : { multiple }),
+      }).needs[0]!;
     } catch (e) {
       return JSON.stringify({ error: e instanceof NeedInputValidationError ? e.asDict() : new NeedInputValidationError("arguments", "invalid_value").asDict(), fix: "Correct the arguments and retry." });
     }
@@ -414,6 +452,10 @@ export const NEED_INPUT_PARAMETERS_SCHEMA = {
       items: { type: "string", minLength: 1, maxLength: 60 },
       maxItems: 6, uniqueItems: true,
       description: "Up to six likely answers, shown as buttons. Omit when there are none.",
+    },
+    multiple: {
+      type: "boolean",
+      description: "true when the customer may pick several of the options, e.g. which days suit them. Only with options. Omit for one pick.",
     },
   },
   required: ["field", "question"],
@@ -468,12 +510,13 @@ function decodeArguments(text: string): unknown {
 export function needInputFromToolCall(args: unknown): NeedInput {
   const parsed: unknown = typeof args === "string" ? decodeArguments(args) : args;
   if (!isRecord(parsed)) return invalid("arguments", "object_required");
-  if (Object.keys(parsed).some((key) => !["field", "question", "options"].includes(key))) invalid("arguments", "unknown_parameter");
+  if (Object.keys(parsed).some((key) => !["field", "question", "options", "multiple"].includes(key))) invalid("arguments", "unknown_parameter");
   if (!Object.hasOwn(parsed, "field")) invalid("field", "required");
   if (!Object.hasOwn(parsed, "question")) invalid("question", "required");
   const options = Object.hasOwn(parsed, "options") ? strictOptions(parsed["options"]) : [];
   return needInput(parsed["field"] as string, parsed["question"] as string, {
     kind: options.length ? "choice" : "value", options,
+    ...(Object.hasOwn(parsed, "multiple") ? { multiple: parsed["multiple"] as boolean } : {}),
   });
 }
 

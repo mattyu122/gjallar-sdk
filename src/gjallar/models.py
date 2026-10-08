@@ -64,6 +64,15 @@ class AgentContext:
         found = self.answers.get(field_name)
         return found.value if found else None
 
+    def answer_values(self, field_name: str) -> tuple[str, ...] | None:
+        """Every option the user picked for ``field_name``, or None.
+
+        For a need asked with ``multiple=True``; a single answer is a one-item
+        tuple, so this reads any need, and copes with a Gjallar that answered
+        a multi-choice need with one pick."""
+        found = self.answers.get(field_name)
+        return found.values if found else None
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -74,10 +83,19 @@ class Answer:
     ``prior_answer`` (the user answered the same field earlier in the
     conversation). An agent about to act on the user's behalf — book, pay —
     may insist on ``user_confirmed``.
+
+    ``values`` is every option picked for a need asked with ``multiple=True``,
+    in the options' order; ``value`` is then those picks joined by ``", "``.
+    For any other answer it is ``(value,)``, which is also its default.
     """
 
     value: str
     source: str
+    values: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        picks = tuple(self.values) if self.values else ((self.value,) if self.value else ())
+        object.__setattr__(self, "values", picks)
 
 
 # =============================================================================

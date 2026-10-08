@@ -28,6 +28,7 @@ import re
 from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any
 
 from gjallar import consent
@@ -62,6 +63,7 @@ _ERROR_PARAMETERS = frozenset(
         "allow_free_text",
         "needs",
         "proposal",
+        "multiple",
     }
 )
 _ERROR_ISSUES = frozenset(
@@ -91,6 +93,7 @@ _ERROR_ISSUES = frozenset(
         "invalid_value",
         "confirm_required",
         "field_mismatch",
+        "choice_required",
     }
 )
 
@@ -174,6 +177,11 @@ class Need:
     approval, sends a consent receipt for exactly that action. The guarded
     tools (:mod:`gjallar.guard`) build it; a hand-written one follows the
     same rules. The need keeps its own copy.
+
+    ``multiple`` lets the customer pick several of a ``choice``'s options; the
+    answer then carries every pick (``ctx.answer_values(field)``). Only on a
+    ``choice``, so never on a confirm or with a proposal. A Gjallar that
+    predates it asks a single choice, and the picks are then that one answer.
     """
 
     field: str
@@ -183,6 +191,7 @@ class Need:
     required: bool = True
     allow_free_text: bool = True
     proposal: dict[str, Any] | None = field(default=None, hash=False)
+    multiple: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.field, str) or not _FIELD_RE.fullmatch(self.field):
@@ -194,6 +203,8 @@ class Need:
             _invalid("required", "boolean_required")
         if type(self.allow_free_text) is not bool:
             _invalid("allow_free_text", "boolean_required")
+        if type(self.multiple) is not bool:
+            _invalid("multiple", "boolean_required")
         options = _strict_options(self.options)
         if self.kind == "value" and options:
             _invalid("options", "value_requires_empty")
@@ -201,6 +212,8 @@ class Need:
             _invalid("options", "choice_requires_options")
         if self.kind == "confirm" and len(options) != 2:
             _invalid("options", "confirm_requires_two")
+        if self.multiple and self.kind != "choice":
+            _invalid("multiple", "choice_required")
         object.__setattr__(self, "options", options)
         if self.proposal is not None:
             object.__setattr__(self, "proposal", _checked_proposal(self))
@@ -214,6 +227,9 @@ class Need:
             "required": self.required,
             "allow_free_text": self.allow_free_text,
         }
+        # Present only when set, so a single pick is on the wire as before.
+        if self.multiple:
+            data["multiple"] = True
         if self.proposal is not None:
             data["proposal"] = copy.deepcopy(self.proposal)
         return data
@@ -269,8 +285,11 @@ class NeedInput:
         options: tuple[str, ...] | list[str] = (),
         required: bool = True,
         allow_free_text: bool = True,
+        multiple: bool = False,
     ) -> NeedInput:
-        more = Need(field_name, question, kind, options, required, allow_free_text)
+        more = Need(
+            field_name, question, kind, options, required, allow_free_text, multiple=multiple
+        )
         return NeedInput(needs=(*self.needs, more))
 
     @property
@@ -294,14 +313,17 @@ def need_input(
     options: tuple[str, ...] | list[str] = (),
     required: bool = True,
     allow_free_text: bool = True,
+    multiple: bool = False,
 ) -> NeedInput:
     """Return this from a handler to say what you need before you can go on.
 
     Validated here, so a malformed need fails in your tests rather than on
     the wire: ``field`` is a slug, ``question`` one line of at most 200
-    characters, at most 6 options of 60, a ``confirm`` exactly two.
+    characters, at most 6 options of 60, a ``confirm`` exactly two, and
+    ``multiple`` (the customer may pick several) only on a ``choice``.
     """
-    return NeedInput(needs=(Need(field_name, question, kind, options, required, allow_free_text),))
+    need = Need(field_name, question, kind, options, required, allow_free_text, multiple=multiple)
+    return NeedInput(needs=(need,))
 
 
 # -- what Gjallar sends back ------------------------------------------------
@@ -321,8 +343,23 @@ def parse_answers(gjallar_meta: Any) -> dict[str, Answer]:
         value = _clean(entry.get("value"), MAX_QUESTION_CHARS)
         source = entry.get("source")
         if value and source in SOURCES:
-            answers[key] = Answer(value=value, source=source)
+            answers[key] = Answer(
+                value=value, source=source, values=_picks(entry.get("values"), value)
+            )
     return answers
+
+
+def _picks(raw: Any, value: str) -> tuple[str, ...]:
+    """The options picked for a multi-choice need: ``values`` when it is a list
+    of strings, each cleaned like ``value``, blanks dropped, at most one per
+    option. Otherwise ``value`` is the one pick, which is also what an older
+    Gjallar's answer to a multi-choice need is."""
+    if isinstance(raw, list) and all(isinstance(item, str) for item in raw):
+        cleaned = (_clean(item, MAX_OPTION_CHARS) for item in raw)
+        picks = tuple(islice((pick for pick in cleaned if pick), MAX_OPTIONS))
+        if picks:
+            return picks
+    return (value,)
 
 
 # -- the tool form ------------------------------------------------------------
@@ -387,18 +424,24 @@ def need_input_tool():
     inside a handler: a malformed call returns the reason as text the model
     can act on."""
 
-    def ask_for_detail(field: str, question: str, options: list[str] | None = None) -> str:
+    def ask_for_detail(
+        field: str,
+        question: str,
+        options: list[str] | None = None,
+        multiple: bool | None = None,
+    ) -> str:
         current = _recorded.get()
         if current is None:
             return "Not inside an invocation; ask in your reply instead."
+        arguments: dict[str, Any] = {
+            "field": field,
+            "question": question,
+            "options": [] if options is None else options,
+        }
+        if multiple is not None:
+            arguments["multiple"] = multiple
         try:
-            need = need_input_from_tool_call(
-                {
-                    "field": field,
-                    "question": question,
-                    "options": [] if options is None else options,
-                }
-            ).needs[0]
+            need = need_input_from_tool_call(arguments).needs[0]
         except NeedInputValidationError as exc:
             return json.dumps({"error": exc.as_dict(), "fix": "Correct the arguments and retry."})
         # The first question for a field stands: a second call for the same
@@ -485,6 +528,13 @@ NEED_INPUT_PARAMETERS_SCHEMA: dict[str, Any] = {
             "uniqueItems": True,
             "description": "Up to six likely answers, shown as buttons. Omit when there are none.",
         },
+        "multiple": {
+            "type": "boolean",
+            "description": (
+                "true when the customer may pick several of the options, "
+                "e.g. which days suit them. Only with options. Omit for one pick."
+            ),
+        },
     },
     "required": ["field", "question"],
     "additionalProperties": False,
@@ -555,7 +605,7 @@ def need_input_from_tool_call(arguments: Any) -> NeedInput:
         arguments = _decode_arguments(arguments)
     if not isinstance(arguments, dict):
         _invalid("arguments", "object_required")
-    if set(arguments) - {"field", "question", "options"}:
+    if set(arguments) - {"field", "question", "options", "multiple"}:
         _invalid("arguments", "unknown_parameter")
     if "field" not in arguments:
         _invalid("field", "required")
@@ -567,6 +617,7 @@ def need_input_from_tool_call(arguments: Any) -> NeedInput:
         arguments["question"],
         kind="choice" if options else "value",
         options=options,
+        multiple=arguments.get("multiple", False),
     )
 
 

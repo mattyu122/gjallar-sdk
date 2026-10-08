@@ -9,9 +9,9 @@ import { describe, expect, it } from "vitest";
 
 import { GjallarAgent } from "../src/agent.js";
 import { TASK_STATE_INPUT_REQUIRED } from "../src/a2aWire.js";
-import { answerFor } from "../src/models.js";
+import { answerFor, answerValuesFor } from "../src/models.js";
 import type { AgentContext } from "../src/models.js";
-import { MAX_NEEDS, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
+import { MAX_NEEDS, Need, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
 import { createGjallarApp } from "../src/server.js";
 
 describe("building a need", () => {
@@ -57,6 +57,24 @@ describe("building a need", () => {
     expect(Array.from(need.needs[0]!.question)).toHaveLength(200);
   });
 
+  it("a choice may let the customer pick several", () => {
+    const need = needInput("cuisines", "Which cuisines?", { kind: "choice", options: ["Thai", "Sushi"], multiple: true });
+    expect(need.asWire()[0]!["multiple"]).toBe(true);
+    // A single pick is on the wire as before.
+    expect(needInput("city", "Which city?").asWire()[0]).not.toHaveProperty("multiple");
+    const two = needInput("city", "Which city?").also("days", "Which days?", { kind: "choice", options: ["Mon", "Tue"], multiple: true });
+    expect(two.needs.map((n) => n.multiple)).toEqual([false, true]);
+  });
+
+  it.each([
+    { kind: "value", multiple: true },
+    { kind: "confirm", options: ["Yes", "No"], multiple: true },
+    { kind: "choice", options: ["A", "B"], multiple: "yes" },
+    { kind: "choice", options: ["A", "B"], multiple: 1 },
+  ])("several picks only on a choice, and only as a boolean (%o)", (init) => {
+    expect(() => needInput("pick", "Which?", init as never)).toThrow(/multiple/);
+  });
+
   it("at most five, and each field once", () => {
     let needs = needInput("f0", "q");
     for (let i = 1; i < MAX_NEEDS; i++) needs = needs.also(`f${i}`, "q");
@@ -77,14 +95,47 @@ describe("answers coming back", () => {
       },
     });
     expect(answers).toEqual({
-      city: { value: "Tokyo", source: "user_confirmed" },
-      timezone: { value: "Asia/Hong_Kong", source: "request" },
+      city: { value: "Tokyo", values: ["Tokyo"], source: "user_confirmed" },
+      timezone: { value: "Asia/Hong_Kong", values: ["Asia/Hong_Kong"], source: "request" },
     });
     const ctx: AgentContext = { contextId: "c", taskId: "t", answers };
     expect(answerFor(ctx, "city")).toBe("Tokyo");
     expect(answerFor(ctx, "nope")).toBeNull();
     expect(parseAnswers({})).toEqual({});
     expect(parseAnswers(null)).toEqual({});
+  });
+
+  it("several picks come back as values, and one answer as one pick", () => {
+    const answers = parseAnswers({
+      answers: {
+        cuisines: { value: "Thai, Sushi", values: ["Thai", "Sushi"], source: "user_confirmed" },
+        city: { value: "Tokyo", source: "user_confirmed" },
+      },
+    });
+    const ctx: AgentContext = { contextId: "c", taskId: "t", answers };
+    expect(answerFor(ctx, "cuisines")).toBe("Thai, Sushi");
+    expect(answerValuesFor(ctx, "cuisines")).toEqual(["Thai", "Sushi"]);
+    expect(Object.isFrozen(answers["cuisines"]!.values)).toBe(true);
+    // An older Gjallar's answer is one pick.
+    expect(answerValuesFor(ctx, "city")).toEqual(["Tokyo"]);
+    expect(answerValuesFor(ctx, "nope")).toBeNull();
+  });
+
+  it("an answer built by hand has its value as its one pick", () => {
+    const ctx: AgentContext = {
+      contextId: "c",
+      taskId: "t",
+      answers: {
+        city: { value: "Tokyo", source: "user_confirmed" },
+        listed: { value: "Thai, Sushi", values: ["Thai", "Sushi"], source: "user_confirmed" },
+        emptied: { value: "Tokyo", values: [], source: "user_confirmed" },
+        none: { value: "", source: "request" },
+      },
+    };
+    expect(answerValuesFor(ctx, "city")).toEqual(["Tokyo"]);
+    expect(answerValuesFor(ctx, "listed")).toEqual(["Thai", "Sushi"]);
+    expect(answerValuesFor(ctx, "emptied")).toEqual(["Tokyo"]);
+    expect(answerValuesFor(ctx, "none")).toEqual([]);
   });
 });
 
@@ -152,6 +203,28 @@ describe("on the wire", () => {
       });
       expect(r.json["result"]["status"]["state"]).toBe("TASK_STATE_COMPLETED");
       expect(seen).toEqual({ city: "Tokyo", source: "user_confirmed" });
+    });
+  });
+
+  it("a multi-choice need and its picks cross the wire", async () => {
+    const seen: Record<string, unknown> = {};
+    const agent = agentWith((_m, ctx) => {
+      const picks = answerValuesFor(ctx, "cuisines");
+      if (picks === null) {
+        return needInput("cuisines", "Which cuisines?", { kind: "choice", options: ["Thai", "Sushi", "Pizza"], multiple: true });
+      }
+      seen["picks"] = picks;
+      return "ok";
+    });
+    await withServer(agent, async (base) => {
+      const asked = (await send(base, "dinner", { taskId: "task-1" })).json["result"];
+      const answered = (await send(base, "[ANSWERS]\ncuisines: Thai, Sushi\n[END]\n\ndinner", {
+        taskId: "task-1",
+        gjallar: { answers: { cuisines: { value: "Thai, Sushi", values: ["Thai", "Sushi"], source: "user_confirmed" } } },
+      })).json["result"];
+      expect(asked["metadata"]["gjallar"]["needs"][0]["multiple"]).toBe(true);
+      expect(answered["status"]["state"]).toBe("TASK_STATE_COMPLETED");
+      expect(seen["picks"]).toEqual(["Thai", "Sushi"]);
     });
   });
 
@@ -263,6 +336,12 @@ describe("the text protocol", () => {
     expect(() => parseMarked(reply + "\nGJALLAR_NEED not json at all")).toThrow();
     expect(parseMarked("Which city would you like?")).toBeNull();
     expect(parseMarked("")).toBeNull();
+  });
+
+  it("a marker takes multiple as the tool does", () => {
+    const found = parseMarked('GJALLAR_NEED {"field": "days", "question": "Which days?", "options": ["Mon", "Tue"], "multiple": true}')!;
+    expect(found.needs[0]!.multiple).toBe(true);
+    expect(() => parseMarked('GJALLAR_NEED {"field": "days", "question": "Which?", "multiple": true}')).toThrow(/choice_required/);
   });
 
   it("the instruction follows the customer's message", () => {
@@ -405,12 +484,25 @@ it("shared strict native fixture matrix", async () => {
   const { readFileSync } = await import("node:fs");
   const { NeedInputValidationError, needInputFromToolCall } = await import("../src/needs.js");
   const cases = JSON.parse(readFileSync(new URL("../../tests/fixtures/strict_needs.json", import.meta.url), "utf8"));
+  // `arguments` is a tool call; `need` a need built from its wire keys;
+  // `answers` the metadata.gjallar an answer arrives in (tests/test_needs.py).
   for (const entry of cases) {
     let result;
-    try { result = { needs: needInputFromToolCall(entry.arguments).asWire() }; }
-    catch (error) {
-      expect(error).toBeInstanceOf(NeedInputValidationError);
-      result = (error as InstanceType<typeof NeedInputValidationError>).asDict();
+    if ("answers" in entry) {
+      result = parseAnswers(entry.answers);
+    } else {
+      try {
+        if ("need" in entry) {
+          const { field, question, allow_free_text, ...init } = entry.need;
+          const wireInit = allow_free_text === undefined ? init : { ...init, allowFreeText: allow_free_text };
+          result = { needs: [new Need(field, question, wireInit).asDict()] };
+        } else {
+          result = { needs: needInputFromToolCall(entry.arguments).asWire() };
+        }
+      } catch (error) {
+        expect(error).toBeInstanceOf(NeedInputValidationError);
+        result = (error as InstanceType<typeof NeedInputValidationError>).asDict();
+      }
     }
     expect(result, entry.name).toEqual(entry.expected);
   }
@@ -472,12 +564,35 @@ it("callable optional null means omitted; other wrong option types fail", async 
 
 it("callable bad positional signature records failure", async () => {
   const { runWithNeedRecording } = await import("../src/needs.js");
-  for (const args of [[], ["city"], ["city", "Where?", [], "secret"]]) {
+  for (const args of [[], ["city"], ["city", "Where?", [], "secret"], ["city", "Where?", ["A"], false, "secret"]]) {
     runWithNeedRecording(() => {
       const call = needInputTool() as (...args: unknown[]) => string;
       const result = call(...args);
       expect(result).toContain("invalid_need_input");
       expect(result).not.toContain("secret");
+      expect(() => takeRecorded()).toThrow();
+    });
+  }
+});
+
+
+it("callable multiple marks a choice; null means omitted", async () => {
+  const { runWithNeedRecording } = await import("../src/needs.js");
+  for (const [options, multiple, recorded] of [
+    [["Thai", "Sushi"], true, true],
+    [["Thai", "Sushi"], null, false],
+    [["Thai", "Sushi"], undefined, false],
+    [["Thai", "Sushi"], false, false],
+  ] as const) {
+    runWithNeedRecording(() => {
+      expect(needInputTool()("cuisines", "Which cuisines?", [...options], multiple)).toContain("Recorded");
+      expect(takeRecorded()!.needs[0]!.multiple).toBe(recorded);
+    });
+  }
+  for (const [options, multiple, issue] of [[null, true, "choice_required"], [["A"], "yes", "boolean_required"]] as const) {
+    runWithNeedRecording(() => {
+      const call = needInputTool() as (...args: unknown[]) => string;
+      expect(call("cuisines", "Which cuisines?", options, multiple)).toContain(issue);
       expect(() => takeRecorded()).toThrow();
     });
   }

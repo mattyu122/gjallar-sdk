@@ -65,6 +65,33 @@ class TestBuildingANeed:
 
         assert need.needs[0].question.endswith("😀") and len(need.needs[0].question) == 200
 
+    def test_a_choice_may_let_the_customer_pick_several(self):
+        need = need_input(
+            "cuisines", "Which cuisines?", kind="choice", options=["Thai", "Sushi"], multiple=True
+        )
+
+        assert need.as_wire()[0]["multiple"] is True
+        assert "multiple" not in need_input("city", "Which city?").as_wire()[0], (
+            "a single pick is on the wire as before"
+        )
+        two = need_input("city", "Which city?").also(
+            "days", "Which days?", kind="choice", options=["Mon", "Tue"], multiple=True
+        )
+        assert [n.multiple for n in two.needs] == [False, True]
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            dict(kind="value", multiple=True),
+            dict(kind="confirm", options=["Yes", "No"], multiple=True),
+            dict(kind="choice", options=["A", "B"], multiple="yes"),
+            dict(kind="choice", options=["A", "B"], multiple=1),
+        ],
+    )
+    def test_several_picks_only_on_a_choice_and_only_as_a_boolean(self, bad):
+        with pytest.raises(ValueError, match="multiple"):
+            need_input("pick", "Which?", **bad)
+
     def test_at_most_five_and_each_field_once(self):
         needs = need_input("f0", "q")
         for i in range(1, MAX_NEEDS):
@@ -95,6 +122,33 @@ class TestAnswersComingBack:
         ctx = AgentContext(context_id="c", task_id="t", answers=answers)
         assert ctx.answer("city") == "Tokyo" and ctx.answer("nope") is None
         assert parse_answers({}) == {} and parse_answers(None) == {}
+
+    def test_several_picks_come_back_as_values_and_one_answer_as_one_pick(self):
+        answers = parse_answers(
+            {
+                "answers": {
+                    "cuisines": {
+                        "value": "Thai, Sushi",
+                        "values": ["Thai", "Sushi"],
+                        "source": "user_confirmed",
+                    },
+                    "city": {"value": "Tokyo", "source": "user_confirmed"},
+                }
+            }
+        )
+        ctx = AgentContext(context_id="c", task_id="t", answers=answers)
+
+        assert ctx.answer("cuisines") == "Thai, Sushi", "value is still the one string"
+        assert ctx.answer_values("cuisines") == ("Thai", "Sushi")
+        assert ctx.answer_values("city") == ("Tokyo",), "an older Gjallar's answer is one pick"
+        assert ctx.answer_values("nope") is None
+
+    def test_an_answer_built_by_hand_has_its_value_as_its_one_pick(self):
+        assert Answer("Tokyo", "user_confirmed").values == ("Tokyo",)
+        picked = Answer("Thai, Sushi", "user_confirmed", ["Thai", "Sushi"])
+        assert picked.values == ("Thai", "Sushi") and isinstance(picked.values, tuple)
+        assert Answer("Tokyo", "user_confirmed", ()).values == ("Tokyo",)
+        assert Answer("", "request").values == ()
 
 
 # -- through the server ------------------------------------------------------
@@ -156,6 +210,43 @@ class TestOnTheWire:
 
         assert r.json()["result"]["status"]["state"] == "TASK_STATE_COMPLETED"
         assert seen["city"] == "Tokyo" and seen["answers"]["city"].source == "user_confirmed"
+
+    def test_a_multi_choice_need_and_its_picks_cross_the_wire(self):
+        seen: dict = {}
+
+        def handler(message: str, ctx) -> str:
+            picks = ctx.answer_values("cuisines")
+            if picks is None:
+                return need_input(
+                    "cuisines",
+                    "Which cuisines?",
+                    kind="choice",
+                    options=["Thai", "Sushi", "Pizza"],
+                    multiple=True,
+                )
+            seen["picks"] = picks
+            return "ok"
+
+        client = TestClient(_agent(handler).create_app())
+        asked = _send(client, "dinner", task_id="task-1").json()["result"]
+        answered = _send(
+            client,
+            "[ANSWERS]\ncuisines: Thai, Sushi\n[END]\n\ndinner",
+            task_id="task-1",
+            gjallar={
+                "answers": {
+                    "cuisines": {
+                        "value": "Thai, Sushi",
+                        "values": ["Thai", "Sushi"],
+                        "source": "user_confirmed",
+                    }
+                }
+            },
+        ).json()["result"]
+
+        assert asked["metadata"]["gjallar"]["needs"][0]["multiple"] is True
+        assert answered["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert seen["picks"] == ("Thai", "Sushi")
 
     def test_the_tool_form_records_a_need_the_model_then_talks_past(self):
         ask = need_input_tool()
@@ -325,6 +416,17 @@ class TestTheTextProtocol:
         assert parse_marked("Which city would you like?") is None
         assert parse_marked("") is None
 
+    def test_a_marker_takes_multiple_as_the_tool_does(self):
+        from gjallar.needs import parse_marked
+
+        found = parse_marked(
+            'GJALLAR_NEED {"field": "days", "question": "Which days?", '
+            '"options": ["Mon", "Tue"], "multiple": true}'
+        )
+        assert found.needs[0].multiple is True
+        with pytest.raises(ValueError, match="choice_required"):
+            parse_marked('GJALLAR_NEED {"field": "days", "question": "Which?", "multiple": true}')
+
     def test_the_instruction_follows_the_customers_message(self):
         from gjallar.needs import INSTRUCTION_BLOCK, with_instruction
 
@@ -481,19 +583,33 @@ def test_strict_native_arguments_reject_invalid_values(arguments):
         need_input_from_tool_call(arguments)
 
 
+def _fixture_result(case: dict) -> dict:
+    """One shared case, run the way typescript/tests/needs.test.ts runs it too.
+
+    ``arguments`` is a tool call; ``need`` a need built directly from its wire
+    keys; ``answers`` the ``metadata.gjallar`` an answer arrives in."""
+    from gjallar.needs import Need, NeedInputValidationError, need_input_from_tool_call
+
+    if "answers" in case:
+        return {
+            key: {"value": answer.value, "values": list(answer.values), "source": answer.source}
+            for key, answer in parse_answers(case["answers"]).items()
+        }
+    try:
+        if "need" in case:
+            return {"needs": [Need(**case["need"]).as_dict()]}
+        return {"needs": need_input_from_tool_call(case["arguments"]).as_wire()}
+    except NeedInputValidationError as error:
+        return error.as_dict()
+
+
 def test_shared_strict_native_fixture_matrix():
     import json
     from pathlib import Path
 
-    from gjallar.needs import NeedInputValidationError, need_input_from_tool_call
-
     cases = json.loads((Path(__file__).parent / "fixtures" / "strict_needs.json").read_text())
     for case in cases:
-        try:
-            result = {"needs": need_input_from_tool_call(case["arguments"]).as_wire()}
-        except NeedInputValidationError as error:
-            result = error.as_dict()
-        assert result == case["expected"], case["name"]
+        assert _fixture_result(case) == case["expected"], case["name"]
 
 
 def test_recorded_errors_require_an_explicit_new_valid_reply_or_callable():
@@ -578,17 +694,46 @@ def test_callable_bad_signature_is_recorded_and_schema_signature_preserved():
     from gjallar.needs import NeedInputValidationError, _close_recording, _open_recording
 
     ask = need_input_tool()
-    assert list(inspect.signature(ask).parameters) == ["field", "question", "options"]
+    assert list(inspect.signature(ask).parameters) == ["field", "question", "options", "multiple"]
     for args, kwargs in (
         ((), {}),
         (("city",), {}),
         (("city", "Where?"), {"unknown": "secret"}),
         (("city", "Where?", [], "secret"), {}),
+        (("city", "Where?", ["A"], False, "secret"), {}),
     ):
         token = _open_recording()
         try:
             result = ask(*args, **kwargs)
             assert "invalid_need_input" in result and "secret" not in result
+            with pytest.raises(NeedInputValidationError):
+                take_recorded()
+        finally:
+            _close_recording(token)
+
+
+def test_callable_multiple_marks_a_choice_and_none_means_omitted():
+    from gjallar.needs import NeedInputValidationError, _close_recording, _open_recording
+
+    ask = need_input_tool()
+    for options, multiple, recorded in (
+        (["Thai", "Sushi"], True, True),
+        (["Thai", "Sushi"], None, False),
+        (["Thai", "Sushi"], False, False),
+    ):
+        token = _open_recording()
+        try:
+            assert "Recorded" in ask("cuisines", "Which cuisines?", options, multiple)
+            assert take_recorded().needs[0].multiple is recorded
+        finally:
+            _close_recording(token)
+    for options, multiple, issue in (
+        (None, True, "choice_required"),
+        (["A"], "yes", "boolean_required"),
+    ):
+        token = _open_recording()
+        try:
+            assert issue in ask("cuisines", "Which cuisines?", options, multiple)
             with pytest.raises(NeedInputValidationError):
                 take_recorded()
         finally:

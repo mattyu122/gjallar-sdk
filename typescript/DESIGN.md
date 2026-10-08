@@ -29,12 +29,16 @@ this document has a bug (fix it).
 Python and TypeScript reject malformed requests deterministically, without
 coercion or truncation. `NeedInputValidationError` is exported (`ValueError`
 in Python, `Error` in TypeScript). Native conversion accepts only `field`,
-`question`, and optional `options`, with real strings/arrays, a fully matched
+`question`, optional `options` and optional `multiple`, with real strings/arrays, a fully matched
 lowercase field slug of at most 32 characters, nonblank single-line questions up to 200
 Unicode code points, and at most six distinct nonblank single-line labels up
 to 60 code points. Empty native options means `value`; nonempty options means
 `choice`. Direct `value` forbids options, `choice` needs at least one, and
-`confirm` needs two distinct labels. Boolean flags are strict booleans. Bounds count the original text; accepted
+`confirm` needs two distinct labels. Boolean flags are strict booleans. `multiple` (the customer
+may pick several options) is valid only on a `choice`, so never with a proposal
+(`multiple: choice_required`), and is on the wire only when true. An answer's
+`values` (the picks) is parsed in both SDKs by the shared fixture
+`../tests/fixtures/strict_needs.json`. Bounds count the original text; accepted
 whitespace is preserved and option labels are distinct by exact string equality.
 Control characters and invalid Unicode surrogate sequences are rejected.
 Raw JSON `options: null` is invalid; only the callable wrapper treats Python
@@ -308,9 +312,17 @@ Self-evaluation skips both automatic recall and missing-input instructions.
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30; an answer's `values` 2026-10-08)
 
 These are intentional and do not affect conformant Gjallar traffic:
+
+- **`Answer.values` is optional in TypeScript.** Python's `Answer` is a
+  dataclass whose `values` defaults to `(value,)`, so `Answer("Tokyo",
+  "user_confirmed")` is still valid. A TypeScript interface has no default,
+  so a required member would break every `Answer` literal written by hand,
+  in an operator's tests, at compile time. `parseAnswers` always sets it;
+  `answerValuesFor` (Python `ctx.answer_values`) supplies the same default
+  for a hand-written one, so both read the same picks.
 
 - **`--framework http` is explained only by Python.** Python removed it in
   0.9.0, before this port existed, and still answers it with a migration

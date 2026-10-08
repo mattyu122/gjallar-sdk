@@ -54,7 +54,7 @@ export type {
 // Capability = wire model (id/name/description/tags); CapabilitySpec is the
 // same declaration as a class, and Action adds `scopes`.
 export type { Capability, InvokeRequest, InvokeResponse, AgentContext, Answer } from "./models.js";
-export { answerFor } from "./models.js";
+export { answerFor, answerValuesFor } from "./models.js";
 // What an agent needs before it can go on (0.29.0) — needs.ts
 export {
   needInput,

@@ -1012,6 +1012,15 @@ the answer's `source` on `ctx.answers["window"]` is `user_confirmed`. Before
 you act on the user's behalf — book, pay, send, delete — use a guarded tool
 instead (below): a plain confirm ties the user's yes to nothing in particular.
 
+May the user pick several options? Add `multiple=True` to a `choice` (npm:
+`{ kind: "choice", options, multiple: true }`):
+`need_input("cuisines", "Which cuisines do you like?", kind="choice",
+options=["Thai", "Sushi", "Pizza"], multiple=True)`. The picks arrive as
+`ctx.answer_values("cuisines")` (npm: `answerValuesFor(ctx, "cuisines")`),
+for example `("Thai", "Sushi")`, while `ctx.answer("cuisines")` stays one
+string, `"Thai, Sushi"`. A Gjallar that predates multi-choice asks a single
+choice, and the picks are then that one answer.
+
 For a handler driven by a model with tools, hand it `need_input_tool()`; a
 call records the need and the SDK acts on it after the handler returns.
 

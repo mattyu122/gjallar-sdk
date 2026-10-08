@@ -883,6 +883,12 @@ most 6 of 60 characters, and a `confirm` has exactly two in the order
 `[affirmative, negative]`; `required` and `allow_free_text` default to true. At
 most 5 needs per reply.
 
+A `choice` may carry `"multiple": true`: the customer may pick several of its
+options. It is invalid on a `value` or a `confirm`, and so on a need with a
+`proposal` (always a `confirm`). The SDKs write it only when true; Gjallar
+reads it only as the JSON literal `true`, and anything else is a single
+choice. A Gjallar that predates it ignores the key and asks a single choice.
+
 The need is addressed to the caller. Gjallar fills what it holds for certain
 and asks the user the rest; it then sends a continuation of the SAME task —
 `message.taskId` set to the `id` you returned — with `metadata.gjallar.answers`
@@ -893,11 +899,27 @@ answers rendered at the top of the message text as an
 the invocation proof covers. A `confirm` is never answered on the user's
 behalf.
 
+An answer to a `multiple` choice also carries `values`, the picked options in
+the options' order, and `value` is those picks joined by `", "`, so a reader
+of `value` still gets one string:
+
+```json
+{"cuisines": {"value": "Thai, Sushi", "values": ["Thai", "Sushi"], "source": "user_confirmed"}}
+```
+
+The text block shows `cuisines: Thai, Sushi (user_confirmed)`. Any other answer
+has no `values`. The SDKs read `values` only when it is a list of strings
+(each cleaned like `value`, blanks dropped, at most 6 kept) and otherwise
+take `[value]` as the picks, which is also what a Gjallar that predates
+`multiple` sends: one pick.
+
 The SDKs also define the same need as a tool a model can call —
-`ask_for_detail(field, question, options?)`, one description and schema in both
-languages (`gjallar.needs` / `needs.ts`) — and a text form for a model with no
-tool wired: a reply line `GJALLAR_NEED {"field": …, "question": …, "options": […]}`
-that the SDK turns into the same `input-required` task. Neither is part of the
+`ask_for_detail(field, question, options?, multiple?)`, one description and
+schema in both languages (`gjallar.needs` / `needs.ts`) — and a text form for a
+model with no tool wired: a reply line
+`GJALLAR_NEED {"field": …, "question": …, "options": […]}`, which takes the same
+arguments as the tool, `multiple` included, and which the SDK turns into the
+same `input-required` task. Neither is part of the
 wire between Gjallar and the agent; both end in the task above.
 
 ## Consent receipts: approval for exactly one action

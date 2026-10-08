@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Multi-choice questions. A question for the customer can now let them pick several options instead of
+one ("Which cuisines do you like?", "Which days suit you?"). Contract:
+gjallar-api `docs/design/specs/2026-10-08-multi-choice-questions.md`.
+
+- A `choice` need may carry `multiple`: `need_input(..., kind="choice",
+  options=[...], multiple=True)` and `.also(..., multiple=True)` (npm:
+  `needInput(field, question, { kind: "choice", options, multiple: true })`).
+  It is a strict boolean, valid only on a `choice` (so never on a `confirm`
+  or with a proposal; refused as `multiple: choice_required`), and on the
+  wire as `"multiple": true` only when set. A need without it is unchanged.
+- The `ask_for_detail` tool takes an optional boolean `multiple`, valid only
+  with `options`; the schema is the same JSON in both SDKs, now pinned whole
+  by `tests/test_tool_formats.py`. The callable form gains a fourth
+  parameter, `multiple` (`None` / `null` means omitted). A `GJALLAR_NEED`
+  line accepts it too, since it is parsed as a tool call; the instruction
+  appended to the customer's message does not mention it.
+- `Answer` gains `values`, every option picked (Python `tuple[str, ...]`,
+  npm `readonly string[]`), read from `metadata.gjallar.answers.<field>.values`
+  when it is a list of strings (each cleaned like `value`, blanks dropped, at
+  most 6). Otherwise, and for every single answer, it is `[value]`, so an
+  agent that asked for several picks still copes with a Gjallar that returns
+  one. `value` is unchanged: for several picks Gjallar sends them joined by
+  `", "`. Read them with `ctx.answer_values(field)` (npm:
+  `answerValuesFor(ctx, field)`), `None` / `null` when the field has no answer.
+- npm: `Answer.values` is optional in the type, so an `Answer` literal written
+  by hand still compiles; `parseAnswers` always sets it. A test that compares
+  parsed answers with `toEqual({value, source})` now needs `values` too.
+- Python: `Answer(value, source)` still works; `values` defaults to
+  `(value,)`.
+- The protocol spec documents both keys (all three copies).
+
 ## 0.33.0 — Guarded tools, consent receipts and a missing-input fix (2026-10-06)
 
 A `HarnessConfig` passed to `serve`, `build_agent` or `define_agent` (npm:

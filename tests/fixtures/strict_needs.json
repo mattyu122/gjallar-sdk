@@ -493,5 +493,572 @@
       "parameter": "arguments",
       "issue": "invalid_json"
     }
+  },
+  {
+    "name": "multiple_choice",
+    "arguments": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": true
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "cuisines",
+          "question": "Which cuisines?",
+          "kind": "choice",
+          "options": [
+            "Thai",
+            "Sushi",
+            "Pizza"
+          ],
+          "required": true,
+          "allow_free_text": true,
+          "multiple": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "multiple_choice_raw_json",
+    "arguments": "{\"field\": \"cuisines\", \"question\": \"Which cuisines?\", \"options\": [\"Thai\", \"Sushi\", \"Pizza\"], \"multiple\": true}",
+    "expected": {
+      "needs": [
+        {
+          "field": "cuisines",
+          "question": "Which cuisines?",
+          "kind": "choice",
+          "options": [
+            "Thai",
+            "Sushi",
+            "Pizza"
+          ],
+          "required": true,
+          "allow_free_text": true,
+          "multiple": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "multiple_false",
+    "arguments": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": false
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "cuisines",
+          "question": "Which cuisines?",
+          "kind": "choice",
+          "options": [
+            "Thai",
+            "Sushi",
+            "Pizza"
+          ],
+          "required": true,
+          "allow_free_text": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "multiple_without_options",
+    "arguments": {
+      "field": "days",
+      "question": "Which days?",
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "choice_required"
+    }
+  },
+  {
+    "name": "multiple_empty_options",
+    "arguments": {
+      "field": "days",
+      "question": "Which days?",
+      "options": [],
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "choice_required"
+    }
+  },
+  {
+    "name": "multiple_string",
+    "arguments": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": "true"
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "boolean_required"
+    }
+  },
+  {
+    "name": "multiple_number",
+    "arguments": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": 1
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "boolean_required"
+    }
+  },
+  {
+    "name": "multiple_null",
+    "arguments": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": null
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "boolean_required"
+    }
+  },
+  {
+    "name": "need_multiple_choice",
+    "need": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "kind": "choice",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": true
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "cuisines",
+          "question": "Which cuisines?",
+          "kind": "choice",
+          "options": [
+            "Thai",
+            "Sushi",
+            "Pizza"
+          ],
+          "required": true,
+          "allow_free_text": true,
+          "multiple": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "need_single_value_multiple_false",
+    "need": {
+      "field": "city",
+      "question": "Where?",
+      "kind": "value",
+      "multiple": false
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "city",
+          "question": "Where?",
+          "kind": "value",
+          "options": [],
+          "required": true,
+          "allow_free_text": true
+        }
+      ]
+    }
+  },
+  {
+    "name": "need_multiple_on_value",
+    "need": {
+      "field": "city",
+      "question": "Where?",
+      "kind": "value",
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "choice_required"
+    }
+  },
+  {
+    "name": "need_multiple_on_confirm",
+    "need": {
+      "field": "ok",
+      "question": "Book it?",
+      "kind": "confirm",
+      "options": [
+        "Yes",
+        "No"
+      ],
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "choice_required"
+    }
+  },
+  {
+    "name": "need_multiple_with_proposal",
+    "need": {
+      "field": "consent_7e128b4c39163f1028bb26b0",
+      "question": "Approve book_hotel (pay)?",
+      "kind": "confirm",
+      "options": [
+        "Approve",
+        "Decline"
+      ],
+      "allow_free_text": false,
+      "proposal": {
+        "v": 1,
+        "action": "pay",
+        "tool": "book_hotel",
+        "params": {
+          "hotel_id": "h_123",
+          "nights": 2
+        },
+        "reversible": false
+      },
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "choice_required"
+    }
+  },
+  {
+    "name": "need_proposal_without_multiple",
+    "need": {
+      "field": "consent_7e128b4c39163f1028bb26b0",
+      "question": "Approve book_hotel (pay)?",
+      "kind": "confirm",
+      "options": [
+        "Approve",
+        "Decline"
+      ],
+      "allow_free_text": false,
+      "proposal": {
+        "v": 1,
+        "action": "pay",
+        "tool": "book_hotel",
+        "params": {
+          "hotel_id": "h_123",
+          "nights": 2
+        },
+        "reversible": false
+      }
+    },
+    "expected": {
+      "needs": [
+        {
+          "field": "consent_7e128b4c39163f1028bb26b0",
+          "question": "Approve book_hotel (pay)?",
+          "kind": "confirm",
+          "options": [
+            "Approve",
+            "Decline"
+          ],
+          "required": true,
+          "allow_free_text": false,
+          "proposal": {
+            "v": 1,
+            "action": "pay",
+            "tool": "book_hotel",
+            "params": {
+              "hotel_id": "h_123",
+              "nights": 2
+            },
+            "reversible": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "need_choice_with_proposal_and_multiple",
+    "need": {
+      "field": "consent_7e128b4c39163f1028bb26b0",
+      "question": "Approve book_hotel (pay)?",
+      "kind": "choice",
+      "options": [
+        "Approve",
+        "Decline"
+      ],
+      "proposal": {
+        "v": 1,
+        "action": "pay",
+        "tool": "book_hotel",
+        "params": {
+          "hotel_id": "h_123",
+          "nights": 2
+        },
+        "reversible": false
+      },
+      "multiple": true
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "proposal",
+      "issue": "confirm_required"
+    }
+  },
+  {
+    "name": "need_multiple_not_boolean",
+    "need": {
+      "field": "cuisines",
+      "question": "Which cuisines?",
+      "kind": "choice",
+      "options": [
+        "Thai",
+        "Sushi",
+        "Pizza"
+      ],
+      "multiple": 1
+    },
+    "expected": {
+      "reason": "invalid_need_input",
+      "code": "invalid_need_input",
+      "parameter": "multiple",
+      "issue": "boolean_required"
+    }
+  },
+  {
+    "name": "answers_with_values",
+    "answers": {
+      "answers": {
+        "cuisines": {
+          "value": "Thai, Sushi",
+          "values": [
+            "Thai",
+            "Sushi"
+          ],
+          "source": "user_confirmed"
+        }
+      }
+    },
+    "expected": {
+      "cuisines": {
+        "value": "Thai, Sushi",
+        "values": [
+          "Thai",
+          "Sushi"
+        ],
+        "source": "user_confirmed"
+      }
+    }
+  },
+  {
+    "name": "answers_without_values",
+    "answers": {
+      "answers": {
+        "city": {
+          "value": "Tokyo",
+          "source": "user_confirmed"
+        },
+        "timezone": {
+          "value": "Asia/Hong_Kong",
+          "source": "request"
+        }
+      }
+    },
+    "expected": {
+      "city": {
+        "value": "Tokyo",
+        "values": [
+          "Tokyo"
+        ],
+        "source": "user_confirmed"
+      },
+      "timezone": {
+        "value": "Asia/Hong_Kong",
+        "values": [
+          "Asia/Hong_Kong"
+        ],
+        "source": "request"
+      }
+    }
+  },
+  {
+    "name": "answers_values_cleaned_and_bounded",
+    "answers": {
+      "answers": {
+        "picks": {
+          "value": "Thai, Sushi",
+          "values": [
+            " Thai ",
+            "",
+            "Su\u0000shi",
+            "a\u200bb",
+            "   ",
+            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00y",
+            "1",
+            "2",
+            "3"
+          ],
+          "source": "user_confirmed"
+        }
+      }
+    },
+    "expected": {
+      "picks": {
+        "value": "Thai, Sushi",
+        "values": [
+          "Thai",
+          "Sushi",
+          "ab",
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\ud83d\ude00",
+          "1",
+          "2"
+        ],
+        "source": "user_confirmed"
+      }
+    }
+  },
+  {
+    "name": "answers_values_unusable",
+    "answers": {
+      "answers": {
+        "as_string": {
+          "value": "Thai",
+          "values": "Thai",
+          "source": "user_confirmed"
+        },
+        "mixed": {
+          "value": "Thai",
+          "values": [
+            "Thai",
+            7
+          ],
+          "source": "user_confirmed"
+        },
+        "empty": {
+          "value": "Thai",
+          "values": [],
+          "source": "user_confirmed"
+        },
+        "blank": {
+          "value": "Thai",
+          "values": [
+            "",
+            " "
+          ],
+          "source": "user_confirmed"
+        },
+        "null": {
+          "value": "Thai",
+          "values": null,
+          "source": "user_confirmed"
+        }
+      }
+    },
+    "expected": {
+      "as_string": {
+        "value": "Thai",
+        "values": [
+          "Thai"
+        ],
+        "source": "user_confirmed"
+      },
+      "mixed": {
+        "value": "Thai",
+        "values": [
+          "Thai"
+        ],
+        "source": "user_confirmed"
+      },
+      "empty": {
+        "value": "Thai",
+        "values": [
+          "Thai"
+        ],
+        "source": "user_confirmed"
+      },
+      "blank": {
+        "value": "Thai",
+        "values": [
+          "Thai"
+        ],
+        "source": "user_confirmed"
+      },
+      "null": {
+        "value": "Thai",
+        "values": [
+          "Thai"
+        ],
+        "source": "user_confirmed"
+      }
+    }
+  },
+  {
+    "name": "answers_values_without_a_value",
+    "answers": {
+      "answers": {
+        "cuisines": {
+          "value": "",
+          "values": [
+            "Thai"
+          ],
+          "source": "user_confirmed"
+        },
+        "days": {
+          "values": [
+            "Mon"
+          ],
+          "source": "user_confirmed"
+        }
+      }
+    },
+    "expected": {}
   }
 ]
