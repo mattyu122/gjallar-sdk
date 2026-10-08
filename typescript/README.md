@@ -1,28 +1,18 @@
 # gjallar-sdk
 
-## Release 0.33.0: guarded tools and consent receipts
+## Release 0.34.0: multiple-choice questions
 
-Python `gjallar` and npm `gjallar-sdk` 0.33.0 add guarded tools:
-`gjallar.guarded` and `gjallar.idempotency_key` (npm: `guardedTool` and
-`idempotencyKey`). A guarded tool declares its effect (`read`, `write`, `pay`,
-`send` or `delete`) and the details it requires. For `write`, `pay`, `send`
-and `delete`, the first call becomes a question for the customer: Gjallar
-shows an Approve/Decline card it writes itself from the call's proposal, and
-an approval arrives as a signed single-use consent receipt. The SDK verifies
-the receipt only on a request whose invocation proof was verified (set
-`public_url` or `GJALLAR_PUBLIC_URL`), redeems it once, and runs the tool with
-`idempotency_key()` set to the receipt's id. Every argument of a side-effecting
-guarded tool is shown to the customer and stored by Gjallar, so it must never
-take a secret.
-
-It also fixes a 0.32.3/0.32.4 bug: a `HarnessConfig` passed to `serve`,
-`build_agent` or `define_agent` (npm: `serve`, `buildAgent`, `defineAgent`) to
-change another setting silently switched the `GJALLAR_NEED` missing-input
-protocol off. It now stays on unless `auto_needs=False` (npm:
-`autoNeeds: false`); `GjallarAgent` used directly is unchanged. A handler behind
-such a harness now receives the missing-input instruction; one that matches
-message text exactly should opt out. Protocol details, including consent
-receipts, are in the packaged spec (`gjallar spec`).
+Python `gjallar` and npm `gjallar-sdk` 0.34.0 let an agent ask the customer a
+question they can answer with several options ("Which cuisines do you like?").
+A `choice` need may carry `multiple=True` (npm: `{ kind: "choice", options,
+multiple: true }`), and the `ask_for_detail` tool takes an optional boolean
+`multiple`. Gjallar shows the options as checkboxes with a Confirm button and
+sends every pick back: `ctx.answer_values(field)` (npm:
+`answerValuesFor(ctx, field)`) reads them as a list, while `ctx.answer(field)`
+still returns one string, the picks joined by `", "`. A Gjallar that does not
+know `multiple` asks a single choice, and `answer_values` then holds that one
+pick. Needs without `multiple`, and every existing answer, are unchanged.
+Protocol details are in the packaged spec (`gjallar spec`).
 
 After installing the exact published target, refresh the bundled skill with
 `gjallar skill install` (npm: `npx --no-install gjallar skill install`); add

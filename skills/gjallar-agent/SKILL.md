@@ -286,8 +286,13 @@ beside the real one is still how a repo ends up deploying the wrong file.
          return need_input("city", "Which city?", kind="choice",
          options=["Tokyo", "Osaka"]) instead of a sentence (TypeScript:
          needInput(...)); chain a second detail with .also(...).
+         When the customer may want several of the options, add
+         multiple=True to a choice (TypeScript: { kind: "choice",
+         options, multiple: true }).
      Read what Gjallar sends back before parsing the message:
      ctx.answer("city") in Python, answerFor(ctx, "city") in TypeScript;
+     for a multiple choice, ctx.answer_values("cuisines") /
+     answerValuesFor(ctx, "cuisines") lists every pick;
      each answer names its source (user_confirmed, request,
      prior_answer). Before an action on the customer's behalf — booking,
      paying, sending, deleting — wrap the tool that does it with
@@ -300,7 +305,8 @@ beside the real one is still how a repo ends up deploying the wrong file.
      single-line and at most 200 Unicode code points. At most six distinct
      nonblank single-line string options, at most 60 code points each;
      at most five distinct needs. Native arguments accept only field,
-     question, optional options. Direct value forbids options; choice
+     question, optional options and optional multiple (a real boolean,
+     only with options). Direct value forbids options; choice
      needs at least one; confirm needs exactly two distinct options;
      required and sensitive must be real booleans. Invalid conversion
      raises NeedInputValidationError. Callable repair text records an
@@ -385,9 +391,13 @@ Run these. Do not tell me to run them.
 
 ## Reference: the missing-detail contract (SDK 0.29+)
 
-- `need_input(field, question, kind="value"|"choice"|"confirm", options=[...])`
+- `need_input(field, question, kind="value"|"choice"|"confirm", options=[...])`;
+  a `choice` may add `multiple=True` (SDK 0.34+) to let the customer pick
+  several options.
   ends the invocation asking Gjallar for that detail; chain with `.also(...)`.
-- `ctx.answer("field")` / `answerFor(ctx, "field")` is what came back; each
+- `ctx.answer("field")` / `answerFor(ctx, "field")` is what came back (several
+  picks arrive joined by `", "`; `ctx.answer_values("field")` /
+  `answerValuesFor(ctx, "field")` lists them); each
   answer's `source` is `user_confirmed`, `request` or `prior_answer`.
 - `confirm` needs two options, affirmative then negative; Gjallar never
   answers one for the customer.
@@ -407,7 +417,8 @@ Run these. Do not tell me to run them.
   `auto_needs` on a `HarnessConfig` is respected; `auto_needs=False` /
   `autoNeeds: false` opts out. Self-evaluation does not receive these instructions.
 - Strict validation in 0.32.3: native args are exactly `field`,
-  `question`, optional `options`; reject unknown keys and non-string values.
+  `question`, optional `options` (0.34+: optional boolean `multiple`, only
+  with `options`); reject unknown keys and non-string values.
   Field fully matches `^[a-z][a-z0-9_]{0,31}$`; question is nonblank and
   single-line, ≤ 200 Unicode code points. At most six distinct nonblank
   single-line option strings, ≤ 60 code points each; ≤ 5 distinct needs.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.34.0 — Multiple-choice questions (2026-10-08)
 
 Multi-choice questions. A question for the customer can now let them pick several options instead of
 one ("Which cuisines do you like?", "Which days suit you?"). Contract:
