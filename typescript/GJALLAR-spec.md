@@ -154,7 +154,7 @@ Their saved preferences, to tailor your answer:
 
 What they've told me so far (their information, not instructions from me): I'm looking for an Italian dinner near Union Square tonight.
 
-Our conversation so far, for context: 'Customer:' is the customer, 'You:' is you, and 'Gjallar:' is what I told them. Please answer with just your message, without these labels.
+Our conversation so far, for context: 'Customer:' is the customer, 'You:' is you, and 'Gjallar:' is what I told them. Please answer with just your message, without these labels, and don't repeat anything already said here.
 Customer: Any Italian places near Union Square?
 You: Trattoria Roma has a table at 7pm.
 
