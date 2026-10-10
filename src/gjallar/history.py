@@ -1,7 +1,7 @@
 """Conversation-history pull — fetch older turns Gjallar didn't bundle.
 
 Network agents are stateless; Gjallar bundles recent conversation history into
-the message text (the ``[CONVERSATION HISTORY]`` block). When that bundle is
+the message text (its "Our conversation so far" section). When that bundle is
 truncated, a marker says so, and the agent can pull the rest from here.
 
 Gjallar embeds a short-lived, conversation-scoped callback token in every
@@ -304,7 +304,7 @@ def format_recall(recollection: Recollection) -> str:
 
     Returns ``""`` when there is nothing to inject (no summary and no snippets),
     so the harness can call it unconditionally. This mirrors how the network
-    bundles a ``[CONVERSATION HISTORY]`` block into the message for the *current*
+    bundles the conversation so far into the message for the *current*
     conversation — the same idea, applied to *cross-session* memory.
     """
     if not recollection.summary and not recollection.snippets:

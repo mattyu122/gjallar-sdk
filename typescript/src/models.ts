@@ -16,7 +16,7 @@
  *
  * The SDK dispatcher populates `contextId`, `taskId`, `messageId` when the
  * caller sent one, and, on a continuation, `answers`. Conversation history is bundled INTO the message text by Gjallar (see the
- * `[CONVERSATION HISTORY]` block injected server-side), so operator handlers
+ * "Our conversation so far" section written server-side), so operator handlers
  * don't need to manage per-conversation state.
  *
  * `contextId` is the A2A `contextId` — stable across all turns of a

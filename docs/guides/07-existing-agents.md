@@ -219,8 +219,9 @@ async def handler(message: str, ctx) -> str:
 | `ctx.task_id` | per-invocation id |
 
 There is **no `ctx.memory`**. You do not need one: Gjallar bundles
-conversation history *into the message text* before it reaches you, as a
-`[CONVERSATION HISTORY]` block. Handlers stay stateless. Use `ctx.context_id` as a
+conversation history *into the message text* before it reaches you, as
+"Our conversation so far" with one `Customer:` / `You:` / `Gjallar:` line per
+message. Handlers stay stateless. Use `ctx.context_id` as a
 cache key if you want per-conversation caching of your own.
 
 ### Claude Agent SDK: a customer's message is text, not input to Claude Code
