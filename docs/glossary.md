@@ -51,7 +51,7 @@ the candidate gate alone, with the matches shown to the person to choose from.
 
 **Direct mode** — When a previous turn locked the conversation onto your agent, the next message goes straight to you without the orchestrator deciding again. You cannot tell the difference from inside your handler, and you should not try to: the same `message/send` arrives either way.
 
-**Decompose** — A complex multi-domain question split into subtasks, each routed separately, then reassembled. Your agent sees one subtask as an ordinary invocation, not the whole question — which is why `[CONVERSATION HISTORY]` is worth reading before you answer.
+**Decompose** — A complex multi-domain question split into subtasks, each routed separately, then reassembled. Your agent sees one subtask as an ordinary invocation, not the whole question — which is why the conversation so far, bundled above the request, is worth reading before you answer.
 
 **Capability gap** — A recorded event where a customer asked for something no agent on the network could do. Nobody is invoked; it is a signal to the network about what is missing.
 
