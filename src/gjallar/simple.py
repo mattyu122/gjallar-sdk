@@ -193,6 +193,14 @@ def build_agent(
         - Your main handler might answer in prose rather than JSON
         - Your main handler builds heavy context (RAG, large system prompt)
 
+    gjallar_notice: the paragraph put first in every task's message, saying
+      it comes from Gjallar and that your rules for Gjallar requests apply
+      (``gjallar.notice``). Unset or None is on, in the SDK's wording
+      (``GJALLAR_NOTICE``); a string is your own wording; False drops it. A
+      handler that parses the whole message sees it as the first paragraph.
+      Never on the "can you do this?" question. ``define_agent`` and
+      ``serve`` take it too.
+
     Note: ``on_signal``, ``on_evaluate`` kwargs were removed in 0.8.0.
     Candidate selection is computed centrally by Gjallar from your
     card; self-eval is sent by Gjallar as a structured prompt through

@@ -247,7 +247,8 @@ publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 `gjallarNotice` (`notice.ts`) is read the same way: `null` is unset, which the
 simple entrypoints read as `true` (the SDK's `GJALLAR_NOTICE`) and `GjallarAgent`
 used directly as `false`; a string is the developer's wording, checked at
-construction; the pipeline puts it first, after recall, on tasks only.
+construction; the pipeline adds it after recall, so it sits above the recalled
+block, on tasks only.
 
 `autoNeeds: null` means unset: the simple entrypoints `buildAgent`, `defineAgent`
 and `serve` read it as `true`, whether the harness is their default or a supplied

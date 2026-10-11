@@ -1189,6 +1189,7 @@ means on for `serve`, `build_agent` / `buildAgent` and `define_agent` /
 the wording; `False` drops it; `GjallarAgent` used directly adds it only with
 `HarnessConfig(gjallar_notice=True)`. The "can you do this?" probe never carries
 it. Wording that contains the `[NEW MESSAGE from customer]` label, the
+`[ANSWERS ...]` block, the probe's header or markers, the
 `[The customer writes in ...]` language line or a `Customer:` / `You:` /
 `Gjallar:` line is refused at start-up: agents find those in the message by
 their text, and a copy above Gjallar's own would move where they look.
