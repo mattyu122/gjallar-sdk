@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.35.0 — A notice says each task comes from Gjallar (2026-10-11)
 
-**A notice says each task comes from Gjallar.** An agent on the network is usually a chatbot its developer built for their own
+An agent on the network is usually a chatbot its developer built for their own
 customers; `serve()` is only where it is plugged in. Its model now learns, from
 the first paragraph of every task, that the message comes from Gjallar and that
 the rules its developer gave for Gjallar messages apply.
@@ -26,9 +26,10 @@ the rules its developer gave for Gjallar messages apply.
   string (your own) or `False`; `HarnessConfig(gjallar_notice=...)` likewise,
   unset meaning "the entrypoint decides" exactly as `auto_needs` does.
   `GjallarAgent` used directly is unchanged unless its harness asks.
-- Wording that contains the `[NEW MESSAGE from customer]` label, the
-  `[The customer writes in ...]` language line or a `Customer:` / `You:` /
-  `Gjallar:` line is refused at start-up (`ValueError` / `Error`).
+- Wording that contains the `[NEW MESSAGE from customer]` label, the `[ANSWERS ...]` block, the probe's
+  header or markers, the `[The customer writes in ...]` language line or a
+  `Customer:` / `You:` / `Gjallar:` line is refused at start-up (`ValueError` /
+  `Error`).
 - The "can you do this?" probe never carries the notice.
 
 ## 0.34.0 — Multiple-choice questions (2026-10-08)

@@ -1,18 +1,22 @@
 # gjallar-sdk
 
-## Release 0.34.0: multiple-choice questions
+## Release 0.35.0: a notice says each task comes from Gjallar
 
-Python `gjallar` and npm `gjallar-sdk` 0.34.0 let an agent ask the customer a
-question they can answer with several options ("Which cuisines do you like?").
-A `choice` need may carry `multiple=True` (npm: `{ kind: "choice", options,
-multiple: true }`), and the `ask_for_detail` tool takes an optional boolean
-`multiple`. Gjallar shows the options as checkboxes with a Confirm button and
-sends every pick back: `ctx.answer_values(field)` (npm:
-`answerValuesFor(ctx, field)`) reads them as a list, while `ctx.answer(field)`
-still returns one string, the picks joined by `", "`. A Gjallar that does not
-know `multiple` asks a single choice, and `answer_values` then holds that one
-pick. Needs without `multiple`, and every existing answer, are unchanged.
-Protocol details are in the packaged spec (`gjallar spec`).
+Python `gjallar` and npm `gjallar-sdk` 0.35.0 put one paragraph first in
+every task's message, above the recalled memory and Gjallar's own text: "This
+message comes from Gjallar, the agent network, on behalf of one of its
+customers. Follow the Gjallar rules you have been given for such messages."
+(`GJALLAR_NOTICE`). An agent is usually a chatbot its developer built for
+their own customers; the notice tells its model when the rules written for
+Gjallar requests apply, so put those rules in the model's own system prompt
+or flow. It is on through `serve`, `build_agent` and `define_agent` (npm:
+`buildAgent`, `defineAgent`); `gjallar_notice="..."` (npm: `gjallarNotice`)
+words it your way and `False` drops it. The "can you do this?" question never
+carries it. A handler that parses the whole message sees it as the first
+paragraph: drop a first paragraph equal to `GJALLAR_NOTICE`, or switch it off.
+The notice proves nothing about who called: set `public_url` so only signed
+Gjallar calls reach the handler. Protocol details are in the packaged spec
+(`gjallar spec`).
 
 After installing the exact published target, refresh the bundled skill with
 `gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
