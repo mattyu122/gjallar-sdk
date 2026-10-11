@@ -12,6 +12,7 @@ import { TASK_STATE_INPUT_REQUIRED } from "../src/a2aWire.js";
 import { answerFor, answerValuesFor } from "../src/models.js";
 import type { AgentContext } from "../src/models.js";
 import { MAX_NEEDS, Need, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
+import { GJALLAR_NOTICE } from "../src/notice.js";
 import { createGjallarApp } from "../src/server.js";
 
 describe("building a need", () => {
@@ -362,13 +363,14 @@ describe("the text protocol", () => {
     });
     await withServer(on, async (base) => {
       const result = (await send(base, "hotel please")).json["result"];
-      expect(seen["on"]!.startsWith("hotel please\n\n[GJALLAR]")).toBe(true);
+      // The simple API's defaults: who sent it on top, how to ask below.
+      expect(seen["on"]!.startsWith(`${GJALLAR_NOTICE}\n\nhotel please\n\n[GJALLAR]`)).toBe(true);
       expect(result["status"]["state"]).toBe(TASK_STATE_INPUT_REQUIRED);
       expect(result["metadata"]["gjallar"]["needs"][0]["field"]).toBe("city");
     });
 
     const off = buildAgent({
-      name: "T", autoNeeds: false,
+      name: "T", autoNeeds: false, gjallarNotice: false,
       handler: (message) => {
         seen["off"] = message;
         return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}';

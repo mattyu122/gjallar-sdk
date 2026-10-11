@@ -200,6 +200,21 @@ and parses explicit markers; it does not infer arbitrary questions or inject
 a native tool into a custom provider. Details in
 `docs/guides/03-examples.md`.
 
+**Messages from Gjallar arrive under a notice (0.35+).** Plain `serve(...)`,
+`build_agent(...)` and `define_agent(...)` put one paragraph first in every
+task's message, above the recalled memory and Gjallar's own text:
+"This message comes from Gjallar, the agent network, on behalf of one of its
+customers. Follow the Gjallar rules you have been given for such messages."
+(`GJALLAR_NOTICE`). Write those rules into your model's own system prompt or
+flow; the notice tells it when they apply. `gjallar_notice="..."` words it
+your way, `gjallar_notice=False` drops it (TypeScript: `gjallarNotice`). The
+"can you do this?" probe never carries it, and wording that contains text
+agents find by its text (the `[NEW MESSAGE from customer]` label, the
+`[ANSWERS ...]` block, the probe's header or markers, the language line or a
+`Customer:`/`You:`/`Gjallar:` line) is refused at start-up. The notice is not
+proof of who called: set `public_url` so only signed Gjallar calls reach your
+handler.
+
 The automatic default and strict validation below require **0.32.3 or later**.
 Install `gjallar>=0.32.3` in Python or `gjallar-sdk@^0.32.3` in TypeScript.
 Older 0.32.0/0.32.1 needs `auto_needs=True` (`autoNeeds: true`) for the

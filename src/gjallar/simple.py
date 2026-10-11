@@ -135,6 +135,7 @@ def build_agent(
     max_message_bytes: Any = _UNSET,
     public_url: str | None = None,
     auto_needs: Any = _UNSET,
+    gjallar_notice: Any = _UNSET,
 ) -> GjallarAgent:
     """Build an ``GjallarAgent`` with the simple-API defaults wired in.
 
@@ -238,6 +239,14 @@ def build_agent(
         # A harness passed for another setting leaves this unset: the simple
         # API's default applies, rather than switching the protocol off.
         overrides["auto_needs"] = True
+    # The notice that a task comes from Gjallar (gjallar.notice): on by
+    # default here, in the SDK's wording or the developer's, the same way.
+    # None means what it means on HarnessConfig: the entrypoint decides (on),
+    # as an unset switch does, and as null / undefined do in the npm SDK.
+    if gjallar_notice is not _UNSET and gjallar_notice is not None:
+        overrides["gjallar_notice"] = gjallar_notice
+    elif cfg.gjallar_notice is None:
+        overrides["gjallar_notice"] = True
     # public_url is how signature_mode='auto' resolves to strict — without a
     # kwarg here the flagship serve()/build_agent() path could never reach
     # enforcement (and guide 05's serve(public_url=...) snippet raised
@@ -281,6 +290,7 @@ def define_agent(
     industry: str | None = None,
     eval_llm: Handler | None = None,
     auto_needs: Any = _UNSET,
+    gjallar_notice: Any = _UNSET,
     **kwargs: Any,
 ) -> GjallarAgent:
     """Runtime-agnostic authoring entry: declare ``actions``, plug in any
@@ -304,6 +314,7 @@ def define_agent(
         public_url=public_url,
         eval_llm=eval_llm,
         auto_needs=auto_needs,
+        gjallar_notice=gjallar_notice,
         **kwargs,
     )
 
@@ -359,6 +370,7 @@ def serve(
     public_url: str | None = None,
     log_level: str = "info",
     auto_needs: Any = _UNSET,
+    gjallar_notice: Any = _UNSET,
 ) -> None:
     """Run a Gjallar-compliant agent. Blocks until the process is stopped.
 
@@ -435,6 +447,7 @@ def serve(
         max_message_bytes=max_message_bytes,
         public_url=public_url,
         auto_needs=auto_needs,
+        gjallar_notice=gjallar_notice,
     )
     app = agent.create_app()
 

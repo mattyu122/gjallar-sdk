@@ -200,6 +200,20 @@ label on its line, and its later lines are indented by two spaces, so a line
 someone typed can never pass for the label or the language line. Everything else is prose written for a model to
 read, and may be reworded; parse nothing else.
 
+Served through the Gjallar SDK, your handler receives this text with up to
+three additions the SDK makes locally (none of them is on the wire): first, a
+notice that the message comes from Gjallar and that the rules you gave your
+model for Gjallar messages apply (`GJALLAR_NOTICE`, switched by
+`gjallar_notice` / `gjallarNotice`); then, when the customer consented, a
+`[REMEMBERED CONTEXT ...]` block of their earlier sessions with you; and last,
+after the request, the `[GJALLAR]` instruction for asking a missing detail
+(`auto_needs` / `autoNeeds`). None of them contains the request label, so the
+request still starts after its last occurrence, and it ends where the
+`[GJALLAR]` instruction begins when that is there. A message without the label
+is the customer's text between the additions. The notice is added to every call
+the agent accepts, so it is only as sure as the signature mode: with
+`public_url` set, only signed Gjallar calls reach the handler at all.
+
 **Response shape** (success):
 
 ```json

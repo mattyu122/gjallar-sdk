@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from gjallar import GjallarAgent, need_input, need_input_tool
+from gjallar import GJALLAR_NOTICE, GjallarAgent, need_input, need_input_tool
 from gjallar.a2a_wire import TASK_STATE_INPUT_REQUIRED
 from gjallar.models import AgentContext, Answer
 from gjallar.needs import MAX_NEEDS, NeedInput, parse_answers, take_recorded
@@ -446,7 +446,8 @@ class TestTheTextProtocol:
         agent = build_agent(name="T", handler=handler)
         result = _send(TestClient(agent.create_app()), "hotel please").json()["result"]
 
-        assert seen["message"].startswith("hotel please\n\n[GJALLAR]")
+        # The simple API's defaults: who sent it on top, how to ask below.
+        assert seen["message"].startswith(f"{GJALLAR_NOTICE}\n\nhotel please\n\n[GJALLAR]")
         assert result["status"]["state"] == TASK_STATE_INPUT_REQUIRED
         assert result["metadata"]["gjallar"]["needs"][0]["field"] == "city"
 
@@ -460,7 +461,11 @@ class TestTheTextProtocol:
             return 'GJALLAR_NEED {"field": "city", "question": "Which city?"}'
 
         result = _send(
-            TestClient(build_agent(name="T", handler=handler, auto_needs=False).create_app()),
+            TestClient(
+                build_agent(
+                    name="T", handler=handler, auto_needs=False, gjallar_notice=False
+                ).create_app()
+            ),
             "hotel",
         ).json()["result"]
 

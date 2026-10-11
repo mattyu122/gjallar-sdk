@@ -7,6 +7,7 @@
  * changes the wire/card shape.
  */
 
+import { checkNotice } from "../notice.js";
 import { TaskHealth } from "./taskHealth.js";
 import type { TaskHealthInit } from "./taskHealth.js";
 
@@ -102,6 +103,15 @@ export interface HarnessConfigInit {
    */
   autoNeeds?: boolean | null;
   /**
+   * Say above each task's message that it comes from Gjallar and that the
+   * rules the developer gave for Gjallar messages apply (see notice.ts).
+   * true is the SDK's wording, a string the developer's own, false none.
+   * null (unset) leaves it to the entrypoint, as autoNeeds:
+   * serve/buildAgent/defineAgent turn it on; GjallarAgent used directly
+   * leaves it off.
+   */
+  gjallarNotice?: boolean | string | null;
+  /**
    * Decline Gjallar's "can you do this?" while this agent's recent tasks keep
    * failing (see taskHealth.ts). `null` switches it off.
    */
@@ -147,6 +157,7 @@ export class HarnessConfig {
   readonly rootPath: string | null;
   readonly autoRecall: boolean;
   readonly autoNeeds: boolean | null;
+  readonly gjallarNotice: boolean | string | null;
   readonly taskHealth: TaskHealth | null;
 
   constructor(init: HarnessConfigInit = {}) {
@@ -163,8 +174,10 @@ export class HarnessConfig {
     this.rootPath = init.rootPath !== undefined ? init.rootPath : null;
     this.autoRecall = init.autoRecall ?? true;
     this.autoNeeds = init.autoNeeds ?? null;
+    this.gjallarNotice = init.gjallarNotice ?? null;
     this.taskHealth = taskHealthFrom(init.taskHealth);
 
+    checkNotice(this.gjallarNotice);
     // Fail at construction, not first request: a typo'd rate spec would
     // otherwise surface as a per-request 500 that never mentions
     // rate_limit, and a scheme-less public_url would flip auto→strict

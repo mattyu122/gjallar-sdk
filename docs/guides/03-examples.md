@@ -1160,3 +1160,42 @@ not infer arbitrary questions or install a native function tool in a custom
 model API. Self-evaluation requests receive no missing-input instructions.
 A real tool call is more exact than the text protocol — a model may not follow
 an instruction — so prefer the tool where your framework takes one.
+
+### A notice says who sent the message (0.35+)
+
+The simple entrypoints put one paragraph first in every task's message, above
+the recalled memory and Gjallar's own text:
+
+```
+This message comes from Gjallar, the agent network, on behalf of one of its
+customers. Follow the Gjallar rules you have been given for such messages.
+```
+
+It is `GJALLAR_NOTICE` in both packages. The notice says only who sent the
+message and that your rules for Gjallar apply; the rules themselves are yours.
+Put them in your model's own system prompt or flow (what it may do for a
+Gjallar customer, what it must not promise), and the notice tells the model
+when they apply. The rules live in the model's prompt, not in handler code.
+
+The notice is not proof of who is calling. It is added to every call the agent
+accepts, so in warn mode (no `public_url`, the local default) or open mode
+anyone who can reach `/a2a` gets it too. Set `public_url` so only signed
+Gjallar calls reach the handler, and keep anything that needs proof out of the
+rules: a guarded tool acts only on a verified call.
+
+`gjallar_notice` (TypeScript: `gjallarNotice`) follows `auto_needs`: unset
+means on for `serve`, `build_agent` / `buildAgent` and `define_agent` /
+`defineAgent`, also with a harness passed for other settings; a string replaces
+the wording; `False` drops it; `GjallarAgent` used directly adds it only with
+`HarnessConfig(gjallar_notice=True)`. The "can you do this?" probe never carries
+it. Wording that contains the `[NEW MESSAGE from customer]` label, the
+`[The customer writes in ...]` language line or a `Customer:` / `You:` /
+`Gjallar:` line is refused at start-up: agents find those in the message by
+their text, and a copy above Gjallar's own would move where they look.
+
+A handler that parses the incoming text sees the notice too, as its first
+paragraph. In a framed message the request starts after the last
+`[NEW MESSAGE from customer]`, below the notice; a message without that label
+has the notice on top of the customer's words. A parser that needs those words
+alone drops a first paragraph equal to `GJALLAR_NOTICE`, or runs with
+`gjallar_notice=False`.

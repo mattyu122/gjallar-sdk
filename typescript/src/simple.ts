@@ -160,6 +160,10 @@ export interface BuildAgentOptions {
   rootPath?: string | null;
   /** Let the model say what it needs with no tool wired (see needs.ts). */
   autoNeeds?: boolean;
+  /** Say above each task that it comes from Gjallar (see notice.ts): the
+   * SDK's wording by default (also for `null`), your own as a string,
+   * `false` for none. */
+  gjallarNotice?: boolean | string | null;
 }
 
 /** Rebuild a (frozen) HarnessConfig with field overrides — the port of
@@ -264,6 +268,14 @@ export function buildAgent(opts: BuildAgentOptions): GjallarAgent {
     // API's default applies, rather than switching the protocol off.
     overrides.autoNeeds = true;
   }
+  // The notice that a task comes from Gjallar (notice.ts): on by default
+  // here, in the SDK's wording or the developer's, the same way. null, like
+  // Python's None, leaves it to the entry point too.
+  if (opts.gjallarNotice != null) {
+    overrides.gjallarNotice = opts.gjallarNotice;
+  } else if (cfg.gjallarNotice == null) {
+    overrides.gjallarNotice = true;
+  }
   if (opts.maxMessageBytes !== undefined) {
     overrides.maxMessageBytes = opts.maxMessageBytes;
   }
@@ -344,6 +356,7 @@ const DEFINE_AGENT_OPTION_MAP = {
   actions: true,
   harness: true,
   autoNeeds: true,
+  gjallarNotice: true,
 } satisfies Record<keyof DefineAgentOptions, true>;
 
 export const DEFINE_AGENT_OPTION_KEYS: readonly string[] = Object.freeze(

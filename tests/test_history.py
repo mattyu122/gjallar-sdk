@@ -627,7 +627,9 @@ def test_pipeline_auto_injects_recall_into_message(monkeypatch):
         seen["message"] = message
         return "done"
 
-    agent = build_agent(auto_needs=False, name="B", handler=handler, signature_mode="open")
+    agent = build_agent(
+        auto_needs=False, gjallar_notice=False, name="B", handler=handler, signature_mode="open"
+    )
     token = _grant_recall(
         monkeypatch,
         {
@@ -669,7 +671,9 @@ def test_pipeline_auto_recall_can_be_disabled(monkeypatch):
     agent = build_agent(
         name="B",
         handler=handler,
-        harness=HarnessConfig(signature_mode="open", auto_recall=False, auto_needs=False),
+        harness=HarnessConfig(
+            signature_mode="open", auto_recall=False, auto_needs=False, gjallar_notice=False
+        ),
     )
     token = _grant_recall(monkeypatch, {"summary": "must not appear", "snippets": []})
     try:
@@ -724,7 +728,9 @@ def test_pipeline_no_injection_when_recall_not_granted(monkeypatch):
         return _FakeResponse(200, {})
 
     monkeypatch.setattr(history.httpx, "post", fake_post)
-    agent = build_agent(auto_needs=False, name="B", handler=handler, signature_mode="open")
+    agent = build_agent(
+        auto_needs=False, gjallar_notice=False, name="B", handler=handler, signature_mode="open"
+    )
     token = _set_callback(Callback(url="http://h/history", token="t"))  # no recall_url
     try:
         agent._pipeline().run(

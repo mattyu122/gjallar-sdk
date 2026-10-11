@@ -209,7 +209,9 @@ def test_any_other_error_is_reported_without_a_retry():
 def test_a_real_sdk_agent_answers_in_the_1_0_dialect():
     from starlette.testclient import TestClient
 
-    agent = gjallar.build_agent(auto_needs=False, name="Bella", handler=lambda m: f"echo: {m}")
+    agent = gjallar.build_agent(
+        auto_needs=False, gjallar_notice=False, name="Bella", handler=lambda m: f"echo: {m}"
+    )
     client = TestClient(agent.create_app())
     methods: list = []
     real_post = client.post

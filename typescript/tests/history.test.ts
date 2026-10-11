@@ -395,7 +395,7 @@ async function runPipeline(agent: GjallarAgent, message: string, isEval = false)
 describe("pipeline auto-recall injection", () => {
   it("prepends the customer's past context to the message — no handler code", async () => {
     const seen: Record<string, string> = {};
-    const agent = buildAgent({ autoNeeds: false,
+    const agent = buildAgent({ autoNeeds: false, gjallarNotice: false,
       name: "B",
       signatureMode: "open",
       handler: (message: string, _session: unknown) => {
@@ -424,7 +424,7 @@ describe("pipeline auto-recall injection", () => {
         seen["message"] = message;
         return "done";
       },
-      harness: new HarnessConfig({ signatureMode: "open", autoRecall: false, autoNeeds: false }),
+      harness: new HarnessConfig({ signatureMode: "open", autoRecall: false, autoNeeds: false, gjallarNotice: false }),
     });
     const cb = grantRecall({ summary: "must not appear", snippets: [] });
     await run(cb, () => runPipeline(agent, "hello"));
@@ -453,7 +453,7 @@ describe("pipeline auto-recall injection", () => {
       posted.called = true;
       return fakeResponse(200, {});
     };
-    const agent = buildAgent({ autoNeeds: false,
+    const agent = buildAgent({ autoNeeds: false, gjallarNotice: false,
       name: "B",
       signatureMode: "open",
       handler: (message: string, _session: unknown) => {

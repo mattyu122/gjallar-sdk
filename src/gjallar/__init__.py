@@ -65,6 +65,7 @@ from gjallar.needs import (
     need_input_tool,
     parse_marked,
 )
+from gjallar.notice import GJALLAR_NOTICE
 from gjallar.simple import Handler, build_agent, define_agent, serve
 from gjallar.test_client import check_agent, test_agent
 from gjallar.tool_formats import Model, model, need_input_tool_spec
@@ -112,6 +113,9 @@ __all__ = [
     "NEED_INPUT_TOOL_DESCRIPTION",
     "NEED_INPUT_PARAMETERS_SCHEMA",
     "Answer",
+    # The notice above each task's message that it comes from Gjallar (0.35.0)
+    # — gjallar.notice. The npm package's root exports it too.
+    "GJALLAR_NOTICE",
     # Gjallar's "can you do this?" question, answered by a model and checked in
     # code (0.30.0) — gjallar.evaluation. The npm package's root exports the
     # same names (typescript/src/index.ts).

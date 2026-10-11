@@ -10,6 +10,7 @@ import { SignatureGate } from "./signature.js";
 import { HarnessReject } from "./errors.js";
 import { TaskHealthMonitor, answerWhileTripped, errorName } from "./taskHealth.js";
 import { NeedInput, clearRecordedError, parseMarked, takeRecorded, withInstruction } from "../needs.js";
+import { noticeText, withNotice } from "../notice.js";
 import { runWithSignatureVerdict } from "../guard.js";
 import type { SignatureGateDeps } from "./signature.js";
 
@@ -176,6 +177,10 @@ export function composePipeline(
         ctx.message = `${block}\n\n${ctx.message}`;
       }
     }
+    // Who sent it, first of all: above the recalled memory too. Not on an
+    // eval probe, which carries its own instructions.
+    const notice = noticeText(cfg.gjallarNotice);
+    if (notice && !args.isEval) ctx.message = withNotice(ctx.message, notice);
     // The text protocol: any model, no tool wired. Not on an eval probe,
     // which is routing-only and must never ask for anything.
     const textProtocol = Boolean(cfg.autoNeeds) && !args.isEval;

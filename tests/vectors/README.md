@@ -46,3 +46,13 @@ what the server sends, the exact bytes each SDK writes from it, and what each
 reads back from the other's. `tests/test_auth.py` and
 `typescript/tests/auth.test.ts` replay it. Written by hand from the two
 writers, and checked against the bytes each wrote on 2026-09-30.
+
+## `gjallar_notice.json`
+
+The notice above each task's message (0.35.0): which developer wordings each
+SDK refuses at start-up, because they carry text deployed agents find by its
+text (the request label, the answers block, the language line, a speaker
+label), across the line breaks and leading whitespace either language knows.
+`tests/test_gjallar_notice.py` and `typescript/tests/gjallarNotice.test.ts`
+replay it, so the two SDKs refuse the same wordings. Written by hand from the
+readers in gjallar-api and the deployed agents, not produced by either SDK.

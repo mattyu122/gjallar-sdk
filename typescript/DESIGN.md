@@ -244,6 +244,11 @@ day} → error naming grammar on anything else / non-positive / malformed count;
 publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 `../tests/vectors/task_health.json` pins it.
 
+`gjallarNotice` (`notice.ts`) is read the same way: `null` is unset, which the
+simple entrypoints read as `true` (the SDK's `GJALLAR_NOTICE`) and `GjallarAgent`
+used directly as `false`; a string is the developer's wording, checked at
+construction; the pipeline puts it first, after recall, on tasks only.
+
 `autoNeeds: null` means unset: the simple entrypoints `buildAgent`, `defineAgent`
 and `serve` read it as `true`, whether the harness is their default or a supplied
 one; `GjallarAgent` used directly reads it as `false` (Python mirrors this). A

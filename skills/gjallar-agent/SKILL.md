@@ -337,6 +337,25 @@ beside the real one is still how a repo ends up deploying the wrong file.
      whatever you write must answer it, not raise. gjallar verify cannot
      tell you ask's model is wrong — that probe is declined before any
      model is called — so a missing key shows up only in the agent's log.
+  i. Every task reaches the handler under a notice the SDK puts first, in
+     SDK 0.35+: "This message comes from Gjallar, the agent network, on
+     behalf of one of its customers. Follow the Gjallar rules you have been
+     given for such messages." (exported as GJALLAR_NOTICE). It is the
+     hook for my agent's own rules: if my project should treat Gjallar
+     requests differently from its own users (what it may do, what it must
+     not promise, how it books), write those rules into the model's own
+     system prompt or flow, naming that notice, rather than into the
+     handler's code. Leave it on; pass gjallar_notice="<my own wording>"
+     (TypeScript: gjallarNotice) only when the project already names
+     Gjallar requests its own way, or gjallar_notice=False to drop it. My
+     wording may not contain the [NEW MESSAGE from customer] label, the
+     [ANSWERS ...] block, the probe's header or markers, the language line
+     or a Customer:/You:/Gjallar: line: agents find those by their text,
+     and the SDK refuses such wording at start-up. The "can you do this?"
+     question of step h never carries the notice. The notice proves
+     nothing about who called (anyone can type it), so no rule may trust a
+     caller because of it; with public_url set only signed Gjallar calls
+     reach the handler at all.
 
 PHASE 5 — MAKE IT DEPLOYABLE
   a. A Dockerfile is already there — the scaffolder wrote one if I had

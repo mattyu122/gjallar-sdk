@@ -299,6 +299,7 @@ def test_regular_messages_always_route_to_main_handler_even_when_eval_llm_regist
 
     agent = build_agent(
         auto_needs=False,
+        gjallar_notice=False,
         name="Test",
         capabilities=["x"],
         handler=main_handler,
@@ -358,6 +359,7 @@ def _routing_agent(main_calls: list[str], eval_calls: list[str]):
 
     return build_agent(
         auto_needs=False,
+        gjallar_notice=False,
         name="Test",
         capabilities=["x"],
         handler=main_handler,

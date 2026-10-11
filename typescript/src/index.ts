@@ -70,6 +70,7 @@ export {
 } from "./needs.js";
 export { needInputToolSpec } from "./toolFormats.js";
 export type { NeedInit, NeedKind } from "./needs.js";
+export { GJALLAR_NOTICE } from "./notice.js";
 // Guarded tools and consent receipts (action consent) — guard.ts,
 // consent.ts. The Python package's root exports `guarded` and
 // `idempotency_key`.

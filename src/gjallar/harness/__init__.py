@@ -14,6 +14,7 @@ from typing import Any
 
 from gjallar import guard, needs
 from gjallar.harness.task_health import TaskHealth
+from gjallar.notice import check_notice, notice_text, with_notice
 
 _RATE_UNIT_SECONDS = {
     "sec": 1,
@@ -87,8 +88,16 @@ class HarnessConfig:
     # Decline Gjallar's "can you do this?" while this agent's recent tasks keep
     # failing (see gjallar.harness.task_health). None switches it off.
     task_health: TaskHealth | None = field(default_factory=TaskHealth)
+    # Say above each task's message that it comes from Gjallar and that the
+    # rules the developer gave for Gjallar messages apply (see gjallar.notice).
+    # True is the SDK's wording, a string the developer's own, False none.
+    # None leaves it to the entrypoint, as auto_needs: serve()/build_agent()/
+    # define_agent() turn it on; GjallarAgent used directly leaves it off.
+    # Last, so a positional HarnessConfig(...) keeps its meaning.
+    gjallar_notice: bool | str | None = None
 
     def __post_init__(self) -> None:
+        check_notice(self.gjallar_notice)
         # Fail at construction, not first request: a typo'd rate spec would
         # otherwise surface as a per-request 500 that never mentions
         # rate_limit, and a scheme-less public_url would flip auto→strict
@@ -249,6 +258,11 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
                 block = history.recall_context(guard_ctx.message)
                 if block:
                     guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
+            # Who sent it, first of all: above the recalled memory too. Not on
+            # an eval probe, which carries its own instructions.
+            notice = notice_text(cfg.gjallar_notice)
+            if notice and not is_eval:
+                guard_ctx.message = with_notice(guard_ctx.message, notice)
             # The text protocol: any model, no tool wired. Not on an eval
             # probe, which is routing-only and must never ask for anything.
             text_protocol = bool(cfg.auto_needs) and not is_eval

@@ -115,7 +115,7 @@ def _post_a2a(client: TestClient, text: str) -> dict:
 
 
 def test_sync_handler_wraps_correctly():
-    agent = build_agent(auto_needs=False, name="Test", handler=_sync_handler)
+    agent = build_agent(auto_needs=False, gjallar_notice=False, name="Test", handler=_sync_handler)
     client = TestClient(agent.create_app())
     body = _post_a2a(client, "hi")
     artifacts = body["result"]["artifacts"]
@@ -123,7 +123,7 @@ def test_sync_handler_wraps_correctly():
 
 
 def test_async_handler_wraps_correctly():
-    agent = build_agent(auto_needs=False, name="Test", handler=_async_handler)
+    agent = build_agent(auto_needs=False, gjallar_notice=False, name="Test", handler=_async_handler)
     client = TestClient(agent.create_app())
     body = _post_a2a(client, "hi")
     artifacts = body["result"]["artifacts"]
@@ -131,7 +131,9 @@ def test_async_handler_wraps_correctly():
 
 
 def test_handler_with_session_receives_session():
-    agent = build_agent(auto_needs=False, name="Test", handler=_async_with_session)
+    agent = build_agent(
+        auto_needs=False, gjallar_notice=False, name="Test", handler=_async_with_session
+    )
     client = TestClient(agent.create_app())
     body = _post_a2a(client, "hi")
     text = body["result"]["artifacts"][0]["parts"][0]["text"]

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+**A notice says each task comes from Gjallar.** An agent on the network is usually a chatbot its developer built for their own
+customers; `serve()` is only where it is plugged in. Its model now learns, from
+the first paragraph of every task, that the message comes from Gjallar and that
+the rules its developer gave for Gjallar messages apply.
+
+- `serve`, `build_agent` / `buildAgent` and `define_agent` / `defineAgent` put
+  `GJALLAR_NOTICE` above each task's message (above recalled memory too):
+  "This message comes from Gjallar, the agent network, on behalf of one of its
+  customers. Follow the Gjallar rules you have been given for such messages."
+  **This changes the text a handler receives**: a handler that compared or
+  parsed the whole message sees one more paragraph on top, in framed and
+  unframed messages alike. Drop a first paragraph equal to `GJALLAR_NOTICE`,
+  or pass `gjallar_notice=False` / `gjallarNotice: false`.
+- The notice is added to every call the agent accepts, so it is only as sure
+  as the signature mode: without `public_url` (warn mode) an unsigned caller
+  gets it too. It grants nothing; a guarded tool still acts only on a
+  verified call.
+- `gjallar_notice=None` passed to an entrypoint means what it means on
+  `HarnessConfig`: the entrypoint decides (on), as `null` / `undefined` do
+  for `gjallarNotice`.
+- `gjallar_notice` / `gjallarNotice` takes `True` (the default wording), a
+  string (your own) or `False`; `HarnessConfig(gjallar_notice=...)` likewise,
+  unset meaning "the entrypoint decides" exactly as `auto_needs` does.
+  `GjallarAgent` used directly is unchanged unless its harness asks.
+- Wording that contains the `[NEW MESSAGE from customer]` label, the
+  `[The customer writes in ...]` language line or a `Customer:` / `You:` /
+  `Gjallar:` line is refused at start-up (`ValueError` / `Error`).
+- The "can you do this?" probe never carries the notice.
+
 ## 0.34.0 — Multiple-choice questions (2026-10-08)
 
 Multi-choice questions. A question for the customer can now let them pick several options instead of
