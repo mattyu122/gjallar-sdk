@@ -228,7 +228,14 @@ def main() -> int:
             text = a2a_wire.result_text(result) or ""
             check("contextId parsed", "ctx=ctx-cross" in text, text[:200])
             check("task id is the agent's own", f"task={task.get('id')}" in text, text[:200])
-            check("message text parsed", f"msg={TEXT}" in text, text[:200])
+            # The 0.35.0 default notice is part of the handler input. Compare
+            # the entire fixture echo, including the exact published-Python
+            # notice, so lost attribution or extra/dropped text cannot pass.
+            expected_message = f"{gjallar.GJALLAR_NOTICE}\n\n{TEXT}"
+            expected_echo = f"ctx=ctx-cross|task={task.get('id')}|msg={expected_message}"
+            check(
+                "message text parsed with exact default notice", text == expected_echo, text[:200]
+            )
 
         replay = httpx.post(f"{base}/a2a", json=sent.body, timeout=10)
         check(
