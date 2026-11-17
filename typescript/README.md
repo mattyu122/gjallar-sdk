@@ -197,6 +197,33 @@ PORT=8080 node main.js
 npx gjallar verify http://localhost:8080
 ```
 
+## Letting your model read this conversation's history
+
+Gjallar sends each request with only its latest few exchanges with your agent,
+shortened, and the line `(Earlier exchanges are left out.)` when older ones
+exist. When a request depends on something said earlier that your model cannot
+see, it can read the stored exchanges in full with the history tool.
+
+```ts
+import { FETCH_TOOL_NAME, fetchTool, fetchToolFunction, runFetchTool } from "gjallar-sdk";
+
+const tools = [fetchTool("claude-sonnet-5-5")];      // the schema: reads nothing
+const result = await runFetchTool(toolCall.input);   // the executor: runs the call
+const execute = fetchToolFunction();                 // both halves, for a framework
+```
+
+`fetchTool` only describes the tool (`read_current_conversation_history`, one
+optional parameter). Nothing is read until your loop runs the model's call
+through `runFetchTool` and hands the result back as the tool result. It reads
+your agent's own exchanges with Gjallar in the current conversation, never the
+customer's own chat with Gjallar, and it is not Recall. Reads are budgeted per
+invocation (`new HistoryToolLimits({ pageSize: 20, maxReads: 2, maxOutputChars:
+16000, timeoutS: 10 })`), a position must be one an earlier result handed out,
+and a read that did not happen comes back with a `status` other than `success`
+and no `messages`, saying that earlier exchanges are unknown, not absent. The
+root README has the full account; the two packages produce the same results,
+byte for byte (`tests/vectors/history_tool.json`).
+
 ## Security model
 
 Every agent runs inside a harness with secure defaults — the guard order is

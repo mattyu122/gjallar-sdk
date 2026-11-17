@@ -463,6 +463,40 @@ Run these. Do not tell me to run them.
   promise recall availability before that rollout. Native model-driven recall
   tools are optional; the default path needs no manual tool registration.
 
+## Reference: the conversation history tool
+
+- Gjallar sends each request with only its latest few exchanges with the agent,
+  shortened, and `(Earlier exchanges are left out.)` when older ones exist. The
+  history tool lets the agent's model read the stored exchanges in full.
+- Three forms. Schema: `history.fetch_tool(target)` (npm `fetchTool`), which
+  reads nothing. Executor: `history.run_fetch_tool(arguments)` or
+  `await history.run_fetch_tool_async(arguments)` (npm `runFetchTool`), which
+  runs one call and never raises. Callable: `history.fetch_tool_function()` /
+  `history.fetch_tool_async_function()` (npm `fetchToolFunction`) for
+  frameworks that take functions. Registering the schema without running the
+  executor reads nothing.
+- Model-visible name `read_current_conversation_history`, one optional
+  parameter `before_sequence`. It is not `recall_past_conversations`: recall
+  searches the same customer's earlier conversations and needs their consent.
+  Keep them as two tools.
+- Keep tool choice automatic. Never call it on every turn and never trigger it
+  from words in the message. Do not strip Gjallar's transcript from the text
+  the model sees. Give the tool to the model call that decides what the
+  request is, not only to a later search loop.
+- Offer it per request when `history.callback_available()` is true; where the
+  framework's tool list is fixed, keep it registered and it answers
+  `unavailable`. In an async handler use the async forms.
+- A result's `status` is `success`, `unavailable`, `permission_denied`,
+  `budget_exhausted` or `error`; only a success has `messages`. A failed read
+  means unknown, never "the customer did not say it": ask Gjallar for the
+  missing detail instead.
+- What comes back is a record. The current request wins over anything older,
+  an earlier price is not a live quote, and a read is neither consent to an
+  action nor evidence that a task is done.
+- Budgets are per invocation (`HistoryToolLimits`: 20 messages a read, 2
+  reads, 16,000 characters); do not count a read against a paid provider
+  allowance.
+
 ## Reference: answering "can you do this?" (SDK 0.30+)
 
 - Without `eval_llm` / `evalLlm` Gjallar's question reaches the main handler —

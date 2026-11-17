@@ -1,3 +1,43 @@
+# Conversation history as a model tool (2026-11-17, unreleased)
+
+`read_current_conversation_history`: an agent's model can read its stored
+exchanges with Gjallar in the current conversation. Local work in the worktree
+`.claude/worktrees/history-tool` (branch `history-fetch-tool`). Not committed,
+not released; versions are not bumped (that is the release step).
+
+- [x] Read history.py, tool_formats.py, server.py and the TypeScript twins.
+- [x] Tests first for the executor: scope, positions, budgets, failures.
+- [x] Python: `history_tool.py`, a per-invocation read ledger in `history.py`,
+      `fetch_tool` in `tool_formats.py`.
+- [x] TypeScript: `historyTool.ts`, the same ledger, `fetchTool`, exports.
+- [x] Shared vectors: 26 cases both suites replay byte for byte.
+- [x] Docs: README (both), guides, examples, glossary, bundled skill (both
+      copies), `typescript/DESIGN.md`, CHANGELOG "Unreleased".
+- [x] Independent review; its five findings fixed and pinned by vectors.
+
+## Verification
+
+- `pytest tests/ -q`: 2174 passed. `ruff check .` and `ruff format --check .` clean.
+- `npx tsc --noEmit` clean; `npx vitest run`: 44 files, 1814 passed.
+- `typescript/scripts/cross_check.py` from the gjallar-api venv: OK, wire-aligned
+  (run after `npm run build` in the worktree).
+- Real path against gjallar-api's own callback route and token:
+  `gjallar-api/tests/test_history_tool_callback.py` (skipped there until the
+  pin has the tool).
+
+## Review
+
+- No wire change. `history.fetch()` is unchanged; `_set_callback` now returns
+  a pair, which only `server.py` and the tests hold.
+- Still open: bump both versions, date the CHANGELOG section, write
+  `releases/0.36.0.json` and run the release skill. Each needs its own request.
+- Found, not fixed here: `GJALLAR-spec.md` (three copies) still describes the
+  older transcript ("Our conversation so far", `Customer:` lines, the newest
+  16 messages); the network now sends "What we said before" with `Gjallar:` /
+  `You:` and the latest four exchanges. `_loops.py` says
+  `run_coroutine_threadsafe` does not carry the caller's context; on CPython
+  3.12 it does.
+
 # Authorized production release completed — 2026-10-06
 
 Publication evidence: ../gjallar-api/tasks/coordinated-release-2026-10-06.md.

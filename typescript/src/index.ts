@@ -200,8 +200,17 @@ export type { GjallarApp, GjallarLogLevel } from "./server.js";
 
 // Conversation-history pull — history.fetch() / history.recall()
 export * as history from "./history.js";
+// The same read as a model tool: fetchTool() is the schema, runFetchTool() runs it.
+export {
+  FETCH_TOOL_NAME,
+  HistoryToolLimits,
+  fetchToolFunction,
+  runFetchTool,
+} from "./historyTool.js";
+export type { FetchToolResult } from "./historyTool.js";
 export {
   PROVIDER_FORMATS,
+  fetchTool,
   model,
   recallTool,
   recallToolFunction,

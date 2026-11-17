@@ -55,6 +55,11 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Any, NamedTuple
 
+from gjallar.history_tool import (
+    FETCH_TOOL_DESCRIPTION,
+    FETCH_TOOL_NAME,
+    FETCH_TOOL_PARAMETERS_SCHEMA,
+)
 from gjallar.needs import (
     NEED_INPUT_PARAMETERS_SCHEMA,
     NEED_INPUT_TOOL_DESCRIPTION,
@@ -103,6 +108,7 @@ class _Tool(NamedTuple):
 
 _RECALL = _Tool(TOOL_NAME, TOOL_DESCRIPTION, PARAMETERS_SCHEMA)
 _NEED_INPUT = _Tool(NEED_INPUT_TOOL_NAME, NEED_INPUT_TOOL_DESCRIPTION, NEED_INPUT_PARAMETERS_SCHEMA)
+_FETCH = _Tool(FETCH_TOOL_NAME, FETCH_TOOL_DESCRIPTION, FETCH_TOOL_PARAMETERS_SCHEMA)
 
 
 # =============================================================================
@@ -387,6 +393,23 @@ def need_input_tool_spec(target: str = "openai") -> dict[str, Any]:
     is the execution half, and :func:`gjallar.needs.need_input_from_tool_call`
     turns a raw tool call into the ``NeedInput`` to return."""
     return _FAMILIES[resolve_format(target)](_NEED_INPUT)
+
+
+def fetch_tool(target: str = "openai") -> dict[str, Any]:
+    """The current-conversation history tool (see :mod:`gjallar.history_tool`),
+    in the envelope ``target``'s API expects.
+
+    ``target`` is a provider name, an envelope family or a model name, as for
+    :func:`recall_tool`. Returns the dict you place in that API's ``tools``
+    list.
+
+    This is the SCHEMA half only: it reads nothing. When the model calls the
+    tool, run the call with ``history.run_fetch_tool(arguments)`` (or
+    ``history.run_fetch_tool_async``) and hand the result back as the tool
+    result. :func:`gjallar.history.fetch_tool_function` bundles both halves
+    for frameworks that take a function.
+    """
+    return _FAMILIES[resolve_format(target)](_FETCH)
 
 
 def recall_tool(target: str = "openai") -> dict[str, Any]:

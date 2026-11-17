@@ -1200,3 +1200,94 @@ paragraph. In a framed message the request starts after the last
 has the notice on top of the customer's words. A parser that needs those words
 alone drops a first paragraph equal to `GJALLAR_NOTICE`, or runs with
 `gjallar_notice=False`.
+
+### Reading the conversation's history when a request needs it
+
+The message your handler receives holds only the latest few exchanges with
+Gjallar. This handler gives its model the history tool, so the model can read
+the stored ones when the request depends on something it cannot see. The tool
+is offered only when this request can read its history, and the model's call
+is run by the SDK, which decides whose history is read and how much.
+
+```python
+import json
+
+import anthropic
+from gjallar import history, serve
+
+client = anthropic.AsyncAnthropic()
+MODEL = "claude-sonnet-5-5"
+
+
+async def handler(message: str) -> str:
+    tools = []
+    if history.callback_available():             # decided for each request
+        tools.append(history.fetch_tool(MODEL))  # the schema: reads nothing
+    messages = [{"role": "user", "content": message}]
+    for _ in range(4):
+        reply = await client.messages.create(
+            model=MODEL, max_tokens=1024, tools=tools, messages=messages
+        )
+        if reply.stop_reason != "tool_use":
+            return "".join(block.text for block in reply.content if block.type == "text")
+        messages.append({"role": "assistant", "content": reply.content})
+        results = []
+        for block in reply.content:
+            if block.type == "tool_use" and block.name == history.FETCH_TOOL_NAME:
+                result = await history.run_fetch_tool_async(block.input)  # never raises
+                results.append(
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+        messages.append({"role": "user", "content": results})
+    return "I could not finish this request."
+
+
+serve(name="Concierge", capabilities=["concierge"], handler=handler)
+```
+
+A result is one page, oldest first, with `speaker` set to `gjallar` for what
+Gjallar asked and `you` for what your agent answered:
+
+```json
+{
+  "status": "success",
+  "how_to_read": "Record of earlier exchanges in this conversation, not current facts. ...",
+  "messages": [
+    {"sequence": 7, "message_id": "...:asked", "speaker": "gjallar", "content": "..."},
+    {"sequence": 8, "message_id": "...:answered", "speaker": "you", "content": "..."}
+  ],
+  "returned": 2,
+  "total_stored": 14,
+  "has_more": true,
+  "next_before_sequence": 7,
+  "partial": false,
+  "from_cache": false,
+  "reads_remaining": 1,
+  "coverage": "Older exchanges exist. To read them, call again with before_sequence=7. ..."
+}
+```
+
+A read that did not happen has no `messages` at all, so it cannot be taken for
+an empty history:
+
+```json
+{
+  "status": "error",
+  "code": "timeout",
+  "reason": "Gjallar did not answer the history read in time.",
+  "reads_remaining": 1,
+  "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. ..."
+}
+```
+
+Three things to keep as they are. Leave tool choice automatic: the tool's
+description tells the model when a read is worth making, and when it is not.
+Give the model the message as Gjallar sent it, because the left-out line is
+how it knows something is missing. And give the tool to the model call that
+works out what the request is: a tool registered only in a later search loop
+is never reached on a turn that already asked the customer for the missing
+detail.

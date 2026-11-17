@@ -244,6 +244,52 @@ Invalid markers and mixed valid/invalid batches are rejected as a whole. No
 automatic model/provider retry is promised. Runtime validation remains
 authoritative even when a provider accepts the tool schema.
 
+### Letting your model read this conversation's history
+
+Gjallar sends each request with only its latest few exchanges with your agent,
+shortened, and the line `(Earlier exchanges are left out.)` when older ones
+exist. When a request depends on something said earlier that your model cannot
+see, it can read the stored exchanges in full with the history tool. The model
+decides when; the SDK decides whose history, how far back and how much.
+
+```python
+from gjallar import history
+
+tools = [history.fetch_tool("claude-sonnet-5-5")]         # the schema: reads nothing
+result = history.run_fetch_tool(tool_call.input)          # the executor: runs the call
+result = await history.run_fetch_tool_async(tool_call.input)   # from an async handler
+```
+
+`fetch_tool(target)` only describes the tool (`read_current_conversation_history`,
+one optional parameter). Nothing is read until your loop runs the model's call
+through the executor and hands the result back as the tool result. Frameworks
+that take a function get both halves at once:
+`history.fetch_tool_function()` and `history.fetch_tool_async_function()`.
+In TypeScript: `fetchTool(target)`, `runFetchTool(args)` and
+`fetchToolFunction()` from `gjallar-sdk`.
+
+- It reads your agent's own exchanges with Gjallar in the **current**
+  conversation: what Gjallar asked and what your agent answered. It never
+  reads the customer's own chat with Gjallar or another agent's exchanges, and
+  it is not Recall (`recall_past_conversations`), which searches the same
+  customer's **earlier** conversations and needs their consent.
+- The model supplies a position and nothing else. The first call reads the
+  newest page; to go further back it passes the `next_before_sequence` of the
+  result it just read. A position the SDK did not hand out in this request is
+  refused.
+- Reads are budgeted per invocation, not per wrapper:
+  `history.HistoryToolLimits(page_size=20, max_reads=2,
+  max_output_chars=16_000, timeout_s=10.0)` are the starting values. Gjallar's
+  own limits still apply.
+- Every result has a `status`: `success`, `unavailable`, `permission_denied`,
+  `budget_exhausted` or `error`. Only a success carries `messages`. A read that
+  did not happen says that earlier exchanges are unknown, not absent, so a
+  failed read is never taken for "the customer never said that".
+- Availability is decided per request (`history.callback_available()`), never
+  at start-up. Outside a Gjallar request the tool answers `unavailable`.
+- Treat what comes back as a record: the current request wins over anything
+  older, and an earlier price or availability is not a live quote.
+
 ### Let your coding agent do all of this
 
 ```bash
