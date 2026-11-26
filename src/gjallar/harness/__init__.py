@@ -1,9 +1,9 @@
 """Composable harness middleware: secure defaults + escape hatches.
 
 The harness wraps the user's handler with an ordered guard pipeline
-(``Size → Rate → Signature → Input → handler → Output``). Every layer is
-individually overridable/disable-able via :class:`HarnessConfig`. Nothing here
-changes the wire/card shape.
+(``Size → Rate(unsigned) → Signature → Rate(signed) → Input → handler →
+Output``). Every layer is individually overridable/disable-able via
+:class:`HarnessConfig`. Nothing here changes the wire/card shape.
 """
 
 from __future__ import annotations
@@ -145,14 +145,20 @@ def routes_to_evaluator(agent, is_eval: bool) -> bool:
 def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = None):
     """Build the ordered guard pipeline bound to an agent + config.
 
-    Returns an object exposing ``run(message, ctx, client_ip, gjallar_meta,
-    request_id, is_eval) -> str`` that raises
-    :class:`gjallar.harness.errors.HarnessReject` on a guard failure and applies
-    graceful fallback if the handler raises. ``clock`` replaces the monotonic
-    clock task health reads, for tests.
+    Returns an object exposing ``admit`` (the SDK's guards: size, rate,
+    signature) and ``run`` (admission unless given its verdict, then the
+    agent's own code). They raise
+    :class:`gjallar.harness.errors.HarnessReject` on a guard failure,
+    :class:`gjallar.harness.errors.AgentRefusal` when the agent's own code
+    raises one, and let every other exception from the agent's code
+    propagate. ``clock`` replaces the monotonic clock task health reads, for
+    tests.
     """
-    from gjallar.harness.errors import HarnessReject
+    from gjallar.harness.errors import AgentRefusal, HarnessReject
     from gjallar.harness.guards import (
+        GJALLAR_EVAL_BUCKET,
+        GJALLAR_TASK_BUCKET,
+        IP_BUCKET,
         InputGuard,
         OutputGuard,
         RateLimitGuard,
@@ -170,33 +176,63 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
         TaskHealthMonitor(cfg.task_health, clock=clock) if cfg.task_health is not None else None
     )
 
-    class _Pipeline:
-        def check_cheap(
-            self,
-            *,
-            message,
-            ctx,
-            client_ip,
-            gjallar_meta,
-            request_id,
-        ) -> None:
-            """Size + rate guards only — microsecond-cheap, lock-based, and
-            safe to call on the event loop.
+    def charged_to_ip_when_refused(check, guard_ctx) -> bool:
+        """``check``'s verdict on the call. A call it refuses is charged to
+        the caller's IP bucket first, so a bad proof never skips rate
+        limiting: once that bucket is drained the answer is 429, not 401."""
+        try:
+            return check(guard_ctx)
+        except HarnessReject:
+            rate.check(guard_ctx, IP_BUCKET)
+            raise
 
-            The server runs this INLINE before parking the request in the
-            handler threadpool's limiter queue. Run inside the thread instead,
-            these rejects would queue (buffered body and all) behind saturated
-            long-running handler slots — the flood the rate limiter exists to
-            shed would instead accumulate unboundedly in the limiter's FIFO."""
-            guard_ctx = GuardContext(
-                message=message,
-                agent_context=ctx,
-                client_ip=client_ip,
-                gjallar_meta=gjallar_meta,
-                request_id=request_id,
-            )
+    class _Pipeline:
+        """Admission runs Size, Rate(unsigned), Signature, Rate(signed): a call
+        is charged to Gjallar's bucket for its kind only once its proof
+        verified, and every other call to its IP's bucket, refused or not."""
+
+        def screen(self, *, message, ctx, client_ip, gjallar_meta, request_id) -> bool:
+            """Size, then the proof's shape: no I/O, safe on the event loop.
+
+            True when the call carries a proof still to be verified, and it
+            has been charged nothing yet. Every other call has been charged to
+            its IP's bucket, or refused. The server runs this INLINE before a
+            call waits for any slot, so floods and junk proofs are shed there
+            instead of queuing (buffered body and all) behind saturated
+            handler slots."""
+            guard_ctx = GuardContext(message, ctx, client_ip, gjallar_meta, request_id)
             size.check(guard_ctx)
-            rate.check(guard_ctx)
+            to_verify = charged_to_ip_when_refused(sig.check_shape, guard_ctx)
+            if not to_verify:
+                rate.check(guard_ctx, IP_BUCKET)
+            return to_verify
+
+        def verify(self, *, message, ctx, client_ip, gjallar_meta, request_id, is_eval) -> bool:
+            """The signature, then the bucket its verdict picks, for a call
+            ``screen`` passed. Blocking (it may fetch did.json): the server
+            runs it in a worker thread, never in a handler's slot."""
+            guard_ctx = GuardContext(message, ctx, client_ip, gjallar_meta, request_id)
+            verified = charged_to_ip_when_refused(sig.check, guard_ctx)
+            if not verified:
+                bucket = IP_BUCKET
+            else:
+                # By what Gjallar asked, whoever answers it: a question and a
+                # task never share a budget.
+                bucket = GJALLAR_EVAL_BUCKET if is_eval else GJALLAR_TASK_BUCKET
+            rate.check(guard_ctx, bucket)
+            return verified
+
+        def admit(self, *, message, ctx, client_ip, gjallar_meta, request_id, is_eval) -> bool:
+            """The SDK's guards, in order: True only when the call's proof was
+            verified. Blocking, like ``verify``."""
+            call = {
+                "message": message,
+                "ctx": ctx,
+                "client_ip": client_ip,
+                "gjallar_meta": gjallar_meta,
+                "request_id": request_id,
+            }
+            return self.screen(**call) and self.verify(**call, is_eval=is_eval)
 
         def run(
             self,
@@ -207,31 +243,30 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             gjallar_meta,
             request_id,
             is_eval,
-            skip_cheap_guards=False,
+            verified=None,
         ):
-            guard_ctx = GuardContext(
-                message=message,
-                agent_context=ctx,
-                client_ip=client_ip,
-                gjallar_meta=gjallar_meta,
-                request_id=request_id,
-            )
-            # Cheap rejects first, then crypto, before any handler/LLM cost. A
-            # guard raises HarnessReject, which the server maps to a what/why/fix
-            # envelope. Handler exceptions are NOT swallowed here — they
-            # propagate to the server's existing sanitized error handling
-            # (class name only, no payload leakage), which correctly signals
-            # failure to the orchestrator instead of masquerading a crash as a
-            # completed task. ``skip_cheap_guards=True`` is for callers that
-            # already ran ``check_cheap`` inline (the server) — the rate guard
-            # counts each check, so running it twice would double-bill the IP.
-            if not skip_cheap_guards:
-                size.check(guard_ctx)
-                rate.check(guard_ctx)
+            # The SDK's guards first, before any handler/LLM cost; ``verified``
+            # is ``admit``'s verdict for a caller that already ran it (the
+            # server), so no call is charged twice. A guard raises
+            # HarnessReject, which the server maps to a what/why/fix envelope.
+            # Handler exceptions are NOT swallowed here — they propagate to the
+            # server's existing sanitized error handling (class name only, no
+            # payload leakage), which correctly signals failure to the
+            # orchestrator instead of masquerading a crash as a completed task.
+            if verified is None:
+                verified = self.admit(
+                    message=message,
+                    ctx=ctx,
+                    client_ip=client_ip,
+                    gjallar_meta=gjallar_meta,
+                    request_id=request_id,
+                    is_eval=is_eval,
+                )
+            guard_ctx = GuardContext(message, ctx, client_ip, gjallar_meta, request_id)
             # Whether the proof was verified decides whether a guarded tool
             # may act, and whether a consent receipt is even looked at.
             guard._admit(
-                sig.check(guard_ctx),
+                verified,
                 gjallar_meta,
                 issuer_did=cfg.issuer_did,
                 agent_did=sig.agent_did(),
@@ -246,6 +281,37 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             # as "yes".
             if is_eval and health is not None and health.declining():
                 return answer_while_tripped(message)
+            if is_eval or health is None:
+                return self._answer(guard_ctx, ctx, is_eval)
+            return self._run_task(guard_ctx, ctx)
+
+        def _run_task(self, guard_ctx, ctx):
+            """Run a task, telling task health how it went. Everything the
+            agent's own code does counts, from the first input validator to the
+            last output filter: a refusal, a crash and a blank reply alike."""
+            started_at = health.now()
+            try:
+                result = self._answer(guard_ctx, ctx, is_eval=False)
+            except Exception as exc:
+                health.failed(
+                    started_at=started_at,
+                    conversation=str(getattr(ctx, "context_id", "") or ""),
+                    error=type(exc).__name__,
+                )
+                raise
+            health.succeeded(started_at=started_at)
+            return result
+
+        def _answer(self, guard_ctx, ctx, is_eval):
+            """The agent's own code, after the SDK's guards. A HarnessReject
+            raised here is the agent refusing, not a guard: it leaves as an
+            AgentRefusal, so no agent code can answer with a guard's status."""
+            try:
+                return self._agent_code(guard_ctx, ctx, is_eval)
+            except HarnessReject as reject:
+                raise AgentRefusal.of(reject, guard_ctx.request_id) from reject
+
+        def _agent_code(self, guard_ctx, ctx, is_eval):
             guard_ctx.message = inp.apply(guard_ctx)
             # Automatic cross-session memory (L3): when the network granted
             # recall (the customer consented), retrieve the relevant past memory
@@ -268,33 +334,11 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             text_protocol = bool(cfg.auto_needs) and not is_eval
             if text_protocol:
                 guard_ctx.message = needs.with_instruction(guard_ctx.message)
-            if is_eval:
-                answer = (
-                    agent.handle_eval_invoke
-                    if routes_to_evaluator(agent, is_eval)
-                    else agent.handle_invoke
-                )
-                return self._finish(answer(guard_ctx.message, ctx), text_protocol)
-            return self._run_task(guard_ctx.message, ctx, text_protocol)
-
-        def _run_task(self, message, ctx, text_protocol):
-            """Run a task, telling task health how it went."""
-            if health is None:
-                return self._finish(agent.handle_invoke(message, ctx), text_protocol)
-            started_at = health.now()
-            try:
-                result = self._finish(agent.handle_invoke(message, ctx), text_protocol)
-            except HarnessReject:
-                raise
-            except Exception as exc:
-                health.failed(
-                    started_at=started_at,
-                    conversation=str(getattr(ctx, "context_id", "") or ""),
-                    error=type(exc).__name__,
-                )
-                raise
-            health.succeeded(started_at=started_at)
-            return result
+            if routes_to_evaluator(agent, is_eval):
+                reply = agent.handle_eval_invoke(guard_ctx.message, ctx)
+            else:
+                reply = agent.handle_invoke(guard_ctx.message, ctx)
+            return self._finish(reply, text_protocol)
 
         def _finish(self, reply, text_protocol):
             # A need is not a reply to filter or cap — it was bounded when it

@@ -100,11 +100,13 @@ class NonceCache:
 
 
 class SignatureGate:
-    def __init__(self, cfg, agent) -> None:
+    def __init__(self, cfg, agent, *, clock=_time.monotonic) -> None:
         self.cfg = cfg
         self.agent = agent
         self._nonces = NonceCache(ttl_s=cfg.nonce_cache_ttl_s)
         self._warned_unenforced = False
+        # Drives the issuer-key caches (their TTLs and the refresh interval).
+        self._clock = clock
 
     def _mode(self) -> str:
         if self.cfg.signature_mode != "auto":
@@ -127,14 +129,18 @@ class SignatureGate:
 
         return _did_web_from_url(self.cfg.public_url or "")
 
-    def check(self, ctx) -> bool:
-        """True only when an invocation proof was verified on this request.
+    def check_shape(self, ctx) -> bool:
+        """The part of ``check`` that needs no I/O, cheap enough for the event
+        loop: True when the call carries a proof still to be verified.
 
-        False when the call was let through unchecked: open mode, or warn
-        mode with a missing or failing proof. A strict-mode failure raises
-        HarnessReject, as it always has; the verdict changes nothing about
-        what is accepted. Guarded tools read it (see gjallar.guard): an
-        unverified call can still ask, but never act.
+        False when nothing is left to verify: open mode, or warn mode letting
+        through a call whose proof is missing or could never verify for this
+        agent. Strict mode refuses those, as ``check`` does. A proof could
+        never verify when it or its claims are not objects, its proofValue is
+        not a non-empty string, its claims name another agent's DID, or its
+        verificationMethod names an issuer other than the configured one
+        (a proof that names none is left to the signature). The server runs
+        this before a call waits for anything, so junk is shed there.
         """
         mode = self._mode()
         if mode == "open":
@@ -177,11 +183,50 @@ class SignatureGate:
                 "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'",
                 ctx,
             )
+        problem = self._shape_problem(proof)
+        if problem:
+            return self._reject_proof(mode, problem, ctx)
+        return True
 
-        from gjallar.signing import resolve_issuer_key, verify_invocation_proof
+    def _shape_problem(self, proof) -> str | None:
+        """Why ``proof`` could never verify for this agent, or None."""
+        if not isinstance(proof, dict):
+            return "malformed proof"
+        claims, signature = proof.get("claims"), proof.get("proofValue")
+        if not isinstance(claims, dict) or not isinstance(signature, str) or not signature:
+            return "malformed proof"
+        if claims.get("agentDid") != self.agent_did():
+            return "agentDid mismatch"
+        method = proof.get("verificationMethod")
+        if method is not None and (
+            not isinstance(method, str) or method.partition("#")[0] != self.cfg.issuer_did
+        ):
+            return "issuer mismatch"
+        return None
+
+    def check(self, ctx) -> bool:
+        """True only when an invocation proof was verified on this request.
+
+        False when the call was let through unchecked: open mode, or warn
+        mode with a missing or failing proof. A strict-mode failure raises
+        HarnessReject, as it always has; the verdict changes nothing about
+        what is accepted. Guarded tools read it (see gjallar.guard): an
+        unverified call can still ask, but never act.
+        """
+        if not self.check_shape(ctx):
+            return False
+        mode = self._mode()
+        proof = ctx.gjallar_meta["invocationProof"]
+
+        from gjallar.signing import (
+            REFRESH_REASONS,
+            refresh_issuer_keys,
+            resolve_issuer_keys,
+            verify_invocation_proof,
+        )
 
         try:
-            key = resolve_issuer_key(self.cfg.issuer_did)
+            keys = resolve_issuer_keys(self.cfg.issuer_did, clock=self._clock)
         except Exception as exc:  # noqa: BLE001 — strict must fail closed
             return self._fail_or_warn(
                 mode,
@@ -196,25 +241,40 @@ class SignatureGate:
         # (legacy proofs, and 1.0 continuations) and messageId (1.0 proofs).
         task_id = getattr(ctx.agent_context, "task_id", "") or ""
         message_id = getattr(ctx.agent_context, "message_id", "") or ""
-        res = verify_invocation_proof(
-            proof,
-            message=ctx.message,
-            task_id=task_id,
-            agent_did=self.agent_did(),
-            resolved_key=key,
-            seen_nonces=self._nonces,
-            message_id=message_id,
-        )
-        if not res.ok:
-            return self._fail_or_warn(
-                mode,
-                res.reason or "invalid_signature",
-                f"invocationProof rejected: {res.reason}",
-                "an attacker could self-sign with their own key, or replay a captured proof",
-                "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
-                ctx,
+
+        def verify(trusted):
+            return verify_invocation_proof(
+                proof,
+                message=ctx.message,
+                task_id=task_id,
+                agent_did=self.agent_did(),
+                resolved_keys=trusted,
+                seen_nonces=self._nonces,
+                message_id=message_id,
             )
+
+        res = verify(keys)
+        if not res.ok and res.reason in REFRESH_REASONS:
+            # Gjallar may have rotated its key since did.json was cached. A
+            # key failure is refused before the nonce is recorded, so the
+            # same proof can be checked again against the refreshed keys.
+            fresh = refresh_issuer_keys(self.cfg.issuer_did, clock=self._clock)
+            if fresh and fresh != keys:
+                res = verify(fresh)
+        if not res.ok:
+            return self._reject_proof(mode, res.reason or "invalid_signature", ctx)
         return True
+
+    def _reject_proof(self, mode, reason, ctx) -> bool:
+        """A proof that failed a check, by the mode: refused or let through."""
+        return self._fail_or_warn(
+            mode,
+            reason,
+            f"invocationProof rejected: {reason}",
+            "an attacker could self-sign with their own key, or replay a captured proof",
+            "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
+            ctx,
+        )
 
     def _fail_or_warn(self, mode, reason, what, why, fix, ctx) -> bool:
         if mode == "warn":

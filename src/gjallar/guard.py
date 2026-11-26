@@ -128,12 +128,12 @@ def _admit(verified: bool, gjallar_meta: Any, *, issuer_did: str, agent_did: str
     block = gjallar_meta.get("consent") if isinstance(gjallar_meta, dict) else None
     if not verified or block is None:
         return
-    from gjallar.signing import resolve_issuer_key
+    from gjallar.signing import resolve_issuer_keys
 
     try:
         current.receipt = consent.verify_receipt(
             block,
-            issuer_key=resolve_issuer_key(issuer_did),
+            issuer_keys=resolve_issuer_keys(issuer_did),
             issuer_did=issuer_did,
             agent_did=agent_did,
             task_id=current.task_id,

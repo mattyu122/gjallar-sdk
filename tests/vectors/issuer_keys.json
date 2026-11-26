@@ -1,0 +1,322 @@
+{
+  "about": "Gjallar's signing keys during a rotation (no self-exemption, 2026-11-19): every Ed25519 verificationMethod key in the issuer's did.json is trusted, in document order, at most 'max_issuer_keys'; the single-key helpers (extract_ed25519_key_from_did / extractEd25519KeyFromDid, resolve_issuer_key / resolveIssuerKey) keep returning the first. A proof that fails with one of 'refresh_reasons' makes the SDK re-fetch did.json, at most once per 'refresh_min_interval_s' per issuer. Replayed by tests/test_signature_verify.py and typescript/tests/signing.test.ts. Each 'verification' case verifies its proof against the trusted keys for 'message', 'task_id' and 'agent_did' with an empty nonce cache; 'reason' null means it verifies. Keys are base64url without padding; the first key is the issuer key in invocation_proof.json (seed bytes(range(32))), the second seed bytes(range(32, 64)), the third bytes(range(64, 96)), the nine in the last extraction case bytes([0x80 + i]) * 32.",
+  "max_issuer_keys": 8,
+  "refresh_min_interval_s": 30.0,
+  "refresh_reasons": [
+    "invalid_signature",
+    "untrusted_issuer_key"
+  ],
+  "message": "Book a table for 2 tonight at 7pm",
+  "task_id": "task-abc",
+  "agent_did": "did:web:bella.example.com",
+  "extraction": [
+    {
+      "name": "Gjallar's document during a rotation: the old key and the new",
+      "did_document": {
+        "@context": [
+          "https://www.w3.org/ns/did/v1",
+          "https://w3id.org/security/suites/ed25519-2020/v1"
+        ],
+        "id": "did:web:gjallarai.com",
+        "verificationMethod": [
+          {
+            "id": "did:web:gjallarai.com#key-1",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkehRgf7yJbgaGfYsdoAsKdBPE3dj2CYhowQdcjqSJgvVd"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-2",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2"
+          }
+        ]
+      },
+      "keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ]
+    },
+    {
+      "name": "every accepted form, in document order",
+      "did_document": {
+        "@context": [
+          "https://www.w3.org/ns/did/v1",
+          "https://w3id.org/security/suites/ed25519-2020/v1"
+        ],
+        "id": "did:web:gjallarai.com",
+        "verificationMethod": [
+          {
+            "id": "did:web:gjallarai.com#key-1",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "uA6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-2",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyBase64": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-3",
+            "type": "JsonWebKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyJwk": {
+              "kty": "OKP",
+              "crv": "Ed25519",
+              "x": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+            }
+          }
+        ]
+      },
+      "keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc",
+        "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+      ]
+    },
+    {
+      "name": "a method that is not Ed25519 is skipped",
+      "did_document": {
+        "@context": [
+          "https://www.w3.org/ns/did/v1",
+          "https://w3id.org/security/suites/ed25519-2020/v1"
+        ],
+        "id": "did:web:gjallarai.com",
+        "verificationMethod": [
+          {
+            "id": "did:web:gjallarai.com#key-1",
+            "type": "JsonWebKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyJwk": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0",
+              "y": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+            }
+          },
+          {
+            "id": "did:web:gjallarai.com#key-2",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkhFwXNFWosLeugvSf4wcL9t3uuRXueGSFTRgSvHhWj5G2"
+          }
+        ]
+      },
+      "keys_b64": [
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ]
+    },
+    {
+      "name": "only the first 8 Ed25519 keys are kept",
+      "did_document": {
+        "@context": [
+          "https://www.w3.org/ns/did/v1",
+          "https://w3id.org/security/suites/ed25519-2020/v1"
+        ],
+        "id": "did:web:gjallarai.com",
+        "verificationMethod": [
+          {
+            "id": "did:web:gjallarai.com#key-1",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6Mkutmp6VhQMfK5fiKypw7usGoaeQQ4tpiLc1N499piY77P"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-2",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkpQSDEPEyGkXjp6JTcvoEub599r9rcqXKJ8faCfsCe1a6"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-3",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkwHB326M2m2sRrJnN9SQaRvt5pLcHXW1QuTCbAfvvFn1u"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-4",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MktxCyNVuUVJzJgvNkSe2B2QgaBhZk4HMGGAu6yS94TuSP"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-5",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkieyBmroVw5dYYQACngqwdftDHh7sLarhU5gHzseYbFAx"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-6",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkfXtt4GRtTRgX4z69sfLvzvFkBZBADRmoZGMwwEsZhsjY"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-7",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkmQGMmdXzRumFz7QgAymJgdS7cTE7Ltdag4TUEmM9MNVy"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-8",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6Mkw1DajvxAdY5iH9LYL3AxiqBmiC7FekzKYZ67WUu3QQ63"
+          },
+          {
+            "id": "did:web:gjallarai.com#key-9",
+            "type": "Ed25519VerificationKey2020",
+            "controller": "did:web:gjallarai.com",
+            "publicKeyMultibase": "z6MkrTDHAKQKiJFY8aThEpLtDaWpGyeoRCWCNW8VzPpdh1P1"
+          }
+        ]
+      },
+      "keys_b64": [
+        "5Wh7bRHM-2Mqu6_oRPjxaT0WCqWCFW7Wbuo4q159HhI",
+        "k9ufLuD3456UL7WUQRkL8gucQ8_MigUaFSSZzzkrejc",
+        "-gE0epkeBK4PGm2B2yml6k7rWWX1d6ye-0TnsfL7sCg",
+        "1238bj1eePRsVOlCHJedzcDZ0DmBthqGWrICsYCNzpA",
+        "Pm6nrLpZVoxfNqy0GBb7FqsrJ6sTq9OLCSTKJpGtZZk",
+        "EAupC1U8yyP_E9UIwforM8grK9aFiaBAOfoFLxpwLms",
+        "Zz1rovpIznbs8YEJDNpgeUDFBSBEoDd_FZxZzPpUrSQ",
+        "9erKt3UXxbSztDc4Ecb4dP_7PdRlfakItC-ix_4KwNg"
+      ]
+    }
+  ],
+  "no_key": {
+    "name": "a document with no Ed25519 method",
+    "did_document": {
+      "@context": [
+        "https://www.w3.org/ns/did/v1",
+        "https://w3id.org/security/suites/ed25519-2020/v1"
+      ],
+      "id": "did:web:gjallarai.com",
+      "verificationMethod": [
+        {
+          "id": "did:web:gjallarai.com#key-1",
+          "type": "JsonWebKey2020",
+          "controller": "did:web:gjallarai.com",
+          "publicKeyJwk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0",
+            "y": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+          }
+        }
+      ]
+    },
+    "error": "DID document has no Ed25519 verification method"
+  },
+  "verification": [
+    {
+      "name": "a proof signed by the second key verifies",
+      "trusted_keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ],
+      "invocationProof": {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": "did:web:gjallarai.com#key-1",
+        "proofPurpose": "authentication",
+        "nonce": "22222222-2222-2222-2222-222222222222",
+        "claims": {
+          "nonce": "22222222-2222-2222-2222-222222222222",
+          "taskId": "task-abc",
+          "agentDid": "did:web:bella.example.com",
+          "messageHash": "sha256:4b2fa3573550147f241909856192e8a7fcfdf090e93b320092e665944da2d451"
+        },
+        "proofValue": "ECTGa9HPM-sDxUT9ox1Dsl1Y54KEiyRBKdgkfsz95zOQS2Clnxph6Xpr23u_B-yh65iBcUJoIcxota73tpVpAg"
+      },
+      "reason": null
+    },
+    {
+      "name": "an embedded key equal to the second key verifies",
+      "trusted_keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ],
+      "invocationProof": {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": "did:web:gjallarai.com#key-1",
+        "proofPurpose": "authentication",
+        "nonce": "33333333-3333-3333-3333-333333333333",
+        "claims": {
+          "nonce": "33333333-3333-3333-3333-333333333333",
+          "taskId": "task-abc",
+          "agentDid": "did:web:bella.example.com",
+          "messageHash": "sha256:4b2fa3573550147f241909856192e8a7fcfdf090e93b320092e665944da2d451"
+        },
+        "proofValue": "DcXJLR938tkcuQLObB69yia-r5bJchlyXvb4Z_XTItZU2aCXX7D_rU8EAh4_LDLlSofCopvQoCLIgtz4MGw8Cw",
+        "publicKeyBase64": "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      },
+      "reason": null
+    },
+    {
+      "name": "the first key still verifies",
+      "trusted_keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ],
+      "invocationProof": {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": "did:web:gjallarai.com#key-1",
+        "proofPurpose": "authentication",
+        "nonce": "55555555-5555-5555-5555-555555555555",
+        "claims": {
+          "nonce": "55555555-5555-5555-5555-555555555555",
+          "taskId": "task-abc",
+          "agentDid": "did:web:bella.example.com",
+          "messageHash": "sha256:4b2fa3573550147f241909856192e8a7fcfdf090e93b320092e665944da2d451"
+        },
+        "proofValue": "ANsR1wy61yOcVRUnVwz61VKbz87T5oVSEAYjS--dEs1U8cPFVh9ergpPXhgA31SpLTEnizJBaMI127SLC5ssCw",
+        "publicKeyBase64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+      },
+      "reason": null
+    },
+    {
+      "name": "an embedded key outside the set",
+      "trusted_keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+        "Kay64UG8yvCyLhqU000LxzYeUm0L_hLIl5S8kyKWbdc"
+      ],
+      "invocationProof": {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": "did:web:gjallarai.com#key-1",
+        "proofPurpose": "authentication",
+        "nonce": "44444444-4444-4444-4444-444444444444",
+        "claims": {
+          "nonce": "44444444-4444-4444-4444-444444444444",
+          "taskId": "task-abc",
+          "agentDid": "did:web:bella.example.com",
+          "messageHash": "sha256:4b2fa3573550147f241909856192e8a7fcfdf090e93b320092e665944da2d451"
+        },
+        "proofValue": "qk3IvUK5tthppNZXNDw--gpMSjMgizjyqP3Du8IuxESXTZcUXcyaEfZbux91vZNDT3D9OrPeACEFRNbzgYhbCQ",
+        "publicKeyBase64": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0"
+      },
+      "reason": "untrusted_issuer_key"
+    },
+    {
+      "name": "the new key before a refresh: a proof by a key not yet trusted",
+      "trusted_keys_b64": [
+        "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+      ],
+      "invocationProof": {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": "did:web:gjallarai.com#key-1",
+        "proofPurpose": "authentication",
+        "nonce": "22222222-2222-2222-2222-222222222222",
+        "claims": {
+          "nonce": "22222222-2222-2222-2222-222222222222",
+          "taskId": "task-abc",
+          "agentDid": "did:web:bella.example.com",
+          "messageHash": "sha256:4b2fa3573550147f241909856192e8a7fcfdf090e93b320092e665944da2d451"
+        },
+        "proofValue": "ECTGa9HPM-sDxUT9ox1Dsl1Y54KEiyRBKdgkfsz95zOQS2Clnxph6Xpr23u_B-yh65iBcUJoIcxota73tpVpAg"
+      },
+      "reason": "invalid_signature"
+    }
+  ]
+}

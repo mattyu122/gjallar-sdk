@@ -114,6 +114,7 @@ def test_the_questions_slots_are_sized_like_the_tasks_but_never_theirs(monkeypat
     monkeypatch.delenv("GJALLAR_HANDLER_CONCURRENCY", raising=False)
     monkeypatch.setattr(server, "_handler_limiter", None)
     monkeypatch.setattr(server, "_eval_limiter", None)
+    monkeypatch.setattr(server, "_signature_limiter", None)
     assert server._get_eval_limiter().total_tokens == 64
     assert server._get_eval_limiter() is not server._get_handler_limiter()
 
@@ -121,6 +122,27 @@ def test_the_questions_slots_are_sized_like_the_tasks_but_never_theirs(monkeypat
     monkeypatch.setattr(server, "_handler_limiter", None)
     assert server._get_eval_limiter().total_tokens == 7
     assert server._get_handler_limiter().total_tokens == 7
+
+
+def test_proofs_are_checked_in_slots_of_their_own(monkeypatch):
+    """Checking a proof may fetch did.json, so it runs in a thread, but never
+    in a handler's slot: a verified call is charged to Gjallar's bucket before
+    it waits for one. Sized and rebuilt with the task slots, so resetting
+    those resets these too."""
+    from gjallar import server
+
+    monkeypatch.setenv("GJALLAR_HANDLER_CONCURRENCY", "7")
+    monkeypatch.setattr(server, "_handler_limiter", None)
+    monkeypatch.setattr(server, "_eval_limiter", None)
+    monkeypatch.setattr(server, "_signature_limiter", None)
+    proofs = server._get_signature_limiter()
+    assert proofs.total_tokens == 7
+    assert proofs is not server._get_handler_limiter()
+    assert proofs is not server._get_eval_limiter()
+
+    monkeypatch.setenv("GJALLAR_HANDLER_CONCURRENCY", "3")
+    monkeypatch.setattr(server, "_handler_limiter", None)
+    assert server._get_signature_limiter().total_tokens == 3
 
 
 def test_handler_limiter_garbage_env_warns_but_unset_is_silent(monkeypatch, caplog):
@@ -222,3 +244,92 @@ def test_background_loop_is_singleton_under_concurrent_first_use():
     assert len({id(loop) for loop in loops}) == 1, (
         f"{len({id(loop) for loop in loops})} distinct loops created"
     )
+
+
+def test_proofs_are_refused_or_rate_limited_while_handler_slots_saturated(monkeypatch):
+    """A strict agent sheds a proof that could never verify inline, and charges
+    a verified call to Gjallar's bucket, both before either waits for the one
+    handler slot a slow task holds. No clock: the slow task is held on an event
+    until both answers are in, so a request queued behind it would never
+    answer (the timeouts only stop a broken build from hanging the suite)."""
+    import base64
+    import hashlib
+    import threading
+    import uuid
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from gjallar import server, signing
+    from gjallar.harness import HarnessConfig
+    from gjallar.signing import jcs_canonical
+
+    key = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    for cache in ("_ISSUER_KEY_CACHE", "_DID_FAIL_CACHE", "_DID_LAST_FETCH"):
+        monkeypatch.setattr(signing, cache, {})
+    signing.prime_issuer_keys("did:web:gjallarai.com", [key.public_key().public_bytes_raw()])
+    monkeypatch.setattr(server, "_handler_limiter", None)
+    monkeypatch.setenv("GJALLAR_HANDLER_CONCURRENCY", "1")
+
+    entered, release = threading.Event(), threading.Event()
+
+    def held(message: str) -> str:
+        entered.set()
+        release.wait(10)
+        return "finally done"
+
+    def body(seq: int, agent_did: str = "did:web:agent.example.com") -> dict:
+        text = "take your time"
+        claims = {
+            "nonce": str(uuid.uuid4()),
+            "messageId": f"m-{seq}",
+            "agentDid": agent_did,
+            "messageHash": "sha256:" + hashlib.sha256(text.encode()).hexdigest(),
+        }
+        signature = base64.urlsafe_b64encode(key.sign(jcs_canonical(claims))).rstrip(b"=")
+        proof = {
+            "verificationMethod": "did:web:gjallarai.com#key-1",
+            "claims": claims,
+            "proofValue": signature.decode(),
+        }
+        return {
+            "jsonrpc": "2.0",
+            "id": f"req-{seq}",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "messageId": f"m-{seq}",
+                    "role": "ROLE_USER",
+                    "parts": [{"text": text, "mediaType": "text/plain"}],
+                },
+                "metadata": {"gjallar": {"invocationProof": proof}},
+            },
+        }
+
+    agent = build_agent(
+        name="Busy",
+        handler=held,
+        harness=HarnessConfig(public_url="https://agent.example.com", rate_limit="1/min"),
+    )
+    app = agent.create_app()
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            slow = asyncio.create_task(client.post("/a2a", json=body(1)))
+            try:
+                assert await asyncio.to_thread(entered.wait, 10), "the slow task never started"
+                junk = await asyncio.wait_for(
+                    client.post("/a2a", json=body(2, "did:web:other-agent.example.com")), 10
+                )
+                over = await asyncio.wait_for(client.post("/a2a", json=body(3)), 10)
+            finally:
+                release.set()
+            return junk, over, await slow
+
+    junk, over, slow = asyncio.run(scenario())
+
+    assert slow.status_code == 200
+    assert junk.status_code == 401
+    assert junk.json()["error"]["data"]["reason"] == "agentDid mismatch"
+    assert over.status_code == 429
+    assert over.json()["error"]["data"]["bucket"] == "gjallar:task"

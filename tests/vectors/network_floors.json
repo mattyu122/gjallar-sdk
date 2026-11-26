@@ -1,0 +1,152 @@
+{
+  "about": "The limits below what Gjallar may send (no self-exemption, 2026-11-19): the app factory (create_gjallar_app / createGjallarApp) logs each line in 'warnings' once, at WARNING, in this order, and never refuses to start. The rate rule is met iff n >= rate_floor_per_min * max(1, window_s / 60): Gjallar may send its floor all at once, so a window shorter than a minute must admit the whole burst. Replayed by tests/test_network_floors.py and typescript/tests/networkFloors.test.ts. 'config' names HarnessConfig fields by their Python names; absent is the default, null is off. The lines are byte-identical in both SDKs, so they name no language's parameter syntax.",
+  "rate_floor_per_min": 60,
+  "message_floor_bytes": 262144,
+  "body_floor_bytes": 1048576,
+  "cases": [
+    {
+      "config": {},
+      "warnings": [],
+      "why": "the defaults meet every floor"
+    },
+    {
+      "config": {
+        "rate_limit": "60/min"
+      },
+      "warnings": [],
+      "why": "the default rate, exactly at the floor"
+    },
+    {
+      "config": {
+        "rate_limit": "59/min"
+      },
+      "warnings": [
+        "[gjallar] the rate limit '59/min' is below the Gjallar network floor of 60 calls in any 60 seconds: calls from Gjallar past it are refused with 429. Use at least '60/min', or turn the limit off."
+      ],
+      "why": "one call short"
+    },
+    {
+      "config": {
+        "rate_limit": "1/sec"
+      },
+      "warnings": [
+        "[gjallar] the rate limit '1/sec' is below the Gjallar network floor of 60 calls in any 60 seconds: calls from Gjallar past it are refused with 429. Use at least '60/sec', or turn the limit off."
+      ],
+      "why": "60 a minute on average, but a burst of two in one second is refused"
+    },
+    {
+      "config": {
+        "rate_limit": "60/sec"
+      },
+      "warnings": [],
+      "why": "a one-second window that admits the whole burst"
+    },
+    {
+      "config": {
+        "rate_limit": "3600/hour"
+      },
+      "warnings": [],
+      "why": "exactly 60 a minute over the hour"
+    },
+    {
+      "config": {
+        "rate_limit": "120/hour"
+      },
+      "warnings": [
+        "[gjallar] the rate limit '120/hour' is below the Gjallar network floor of 60 calls in any 60 seconds: calls from Gjallar past it are refused with 429. Use at least '3600/hour', or turn the limit off."
+      ],
+      "why": "far below 60 a minute over the hour"
+    },
+    {
+      "config": {
+        "rate_limit": "1000/day"
+      },
+      "warnings": [
+        "[gjallar] the rate limit '1000/day' is below the Gjallar network floor of 60 calls in any 60 seconds: calls from Gjallar past it are refused with 429. Use at least '86400/day', or turn the limit off."
+      ],
+      "why": "below 60 a minute over the day"
+    },
+    {
+      "config": {
+        "rate_limit": "86400/day"
+      },
+      "warnings": [],
+      "why": "exactly 60 a minute over the day"
+    },
+    {
+      "config": {
+        "rate_limit": null
+      },
+      "warnings": [],
+      "why": "no rate limit never warns"
+    },
+    {
+      "config": {
+        "max_message_bytes": 131072
+      },
+      "warnings": [
+        "[gjallar] the message size limit of 131072 bytes is below the Gjallar network floor of 262144 bytes: longer messages from Gjallar are refused with 413. Use at least 262144, or turn the limit off."
+      ],
+      "why": "a 128 KiB message cap"
+    },
+    {
+      "config": {
+        "max_message_bytes": 262144
+      },
+      "warnings": [],
+      "why": "the default message cap, exactly at the floor"
+    },
+    {
+      "config": {
+        "max_message_bytes": 262143
+      },
+      "warnings": [
+        "[gjallar] the message size limit of 262143 bytes is below the Gjallar network floor of 262144 bytes: longer messages from Gjallar are refused with 413. Use at least 262144, or turn the limit off."
+      ],
+      "why": "one byte short"
+    },
+    {
+      "config": {
+        "max_message_bytes": null
+      },
+      "warnings": [],
+      "why": "no message cap never warns"
+    },
+    {
+      "config": {
+        "max_body_bytes": 524288
+      },
+      "warnings": [
+        "[gjallar] the request body limit of 524288 bytes is below the Gjallar network floor of 1048576 bytes: larger requests from Gjallar are refused with 413. Use at least 1048576, or turn the limit off."
+      ],
+      "why": "a 512 KiB body cap"
+    },
+    {
+      "config": {
+        "max_body_bytes": 1048576
+      },
+      "warnings": [],
+      "why": "the default body cap, exactly at the floor"
+    },
+    {
+      "config": {
+        "max_body_bytes": null
+      },
+      "warnings": [],
+      "why": "no body cap never warns"
+    },
+    {
+      "config": {
+        "max_body_bytes": 524288,
+        "max_message_bytes": 131072,
+        "rate_limit": "1/sec"
+      },
+      "warnings": [
+        "[gjallar] the request body limit of 524288 bytes is below the Gjallar network floor of 1048576 bytes: larger requests from Gjallar are refused with 413. Use at least 1048576, or turn the limit off.",
+        "[gjallar] the message size limit of 131072 bytes is below the Gjallar network floor of 262144 bytes: longer messages from Gjallar are refused with 413. Use at least 262144, or turn the limit off.",
+        "[gjallar] the rate limit '1/sec' is below the Gjallar network floor of 60 calls in any 60 seconds: calls from Gjallar past it are refused with 429. Use at least '60/sec', or turn the limit off."
+      ],
+      "why": "every problem, one line each, body then message then rate"
+    }
+  ]
+}

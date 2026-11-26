@@ -126,7 +126,7 @@ def trust_vector_issuer(monkeypatch) -> None:
     import gjallar.signing as signing
 
     public = base64.urlsafe_b64decode(VEC["issuer_public_key_b64url"] + "=")
-    monkeypatch.setattr(signing, "resolve_issuer_key", lambda did, **kwargs: public)
+    monkeypatch.setattr(signing, "resolve_issuer_keys", lambda did, **kwargs: (public,))
 
 
 def reply_task(reply: dict) -> dict:

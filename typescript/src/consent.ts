@@ -261,7 +261,9 @@ export function proposalForWire(proposal: Proposal): Record<string, unknown> {
 
 export interface VerifyReceiptOptions {
   /** Gjallar's raw 32-byte Ed25519 key, resolved from `issuerDid`. */
-  readonly issuerKey: Uint8Array;
+  readonly issuerKey?: Uint8Array;
+  /** Every key `issuerDid`'s did.json lists; any one of them may have signed. */
+  readonly issuerKeys?: readonly Uint8Array[];
   readonly issuerDid: string;
   /** This agent's own DID, derived from its public URL. */
   readonly agentDid: string;
@@ -328,12 +330,9 @@ function decodeB64url(part: string): Buffer {
   return Buffer.from(part, "base64url");
 }
 
-/** The claim bytes as received, once their signature verified. */
-function signedClaims(compact: string, issuerKey: Uint8Array): Record<string, unknown> {
-  const parts = compact.split(".");
-  if (parts.length !== 2) throw new Rejected("malformed");
-  const claimBytes = decodeB64url(parts[0]!);
-  const signature = decodeB64url(parts[1]!);
+/** Whether `issuerKey` signed `claimBytes`; throws "bad_issuer_key" for a
+ * key that is not one. */
+function signedBy(claimBytes: Buffer, signature: Buffer, issuerKey: Uint8Array): boolean {
   let key: ReturnType<typeof createPublicKey>;
   try {
     key = createPublicKey({
@@ -344,13 +343,22 @@ function signedClaims(compact: string, issuerKey: Uint8Array): Record<string, un
   } catch {
     throw new Rejected("bad_issuer_key");
   }
-  let valid: boolean;
   try {
-    valid = cryptoVerify(null, claimBytes, key, signature);
+    return cryptoVerify(null, claimBytes, key, signature);
   } catch {
-    valid = false;
+    return false;
   }
-  if (!valid) throw new Rejected("bad_signature");
+}
+
+/** The claim bytes as received, once their signature verified with one of
+ * `issuerKeys`. */
+function signedClaims(compact: string, issuerKeys: readonly Uint8Array[]): Record<string, unknown> {
+  const parts = compact.split(".");
+  if (parts.length !== 2) throw new Rejected("malformed");
+  const claimBytes = decodeB64url(parts[0]!);
+  const signature = decodeB64url(parts[1]!);
+  if (issuerKeys.length === 0) throw new Rejected("bad_issuer_key");
+  if (!issuerKeys.some((key) => signedBy(claimBytes, signature, key))) throw new Rejected("bad_signature");
   let claims: unknown;
   try {
     claims = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(claimBytes));
@@ -395,7 +403,8 @@ function approvedProposal(claims: Record<string, unknown>, proposal: unknown): P
  * and task, and return the receipt it carries.
  *
  * The signature is checked over the claim bytes exactly as received — they
- * are never re-canonicalised — with Gjallar's key; then the claims must name
+ * are never re-canonicalised — with Gjallar's keys (`issuerKey` and each of
+ * `issuerKeys`; any one of them may have signed); then the claims must name
  * this issuer, this agent, this task and a live window, and the proposal
  * beside the receipt must be the one whose hash the receipt signs. Never
  * throws: the first check that fails is reported by its reason, and the
@@ -406,7 +415,8 @@ export function verifyReceipt(consent: unknown, opts: VerifyReceiptOptions): Rec
     if (!isRecord(consent)) throw new Rejected("consent_not_an_object");
     const compact = consent["receipt"];
     if (typeof compact !== "string") throw new Rejected("receipt_missing");
-    const claims = signedClaims(compact, opts.issuerKey);
+    const trusted = [...(opts.issuerKey === undefined ? [] : [opts.issuerKey]), ...(opts.issuerKeys ?? [])];
+    const claims = signedClaims(compact, trusted);
     checkClaims(claims, opts);
     const proposal = approvedProposal(claims, consent["proposal"]);
     const receipt: VerifiedReceipt = Object.freeze({

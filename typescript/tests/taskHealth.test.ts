@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GjallarAgent } from "../src/agent.js";
 import { HarnessConfig } from "../src/harness/config.js";
-import { HarnessReject } from "../src/harness/errors.js";
+import { AgentRefusal, EmptyReply, HarnessReject } from "../src/harness/errors.js";
 import { composePipeline } from "../src/harness/pipeline.js";
 import type { HarnessPipeline, PipelineAgent } from "../src/harness/pipeline.js";
 import { setGjallarLogLevel } from "../src/logger.js";
@@ -387,23 +387,24 @@ describe("task health in the pipeline", () => {
     expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
   });
 
-  it("does not count a guard rejection from the handler", async () => {
-    const reject = (): string => {
-      throw new HarnessReject({
-        httpStatus: 429,
-        rpcCode: -32002,
-        reason: "busy",
-        what: "w",
-        why: "y",
-        fix: "f",
-      });
-    };
-    const p = pipelineFor(reject, new Evaluator().handle);
-    await fail(p, 3, HarnessReject);
-    expect(await run(p, QUESTION, { isEval: true })).toBe(YES);
+  const busy = (): string => {
+    throw new HarnessReject({
+      httpStatus: 429,
+      rpcCode: -32002,
+      reason: "busy",
+      what: "w",
+      why: "y",
+      fix: "f",
+    });
+  };
+
+  it("counts a HarnessReject from the handler as the agent's refusal", async () => {
+    const p = pipelineFor(busy, new Evaluator().handle);
+    await fail(p, 3, AgentRefusal);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
   });
 
-  it("does not count an input validator refusing a request", async () => {
+  it("counts an input validator refusing a request", async () => {
     const refuseOrder99 = (message: string): string => {
       if (message === "order 99") throw new TypeError("no such order");
       return message;
@@ -414,7 +415,87 @@ describe("task health in the pipeline", () => {
     for (let i = 0; i < 3; i += 1) {
       await expect(run(p, "order 99", { conversation: `c${i}` })).rejects.toBeInstanceOf(TypeError);
     }
-    expect(await run(p, QUESTION, { isEval: true })).toBe(YES);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
+  });
+
+  it("counts an input validator throwing HarnessReject as the agent's refusal", async () => {
+    const task = new Task();
+    task.error = null;
+    const p = pipelineFor(task.handle, new Evaluator().handle, { inputValidators: [busy] });
+    await fail(p, 3, AgentRefusal);
+    expect(task.calls).toEqual([]);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
+  });
+
+  it("counts an output filter throwing HarnessReject as the agent's refusal", async () => {
+    const task = new Task();
+    task.error = null;
+    const p = pipelineFor(task.handle, new Evaluator().handle, { outputFilters: [busy] });
+    await fail(p, 3, AgentRefusal);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
+  });
+
+  it("keeps the refusal's what/why/fix under the call's request id", async () => {
+    const p = pipelineFor(busy, new Evaluator().handle);
+    const refused = (await run(p, "book a table").catch((e: unknown) => e)) as AgentRefusal;
+    expect(refused).toBeInstanceOf(AgentRefusal);
+    expect([refused.reason, refused.what, refused.why, refused.fix]).toEqual(["busy", "w", "y", "f"]);
+    expect(refused.requestId).toBe("r1");
+  });
+
+  it("counts a blank reply", async () => {
+    const task = new Task();
+    task.error = null;
+    task.reply = " \n";
+    const p = pipelineFor(task.handle, new Evaluator().handle);
+    await fail(p, 3, EmptyReply);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
+  });
+
+  it("counts an output filter that blanks the reply", async () => {
+    const task = new Task();
+    task.error = null;
+    const p = pipelineFor(task.handle, new Evaluator().handle, { outputFilters: [() => ""] });
+    await fail(p, 3, EmptyReply);
+    expect(await run(p, QUESTION, { isEval: true })).toBe(TRIPPED_VERDICT);
+  });
+
+  it("never checks a request for more input for blankness", async () => {
+    const task = new Task();
+    task.error = null;
+    task.reply = needInput("date", "Which date?");
+    const p = pipelineFor(task.handle, new Evaluator().handle, { outputFilters: [() => ""] });
+    expect(await run(p, "book a table")).toBeInstanceOf(NeedInput);
+  });
+
+  it("makes a blank answer to the question an error that does not count", async () => {
+    const calls: string[] = [];
+    const answerBlank = (message: string): string => {
+      calls.push(message);
+      return "\t";
+    };
+    const p = pipelineFor(new Task().handle, answerBlank);
+    for (let i = 0; i < 4; i += 1) {
+      await expect(run(p, QUESTION, { isEval: true, conversation: `c${i}` })).rejects.toBeInstanceOf(
+        EmptyReply,
+      );
+    }
+    expect(calls).toHaveLength(4); // never declined: the question's blank answers count nothing
+  });
+
+  it("does not count a HarnessReject answering the question", async () => {
+    const calls: string[] = [];
+    const refuse = (message: string): string => {
+      calls.push(message);
+      return busy();
+    };
+    const p = pipelineFor(new Task().handle, refuse);
+    for (let i = 0; i < 4; i += 1) {
+      await expect(run(p, QUESTION, { isEval: true, conversation: `c${i}` })).rejects.toBeInstanceOf(
+        AgentRefusal,
+      );
+    }
+    expect(calls).toHaveLength(4); // never declined: the question's refusals count nothing
   });
 
   it("matches the probe as it came off the wire, not as a validator rewrote it", async () => {

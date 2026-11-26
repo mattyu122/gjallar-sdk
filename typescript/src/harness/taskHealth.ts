@@ -18,9 +18,13 @@
  * A run in time, not the error's type, because a 404 is what a removed API
  * answers and also what a customer asking for a missing order causes. A
  * decline, not an error, because Gjallar reads an error, a timeout or a
- * verdict-less reply as "yes, 50% sure". Every thrown value but a
- * `HarnessReject` from the handler (or an output filter) is a failure; a
- * reply or a `NeedInput` is a success. Once tripped, only calls that started
+ * verdict-less reply as "yes, 50% sure". Every value the agent's own code
+ * throws on a task, from the first input validator through recall, the
+ * handler and the last output filter, is a failure: a `HarnessReject`
+ * included (it leaves as an `AgentRefusal`), and so is a reply left blank
+ * after the filters and the cap (`EmptyReply`). A reply or a `NeedInput` is a
+ * success. Only the SDK's own guards (size, rate, signature) are neither, and
+ * Gjallar's question is never counted. Once tripped, only calls that started
  * at or after the latest trip count. State lives in this process; a restart
  * clears it. The rules are pinned by ../../tests/vectors/task_health.json.
  */

@@ -6,13 +6,34 @@
 
 import { parseRate } from "./config.js";
 import type { GuardContext, HarnessConfig } from "./config.js";
-import { HarnessReject } from "./errors.js";
+import { EmptyReply, HarnessReject } from "./errors.js";
+import type { HarnessRejectInit } from "./errors.js";
 
 /**
  * Hard cap on distinct rate-limit buckets so a flood of distinct client IPs
  * cannot grow the tracking map without bound (LRU-evicted past this).
  */
 const MAX_RATE_KEYS = 10_000;
+
+/**
+ * The buckets a call is charged to, each at `rateLimit`: the caller's IP, or
+ * Gjallar's own two for a call whose invocation proof verified. A 429 names
+ * its bucket in `data.bucket`.
+ */
+export const IP_BUCKET = "ip";
+export const GJALLAR_TASK_BUCKET = "gjallar:task";
+export const GJALLAR_EVAL_BUCKET = "gjallar:eval";
+
+/** The rate guard's 429, naming the bucket the call was charged to. */
+export class RateLimited extends HarnessReject {
+  readonly bucket: string;
+
+  constructor(init: HarnessRejectInit & { readonly bucket: string }) {
+    super(init);
+    this.name = "RateLimited";
+    this.bucket = init.bucket;
+  }
+}
 
 /** Monotonic clock in seconds, mirroring Python's `time.monotonic`. */
 const monotonicSeconds = (): number => performance.now() / 1000;
@@ -41,11 +62,13 @@ export class SizeLimitGuard {
 /**
  * In-process sliding-window limiter keyed on the **client IP** — never the
  * contextId, which is unsigned and attacker-controlled: rotating it would mint
- * a fresh bucket per request and bypass the limit entirely. The bucket map is
- * LRU-bounded so a flood of distinct source IPs can't grow memory without
- * bound. Single replica only — distributed limiting is Pillar 3. (Behind a
- * reverse proxy all callers collapse to the proxy IP; the legitimate network
- * caller is a single source, so that is acceptable — raise rateLimit if your
+ * a fresh bucket per request and bypass the limit entirely. A call whose
+ * invocation proof verified is Gjallar's, and is charged to Gjallar's own
+ * bucket for its kind instead, so a flood from an address Gjallar shares (a
+ * proxy, a NAT) cannot lock Gjallar out. The bucket map is LRU-bounded so a
+ * flood of distinct source IPs can't grow memory without bound. Single
+ * replica only — distributed limiting is Pillar 3. (Behind a reverse proxy
+ * all unsigned callers collapse to the proxy IP — raise rateLimit if your
  * proxy fans many real clients into one agent.)
  *
  * Port note: Python guards the compound get→mutate→evict sequence with a
@@ -76,8 +99,8 @@ export class RateLimitGuard {
     }
   }
 
-  private key(ctx: GuardContext): string {
-    return `ip:${ctx.clientIp || "unknown"}`;
+  private key(ctx: GuardContext, bucket: string): string {
+    return bucket === IP_BUCKET ? `ip:${ctx.clientIp || "unknown"}` : bucket;
   }
 
   /** @internal Test hook mirroring Python's `len(guard._hits)`. */
@@ -85,10 +108,11 @@ export class RateLimitGuard {
     return this.hits.size;
   }
 
-  check(ctx: GuardContext): void {
+  /** Charge the call to `bucket`, or throw `RateLimited` naming it. */
+  check(ctx: GuardContext, bucket: string = IP_BUCKET): void {
     if (!this.cfg.rateLimit) return;
     const now = this.clock();
-    const key = this.key(ctx);
+    const key = this.key(ctx, bucket);
     let dq = this.hits.get(key);
     if (dq === undefined) {
       dq = [];
@@ -101,7 +125,7 @@ export class RateLimitGuard {
       dq.shift();
     }
     if (dq.length >= this.limit) {
-      throw new HarnessReject({
+      throw new RateLimited({
         httpStatus: 429,
         rpcCode: -32003,
         reason: "rate_limited",
@@ -109,6 +133,7 @@ export class RateLimitGuard {
         why: "protects the agent's LLM budget from request floods",
         fix: "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
         requestId: ctx.requestId,
+        bucket,
       });
     }
     dq.push(now);
@@ -151,11 +176,35 @@ function truncateUtf8DroppingPartial(encoded: Buffer, cap: number): string {
   return encoded.subarray(0, end).toString("utf-8");
 }
 
+/**
+ * What a blank reply is made of: Python's `str.isspace` set, 29 code points,
+ * pinned by ../../../tests/vectors/blank_replies.json. Spelled out because
+ * JavaScript's `\s` disagrees on six of them (it misses U+001C..U+001F and
+ * U+0085 and counts U+FEFF).
+ */
+export const BLANK_CHARACTERS =
+  "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680" +
+  "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+  "\u2028\u2029\u202f\u205f\u3000";
+
+const BLANK = new Set(BLANK_CHARACTERS);
+
+function isBlank(reply: string): boolean {
+  for (const c of reply) if (!BLANK.has(c)) return false;
+  return true;
+}
+
 export class OutputGuard {
   constructor(private readonly cfg: HarnessConfig) {}
 
+  /**
+   * The reply as filtered and capped; throws `EmptyReply` when nothing but
+   * whitespace is left, which is a failed answer, not a quiet one.
+   */
   apply(reply: string): string {
-    return this.filter(reply);
+    const out = this.filter(reply);
+    if (isBlank(out)) throw new EmptyReply();
+    return out;
   }
 
   private filter(reply: string): string {

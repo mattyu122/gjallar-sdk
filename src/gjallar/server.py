@@ -20,7 +20,15 @@ from gjallar import a2a_wire
 from gjallar.evaluation import is_self_evaluation
 from gjallar.guard import _close_invocation, _open_invocation
 from gjallar.harness import routes_to_evaluator
+from gjallar.harness.errors import (
+    AGENT_REFUSAL_RPC_CODE,
+    EMPTY_REPLY_CLASS,
+    AgentRefusal,
+    EmptyReply,
+)
 from gjallar.harness.errors import HarnessReject as _HarnessReject
+from gjallar.harness.floors import network_floor_problems
+from gjallar.harness.guards import RateLimited
 from gjallar.harness.task_health import RecentTasksFailed
 from gjallar.history import Callback, _reset_callback, _set_callback
 from gjallar.models import AgentContext
@@ -37,13 +45,17 @@ from gjallar.needs import (
 # long-running LLM handlers hold their token for tens of seconds, and at
 # >40 in flight the shared pool would silently re-freeze the agent — the
 # exact symptom the threadpool dispatch exists to fix. Sized via
-# GJALLAR_HANDLER_CONCURRENCY. The cheap guards (size/rate) run INLINE on
-# the event loop via pipeline.check_cheap BEFORE the limiter, so floods are
-# shed in microseconds even when every handler slot is saturated — queued
-# behind the limiter instead, each rejected-in-waiting request would pin its
-# buffered body (up to max_body_bytes) in an unbounded FIFO. Only the
-# signature gate (blocking DID fetch) and the handler itself run in the
-# thread; card fetches never touch the pool and stay live regardless.
+# GJALLAR_HANDLER_CONCURRENCY. The cheap guards (size, the proof's shape, the
+# IP rate charge) run INLINE on the event loop via pipeline.screen BEFORE any
+# limiter, so floods and junk proofs are shed in microseconds even when every
+# handler slot is saturated — queued behind the limiter instead, each
+# rejected-in-waiting request would pin its buffered body (up to
+# max_body_bytes) in an unbounded FIFO. A proof still to verify is checked
+# (blocking DID fetch) in slots of its own, and the call charged to Gjallar's
+# bucket, before it waits for a handler slot: a verified call over its budget
+# gets its 429 without queuing behind tasks either. Only the handler itself
+# runs in the handler slots; card fetches never touch the pool and stay live
+# regardless.
 #
 # Gjallar's self-evaluation question gets slots of its own when an eval_llm
 # answers it, as many as the tasks get: with the slots shared, a question
@@ -55,10 +67,11 @@ from gjallar.needs import (
 _HANDLER_CONCURRENCY_DEFAULT = 64
 _handler_limiter: anyio.CapacityLimiter | None = None
 _eval_limiter: anyio.CapacityLimiter | None = None
+_signature_limiter: anyio.CapacityLimiter | None = None
 
 
 def _get_handler_limiter() -> anyio.CapacityLimiter:
-    global _handler_limiter, _eval_limiter
+    global _handler_limiter, _eval_limiter, _signature_limiter
     if _handler_limiter is None:
         raw = os.environ.get("GJALLAR_HANDLER_CONCURRENCY", "")
         try:
@@ -78,7 +91,9 @@ def _get_handler_limiter() -> anyio.CapacityLimiter:
                 )
             tokens = _HANDLER_CONCURRENCY_DEFAULT
         _handler_limiter = anyio.CapacityLimiter(tokens)
-        _eval_limiter = None  # rebuilt from these slots' count when next needed
+        # Rebuilt from these slots' count when next needed.
+        _eval_limiter = None
+        _signature_limiter = None
     return _handler_limiter
 
 
@@ -91,6 +106,16 @@ def _get_eval_limiter() -> anyio.CapacityLimiter:
     if _eval_limiter is None:
         _eval_limiter = anyio.CapacityLimiter(tokens)
     return _eval_limiter
+
+
+def _get_signature_limiter() -> anyio.CapacityLimiter:
+    """The slots a proof is verified in: as many as the tasks get, and never
+    theirs, so verifying never waits behind a running task."""
+    global _signature_limiter
+    tokens = _get_handler_limiter().total_tokens
+    if _signature_limiter is None:
+        _signature_limiter = anyio.CapacityLimiter(tokens)
+    return _signature_limiter
 
 
 def _dispatch_limiter(agent: GjallarAgent, *, is_eval: bool) -> anyio.CapacityLimiter:
@@ -112,42 +137,44 @@ async def _dispatch_through_pipeline(
     is_eval: bool,
 ) -> str | NeedInput:
     """Run the guard pipeline + handler for one invocation, split correctly
-    across the event loop and the handler threadpool.
+    across the event loop and the threadpool.
 
-    The cheap guards (size/rate) run INLINE here, before the limiter, so
-    floods are shed in microseconds even when every handler slot is
-    saturated (see the limiter note at the top of this module). The rest —
-    signature gate (blocking DID fetch), input guard, handler, output guard —
-    runs in a worker thread: ``pipeline.run`` blocks its calling thread for
-    the whole handler call, and run inline it froze the event loop (a busy
-    agent could not even serve its card). anyio copies the caller's
-    contextvars into the thread, so the history-callback ContextVar set by
-    the caller stays visible to the handler. Raises HarnessReject on guard
-    rejection — each route maps it to its own envelope shape.
+    ``pipeline.screen`` runs INLINE here, before any limiter: size, the
+    proof's shape and the IP rate charge, so floods and junk proofs are shed
+    in microseconds even when every handler slot is saturated (see the
+    limiter note at the top of this module). A proof still to verify is
+    checked by ``pipeline.verify`` in the signature slots — it may fetch
+    did.json — and the call charged to its bucket there. The rest — input
+    guard, handler, output guard — runs in a handler slot: ``pipeline.run``
+    blocks its calling thread for the whole handler call, and run inline it
+    froze the event loop (a busy agent could not even serve its card). anyio
+    copies the caller's contextvars into the thread, so the history-callback
+    ContextVar set by the caller stays visible to the handler. Raises
+    HarnessReject on guard rejection, AgentRefusal when the agent's own code
+    refuses and EmptyReply on a blank reply — each route maps them to its own
+    envelope shape.
 
     Both invoke routes MUST go through this helper: it is the single place
-    that guarantees the cheap guards run pre-limiter and are not re-run
-    (double-billed) inside the thread, and that picks the invocation's slots.
+    that guarantees admission runs before any handler slot is waited for and
+    is not re-run (double-billed) inside the thread, and that picks the
+    invocation's slots.
     """
     pipeline = agent._pipeline()
-    pipeline.check_cheap(
-        message=message,
-        ctx=ctx,
-        client_ip=client_ip,
-        gjallar_meta=gjallar_meta,
-        request_id=request_id,
-    )
+    call = {
+        "message": message,
+        "ctx": ctx,
+        "client_ip": client_ip,
+        "gjallar_meta": gjallar_meta,
+        "request_id": request_id,
+    }
+    verified = False
+    if pipeline.screen(**call):
+        verified = await anyio.to_thread.run_sync(
+            functools.partial(pipeline.verify, **call, is_eval=is_eval),
+            limiter=_get_signature_limiter(),
+        )
     return await anyio.to_thread.run_sync(
-        functools.partial(
-            pipeline.run,
-            message=message,
-            ctx=ctx,
-            client_ip=client_ip,
-            gjallar_meta=gjallar_meta,
-            request_id=request_id,
-            is_eval=is_eval,
-            skip_cheap_guards=True,
-        ),
+        functools.partial(pipeline.run, **call, is_eval=is_eval, verified=verified),
         limiter=_dispatch_limiter(agent, is_eval=is_eval),
     )
 
@@ -275,6 +302,49 @@ def _extract_callback(gjallar_meta: dict) -> Callback | None:
     )
 
 
+_EMPTY_REPLY_MESSAGE = f"Internal handler error ({EMPTY_REPLY_CLASS})"
+
+
+def _rejection_data(rejection: _HarnessReject | AgentRefusal) -> dict:
+    """The what/why/fix a guard's rejection or the agent's refusal carries,
+    and the bucket a rate-limited call was charged to."""
+    data = {
+        "reason": rejection.reason,
+        "what": rejection.what,
+        "why": rejection.why,
+        "fix": rejection.fix,
+        "request_id": rejection.request_id,
+    }
+    if isinstance(rejection, RateLimited):
+        data["bucket"] = rejection.bucket
+    return data
+
+
+def _flat_rejection(rejection: _HarnessReject | AgentRefusal) -> dict:
+    """The same, in the direct ``{"message"}`` shape's flat body."""
+    data = _rejection_data(rejection)
+    return {"error": data.pop("what"), **data}
+
+
+def _log_refusal(refusal: AgentRefusal, method: str, intent: str) -> None:
+    logger.warning(
+        "agent refused %s | req=%s reason=%s intent=%s",
+        method,
+        refusal.request_id,
+        refusal.reason,
+        intent,
+    )
+
+
+def _log_empty_reply(request_id: str, method: str, intent: str) -> None:
+    logger.warning(
+        "agent's reply to %s was blank after the output filters | req=%s intent=%s",
+        method,
+        request_id,
+        intent,
+    )
+
+
 def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     """Create a FastAPI app serving the Gjallar protocol endpoints.
 
@@ -296,6 +366,10 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
     how to construct calls against it, and no caller on this network needs
     that.
     """
+
+    if agent._harness_config is not None:
+        for problem in network_floor_problems(agent._harness_config):
+            logger.warning("[gjallar] %s", problem)
 
     app = FastAPI(
         title=f"{agent.name} — Gjallar Agent",
@@ -445,16 +519,15 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
             )
         except _HarnessReject as hr:
             # Guard rejection (size/rate/signature) — actionable what/why/fix.
-            return JSONResponse(
-                {
-                    "error": hr.what,
-                    "reason": hr.reason,
-                    "why": hr.why,
-                    "fix": hr.fix,
-                    "request_id": hr.request_id,
-                },
-                status_code=hr.http_status,
-            )
+            return JSONResponse(_flat_rejection(hr), status_code=hr.http_status)
+        except AgentRefusal as refusal:
+            # The agent's own code refused: what/why/fix, but a failure's 500,
+            # never the status the author chose.
+            _log_refusal(refusal, "direct", "task")
+            return JSONResponse(_flat_rejection(refusal), status_code=500)
+        except EmptyReply:
+            _log_empty_reply(request_id, "direct", "task")
+            return JSONResponse({"error": _EMPTY_REPLY_MESSAGE}, status_code=500)
         except NeedInputValidationError as error:
             return JSONResponse(
                 {
@@ -669,16 +742,35 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                     "error": {
                         "code": hr.rpc_code,
                         "message": hr.what,
-                        "data": {
-                            "reason": hr.reason,
-                            "what": hr.what,
-                            "why": hr.why,
-                            "fix": hr.fix,
-                            "request_id": hr.request_id,
-                        },
+                        "data": _rejection_data(hr),
                     },
                 },
                 status_code=hr.http_status,
+            )
+        except AgentRefusal as refusal:
+            # The agent's own code refused (a validator, the handler, a filter,
+            # the eval handler). It keeps its what/why/fix but leaves as the
+            # handler error it is: only the SDK's guards answer 401/413/429.
+            _log_refusal(refusal, method_name, _intent)
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": AGENT_REFUSAL_RPC_CODE,
+                        "message": refusal.what,
+                        "data": _rejection_data(refusal),
+                    },
+                }
+            )
+        except EmptyReply:
+            _log_empty_reply(request_id, method_name, _intent)
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {"code": AGENT_REFUSAL_RPC_CODE, "message": _EMPTY_REPLY_MESSAGE},
+                }
             )
         except NeedInputValidationError as error:
             return JSONResponse(

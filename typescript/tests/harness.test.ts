@@ -7,13 +7,37 @@
  * HTTP server (owned by another module).
  */
 
-import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomUUID,
+  sign as cryptoSign,
+} from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GuardContext, HarnessConfig, AgentContextLike, parseRate } from "../src/harness/config.js";
-import { HarnessReject } from "../src/harness/errors.js";
-import { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "../src/harness/guards.js";
+import type { SignatureMode } from "../src/harness/config.js";
+import {
+  AGENT_REFUSAL_RPC_CODE,
+  AgentRefusal,
+  EMPTY_REPLY_CLASS,
+  EmptyReply,
+  HarnessReject,
+} from "../src/harness/errors.js";
+import {
+  BLANK_CHARACTERS,
+  GJALLAR_EVAL_BUCKET,
+  GJALLAR_TASK_BUCKET,
+  IP_BUCKET,
+  InputGuard,
+  OutputGuard,
+  RateLimitGuard,
+  RateLimited,
+  SizeLimitGuard,
+} from "../src/harness/guards.js";
 import { NonceCache, SignatureGate } from "../src/harness/signature.js";
 import { composePipeline } from "../src/harness/pipeline.js";
 import type { PipelineAgent } from "../src/harness/pipeline.js";
@@ -156,6 +180,78 @@ describe("RateLimitGuard", () => {
   });
 });
 
+// --- Gjallar's own rate buckets ----------------------------------------------
+
+/** The bucket a refused call names, or a failure when nothing was refused. */
+async function bucketOf(call: () => unknown): Promise<string> {
+  const e = await expectReject(call);
+  expect(e).toBeInstanceOf(RateLimited);
+  return (e as RateLimited).bucket;
+}
+
+describe("RateLimitGuard buckets", () => {
+  it("names the buckets the vector pins", () => {
+    const outcomes = JSON.parse(
+      readFileSync(new URL("../../tests/vectors/agent_outcomes.json", import.meta.url), "utf-8"),
+    ) as { rate_buckets: string[] };
+    expect([IP_BUCKET, GJALLAR_TASK_BUCKET, GJALLAR_EVAL_BUCKET]).toEqual(outcomes.rate_buckets);
+  });
+
+  it("names the bucket it charged on every 429", async () => {
+    const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "1/min" }), () => 0);
+    const c = ctx("m", { ip: "9.9.9.9" });
+    for (const [bucket, key] of [
+      [IP_BUCKET, "ip:9.9.9.9"],
+      [GJALLAR_TASK_BUCKET, "gjallar:task"],
+      [GJALLAR_EVAL_BUCKET, "gjallar:eval"],
+    ] as const) {
+      guard.check(c, bucket);
+      const e = (await expectReject(() => guard.check(c, bucket))) as RateLimited;
+      expect(e).toBeInstanceOf(RateLimited);
+      expect(e.bucket).toBe(bucket);
+      expect([e.httpStatus, e.rpcCode]).toEqual([429, -32003]);
+      expect(e.what).toBe(`more than 1 calls per 60s from ${key}`);
+    }
+  });
+
+  it("charges a call with no bucket named to its IP", async () => {
+    const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "1/min" }), () => 0);
+    guard.check(ctx("m", { ip: "9.9.9.9" }));
+    expect(await bucketOf(() => guard.check(ctx("m", { ip: "9.9.9.9" }), IP_BUCKET))).toBe(IP_BUCKET);
+    guard.check(ctx("m", { ip: "8.8.8.8" })); // another IP's bucket is its own
+  });
+
+  it("leaves Gjallar's buckets open through an unsigned flood", async () => {
+    const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "2/min" }), () => 0);
+    const flood = ctx("m", { ip: "6.6.6.6" });
+    guard.check(flood);
+    guard.check(flood);
+    await bucketOf(() => guard.check(flood));
+    // Gjallar calls from the very same address still get their own budget.
+    for (const bucket of [GJALLAR_TASK_BUCKET, GJALLAR_EVAL_BUCKET]) {
+      guard.check(flood, bucket);
+      guard.check(flood, bucket);
+    }
+  });
+
+  it("keeps the eval and task buckets independent", async () => {
+    const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "1/min" }), () => 0);
+    guard.check(ctx("m"), GJALLAR_TASK_BUCKET);
+    await bucketOf(() => guard.check(ctx("m"), GJALLAR_TASK_BUCKET));
+    guard.check(ctx("m"), GJALLAR_EVAL_BUCKET);
+    await bucketOf(() => guard.check(ctx("m"), GJALLAR_EVAL_BUCKET));
+    guard.check(ctx("m")); // and neither touched the caller's IP bucket
+  });
+
+  it("runs Gjallar's buckets on the same window", async () => {
+    const ticks = [0, 30, 61];
+    const guard = new RateLimitGuard(new HarnessConfig({ rateLimit: "1/min" }), () => ticks.shift()!);
+    guard.check(ctx("m"), GJALLAR_TASK_BUCKET);
+    await bucketOf(() => guard.check(ctx("m"), GJALLAR_TASK_BUCKET));
+    guard.check(ctx("m"), GJALLAR_TASK_BUCKET); // the first call left the window
+  });
+});
+
 // --- Task 11: input / output -------------------------------------------------
 
 describe("InputGuard / OutputGuard", () => {
@@ -182,6 +278,60 @@ describe("InputGuard / OutputGuard", () => {
     // "aあ" = 0x61 0xe3 0x81 0x82; cap 3 cuts あ in half → Python drops it → "a"
     const guard = new OutputGuard(new HarnessConfig({ maxOutputBytes: 3 }));
     expect(guard.apply("aあ")).toBe("a");
+  });
+});
+
+// --- No self-exemption: the agent's refusals and blank replies ----------------
+
+const BLANK = JSON.parse(
+  readFileSync(new URL("../../tests/vectors/blank_replies.json", import.meta.url), "utf-8"),
+) as {
+  blank_code_points: string[];
+  blank_characters: string;
+  blank: [string, string][];
+  not_blank: [string, string][];
+  after_cap: { reply: string; max_output_bytes: number; blank: boolean; why: string }[];
+};
+
+describe("the agent's refusals and blank replies", () => {
+  it("are not guard rejections", () => {
+    // A subclass would leave by HarnessReject's branch, with the author's status.
+    const refusal = new AgentRefusal({ reason: "r", what: "w", why: "y", fix: "f", requestId: "q" });
+    expect(refusal).not.toBeInstanceOf(HarnessReject);
+    expect(new EmptyReply()).not.toBeInstanceOf(HarnessReject);
+    expect(EmptyReply.name).toBe(EMPTY_REPLY_CLASS);
+    expect(EMPTY_REPLY_CLASS).toBe("EmptyReply");
+    expect(AGENT_REFUSAL_RPC_CODE).toBe(-32000);
+  });
+
+  it("judges blankness by the pinned set, Python's whitespace", () => {
+    const pinned = BLANK.blank_code_points
+      .map((point) => String.fromCodePoint(Number.parseInt(point.slice(2), 16)))
+      .join("");
+    expect(pinned).toBe(BLANK.blank_characters);
+    expect(BLANK_CHARACTERS).toBe(pinned);
+  });
+
+  it.each(BLANK.blank)("refuses a blank reply after the filters: %j (%s)", (reply) => {
+    expect(() => new OutputGuard(new HarnessConfig()).apply(reply)).toThrow(EmptyReply);
+  });
+
+  it.each(BLANK.not_blank)("passes a reply with anything else: %j (%s)", (reply) => {
+    expect(new OutputGuard(new HarnessConfig()).apply(reply)).toBe(reply);
+  });
+
+  it.each(BLANK.after_cap)("judges blankness on what the cap leaves: $why", (c) => {
+    const guard = new OutputGuard(new HarnessConfig({ maxOutputBytes: c.max_output_bytes }));
+    if (c.blank) {
+      expect(() => guard.apply(c.reply)).toThrow(EmptyReply);
+    } else {
+      expect(guard.apply(c.reply).trim()).not.toBe("");
+    }
+  });
+
+  it("refuses a filter that blanks the reply", () => {
+    const guard = new OutputGuard(new HarnessConfig({ outputFilters: [() => "\u3000"] }));
+    expect(() => guard.apply("ok")).toThrow(EmptyReply);
   });
 });
 
@@ -290,6 +440,17 @@ function goldenResolver(): () => Promise<Buffer> {
   return async () => extractEd25519KeyFromDid(VEC.did_document);
 }
 
+/** A strict agent that trusts the golden vector's issuer, which its proof
+ * names in verificationMethod (`did:web:gjallar.io`). */
+function goldenStrictConfig(init: Record<string, unknown> = {}): HarnessConfig {
+  return new HarnessConfig({
+    signatureMode: "strict",
+    publicUrl: "https://bella.example.com",
+    issuerDid: VEC.did_document["id"] as string,
+    ...init,
+  });
+}
+
 function gateCtx(
   message: string,
   opts: { meta?: Record<string, unknown>; taskId?: string } = {},
@@ -319,7 +480,7 @@ describe("SignatureGate", () => {
 
   it("strict mode accepts the valid signed golden call", async () => {
     const gate = new SignatureGate(
-      new HarnessConfig({ signatureMode: "strict", publicUrl: "https://bella.example.com" }),
+      goldenStrictConfig(),
       null,
       { resolveIssuerKey: goldenResolver() },
     );
@@ -333,7 +494,7 @@ describe("SignatureGate", () => {
 
   it("strict mode rejects a tampered message", async () => {
     const gate = new SignatureGate(
-      new HarnessConfig({ signatureMode: "strict", publicUrl: "https://bella.example.com" }),
+      goldenStrictConfig(),
       null,
       { resolveIssuerKey: goldenResolver() },
     );
@@ -380,7 +541,7 @@ describe("SignatureGate", () => {
 
   it("fails closed with issuer_unresolved when the key fetch fails", async () => {
     const gate = new SignatureGate(
-      new HarnessConfig({ signatureMode: "strict", publicUrl: "https://bella.example.com" }),
+      goldenStrictConfig(),
       null,
       {
         resolveIssuerKey: async () => {
@@ -398,7 +559,7 @@ describe("SignatureGate", () => {
 
   it("rejects a replayed proof through the gate's own NonceCache", async () => {
     const gate = new SignatureGate(
-      new HarnessConfig({ signatureMode: "strict", publicUrl: "https://bella.example.com" }),
+      goldenStrictConfig(),
       null,
       { resolveIssuerKey: goldenResolver() },
     );
@@ -543,6 +704,7 @@ describe("composePipeline", () => {
   });
 
   it("skipCheapGuards avoids double-billing the rate limiter", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const pipeline = composePipeline(echoAgent(), openCfg({ rateLimit: "1/min" }));
     await pipeline.run(runArgs("a")); // bills the single budget slot
     // A caller that already ran checkCheap inline passes skipCheapGuards —
@@ -554,8 +716,24 @@ describe("composePipeline", () => {
 
   it("checkCheap enforces size + rate without touching the handler", async () => {
     const pipeline = composePipeline(echoAgent(), openCfg({ maxMessageBytes: 4 }));
+    // Called without `!`, as before admit existed: checkCheap stays required
+    // on composePipeline's result (checked by tsc, not vitest).
     const e = await expectReject(() => pipeline.checkCheap(runArgs("toolong")));
     expect(e.reason).toBe("message_too_large");
+  });
+
+  it("skipCheapGuards still verifies the proof, and warns once that it is deprecated", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const pipeline = composePipeline(echoAgent(), goldenStrictConfig({ autoRecall: false }), {
+      resolveIssuerKey: goldenResolver(),
+    });
+    for (const message of ["a", "b"]) {
+      const e = await expectReject(pipeline.run(runArgs(message, { skipCheapGuards: true })));
+      expect(e.reason).toBe("missing_proof");
+    }
+    const deprecations = warn.mock.calls.filter((c) => String(c[0]).includes("skipCheapGuards"));
+    expect(deprecations).toHaveLength(1);
+    expect(String(deprecations[0]![0])).toContain("admit");
   });
 
   it("propagates handler exceptions unswallowed (server sanitizes them)", async () => {
@@ -571,11 +749,7 @@ describe("composePipeline", () => {
   });
 
   it("verifies the golden proof end-to-end in strict mode", async () => {
-    const cfg = new HarnessConfig({
-      signatureMode: "strict",
-      publicUrl: "https://bella.example.com",
-      autoRecall: false,
-    });
+    const cfg = goldenStrictConfig({ autoRecall: false });
     const pipeline = composePipeline(echoAgent(), cfg, { resolveIssuerKey: goldenResolver() });
     const signed = runArgs(VEC.message, {
       ctx: { contextId: "ctx-1", taskId: VEC.task_id },
@@ -596,4 +770,276 @@ describe("composePipeline", () => {
       expect(await pipeline.run(runArgs("hello"))).toBe("invoke:hello");
     },
   );
+});
+
+// --- The proof's shape, checked before any I/O --------------------------------
+//
+// checkShape is what admission runs before verifying anything: a proof that
+// could never verify for this agent is refused there, through the same mode
+// rule and the same 401 text as check() (Python: test_signature_verify.py).
+
+const SHAPE_PUBLIC_URL = "https://agent.example.com";
+const SHAPE_AGENT_DID = "did:web:agent.example.com";
+const SHAPE_ISSUER = "did:web:shape.example.com";
+
+function seededKey(first: number): KeyObject {
+  const seed = Buffer.from(Array.from({ length: 32 }, (_v, i) => first + i));
+  return createPrivateKey({
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function rawPublicKey(privateKey: KeyObject): Buffer {
+  const der = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  return Buffer.from(der.subarray(der.length - 32));
+}
+
+const GJALLAR_KEY = seededKey(0);
+const FORGER_KEY = seededKey(1);
+
+function signedProof(
+  message: string,
+  messageId: string,
+  opts: { key?: KeyObject; agentDid?: string; issuer?: string } = {},
+): Record<string, unknown> {
+  const claims = {
+    nonce: randomUUID(),
+    messageId,
+    agentDid: opts.agentDid ?? SHAPE_AGENT_DID,
+    messageHash: hashContent(message),
+  };
+  const proofValue = Buffer.from(
+    cryptoSign(null, jcsCanonical(claims), opts.key ?? GJALLAR_KEY),
+  ).toString("base64url");
+  return { verificationMethod: `${opts.issuer ?? SHAPE_ISSUER}#key-1`, claims, proofValue };
+}
+
+const shapeGate = (mode: SignatureMode, resolver: IssuerResolver = noKeys) =>
+  new SignatureGate(
+    new HarnessConfig({ signatureMode: mode, publicUrl: SHAPE_PUBLIC_URL, issuerDid: SHAPE_ISSUER }),
+    null,
+    { resolveIssuerKey: resolver },
+  );
+
+type IssuerResolver = () => Promise<Buffer>;
+
+const noKeys: IssuerResolver = async () => {
+  throw new Error("the shape check must do no I/O");
+};
+
+const shapeCtx = (proof: unknown, messageId = "m-1"): GuardContext =>
+  ctx("hi", {
+    meta: proof === undefined ? {} : { invocationProof: proof },
+    ctx: { contextId: "ctx-1", taskId: "t-1", messageId },
+  });
+
+const shaped = (changes: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ...signedProof("hi", "m-1"),
+  ...changes,
+});
+
+const withClaims = (claims: Record<string, unknown>): Record<string, unknown> => {
+  const proof = shaped();
+  return { ...proof, claims: { ...(proof["claims"] as Record<string, unknown>), ...claims } };
+};
+
+const withoutKey = (o: Record<string, unknown>, key: string): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
+
+const BAD_SHAPES: [string, unknown, string][] = [
+  ["a proof that is not an object", "junk", "malformed proof"],
+  ["claims that are not an object", shaped({ claims: "junk" }), "malformed proof"],
+  ["no proofValue", withoutKey(shaped(), "proofValue"), "malformed proof"],
+  ["a proofValue that is not a string", shaped({ proofValue: { v: "x" } }), "malformed proof"],
+  ["another agent's DID", withClaims({ agentDid: "did:web:other-agent.example.com" }), "agentDid mismatch"],
+  [
+    "no agent DID",
+    { ...shaped(), claims: withoutKey(shaped()["claims"] as Record<string, unknown>, "agentDid") },
+    "agentDid mismatch",
+  ],
+  ["another issuer", shaped({ verificationMethod: "did:web:other-issuer.example.com#key-1" }), "issuer mismatch"],
+  [
+    "an issuer that only starts like ours",
+    shaped({ verificationMethod: `${SHAPE_ISSUER}.evil.example.com#key-1` }),
+    "issuer mismatch",
+  ],
+  [
+    "a verificationMethod that is not a string",
+    shaped({ verificationMethod: { id: `${SHAPE_ISSUER}#key-1` } }),
+    "issuer mismatch",
+  ],
+];
+
+describe("SignatureGate.checkShape", () => {
+  it("passes a well-formed proof without any I/O", () => {
+    const gate = shapeGate("strict");
+    expect(gate.checkShape(shapeCtx(shaped()))).toBe(true);
+    // Gjallar has always named its issuer; a proof that names none is left to check().
+    expect(gate.checkShape(shapeCtx(withoutKey(shaped(), "verificationMethod")))).toBe(true);
+    expect(gate.checkShape(shapeCtx(shaped({ verificationMethod: SHAPE_ISSUER })))).toBe(true);
+  });
+
+  it.each(BAD_SHAPES)("refuses a strict proof with %s", async (_label, proof, reason) => {
+    const e = await expectReject(() => shapeGate("strict").checkShape(shapeCtx(proof)));
+    expect([e.httpStatus, e.rpcCode, e.reason]).toEqual([401, -32001, reason]);
+    expect(e.what).toBe(`invocationProof rejected: ${reason}`);
+    expect(e.requestId).toBe("r1");
+  });
+
+  it.each(BAD_SHAPES)("lets warn mode through unverified with %s", (_label, proof, reason) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(shapeGate("warn").checkShape(shapeCtx(proof))).toBe(false);
+    expect(
+      warn.mock.calls.some((c) => String(c[0]).includes(`signature ${reason} (allowed in warn mode) req=r1`)),
+    ).toBe(true);
+  });
+
+  // Python's `not proof`: an empty object or array is no proof, as in pip.
+  it.each([[undefined], [null], [""], [{}], [[]]])("refuses a missing proof (%j) by the mode", async (proof) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const e = await expectReject(() => shapeGate("strict").checkShape(shapeCtx(proof)));
+    expect([e.httpStatus, e.reason, e.what]).toEqual([401, "missing_proof", "request carried no invocationProof"]);
+    expect(shapeGate("warn").checkShape(shapeCtx(proof))).toBe(false);
+    expect(
+      warn.mock.calls.some((c) => String(c[0]).includes("signature missing_proof (allowed in warn mode) req=r1")),
+    ).toBe(true);
+  });
+
+  it("has nothing to verify in open mode", () => {
+    expect(shapeGate("open").checkShape(shapeCtx("junk"))).toBe(false);
+    expect(shapeGate("open").checkShape(shapeCtx(shaped()))).toBe(false);
+  });
+
+  it("names a strict agent with no publicUrl", async () => {
+    const gate = new SignatureGate(new HarnessConfig({ signatureMode: "strict", issuerDid: SHAPE_ISSUER }));
+    const e = await expectReject(() => gate.checkShape(shapeCtx(shaped())));
+    expect([e.httpStatus, e.reason]).toEqual([500, "public_url_required"]);
+  });
+
+  it("is applied by check(), so the gate on its own decides as admission does", async () => {
+    const gate = shapeGate("strict", async () => rawPublicKey(GJALLAR_KEY));
+    expect(await gate.check(shapeCtx(shaped()))).toBe(true);
+    const e = await expectReject(
+      gate.check(shapeCtx(shaped({ verificationMethod: "did:web:other.example.com#key-1" }))),
+    );
+    expect(e.reason).toBe("issuer mismatch");
+  });
+
+  it("reads as any other proof refusal: one definition of the 401 text", async () => {
+    const gate = shapeGate("strict", async () => rawPublicKey(GJALLAR_KEY));
+    const shape = await expectReject(() =>
+      gate.checkShape(shapeCtx(shaped({ verificationMethod: "did:web:other.example.com" }))),
+    );
+    const full = await expectReject(gate.check(shapeCtx(signedProof("hi", "m-1", { key: FORGER_KEY }))));
+    expect(full.reason).toBe("invalid_signature");
+    for (const refusal of [shape, full]) {
+      expect(refusal.what).toBe(`invocationProof rejected: ${refusal.reason}`);
+    }
+    expect(shape.why).toBe(full.why);
+    expect(shape.fix).toBe(full.fix);
+  });
+});
+
+// --- Admission: Size, Rate(unsigned), Signature, Rate(signed) ----------------
+
+describe("composePipeline admission", () => {
+  let seq = 0;
+
+  const admitting = (init: Record<string, unknown>, resolver?: IssuerResolver) =>
+    composePipeline(
+      echoAgent(),
+      new HarnessConfig({
+        publicUrl: SHAPE_PUBLIC_URL,
+        issuerDid: SHAPE_ISSUER,
+        autoRecall: false,
+        taskHealth: null,
+        ...init,
+      }),
+      { resolveIssuerKey: resolver ?? (async () => rawPublicKey(GJALLAR_KEY)) },
+    );
+
+  type ProofOf = (message: string, messageId: string) => Record<string, unknown>;
+
+  /** One call; `proof` is built for the message and a fresh messageId. */
+  const call = (opts: { proof?: ProofOf; isEval?: boolean; message?: string } = {}) => {
+    const message = opts.message ?? "Book a table";
+    const messageId = `m-${(seq += 1)}`;
+    return {
+      message,
+      ctx: { contextId: "c-1", taskId: "t-1", messageId },
+      clientIp: "1.2.3.4",
+      gjallarMeta: opts.proof ? { invocationProof: opts.proof(message, messageId) } : {},
+      requestId: "r-1",
+      isEval: opts.isEval ?? false,
+    };
+  };
+
+  const valid: ProofOf = (m, id) => signedProof(m, id);
+  const forged: ProofOf = (m, id) => signedProof(m, id, { key: FORGER_KEY });
+
+  it("charges a verified call to its kind's bucket", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const p = admitting({ signatureMode: "warn", rateLimit: "1/min" });
+    expect(await p.admit!(call({ proof: valid }))).toBe(true);
+    expect(await bucketOf(() => p.admit!(call({ proof: valid })))).toBe(GJALLAR_TASK_BUCKET);
+    expect(await p.admit!(call({ proof: valid, isEval: true }))).toBe(true);
+    expect(await bucketOf(() => p.admit!(call({ proof: valid, isEval: true })))).toBe(GJALLAR_EVAL_BUCKET);
+    // None of that touched the caller's own address.
+    expect(await p.admit!(call())).toBe(false);
+    expect(await bucketOf(() => p.admit!(call()))).toBe(IP_BUCKET);
+  });
+
+  it("charges a proof that does not verify to the IP bucket before its 401", async () => {
+    const p = admitting({ rateLimit: "2/min" });
+    for (let i = 0; i < 2; i += 1) {
+      const e = await expectReject(p.admit!(call({ proof: forged })));
+      expect([e.httpStatus, e.reason]).toEqual([401, "invalid_signature"]);
+    }
+    expect(await bucketOf(() => p.admit!(call({ proof: forged })))).toBe(IP_BUCKET);
+    expect(await p.admit!(call({ proof: valid }))).toBe(true); // Gjallar's stays open
+  });
+
+  it("charges warn mode's unverified proof to the IP bucket", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const p = admitting({ signatureMode: "warn", rateLimit: "1/min" });
+    expect(await p.admit!(call({ proof: forged }))).toBe(false);
+    expect(await bucketOf(() => p.admit!(call()))).toBe(IP_BUCKET);
+  });
+
+  it("charges every call to the IP bucket in open mode", async () => {
+    const p = admitting({ signatureMode: "open", rateLimit: "1/min" });
+    expect(await p.admit!(call({ proof: valid }))).toBe(false);
+    expect(await bucketOf(() => p.admit!(call({ proof: valid })))).toBe(IP_BUCKET);
+  });
+
+  it("refuses a strict proof of the wrong shape without resolving any key", async () => {
+    const p = admitting({ rateLimit: "2/min" }, noKeys);
+    const otherAgent: ProofOf = (m, id) => signedProof(m, id, { agentDid: "did:web:other-agent.example.com" });
+    for (const [proof, reason] of [
+      [otherAgent, "agentDid mismatch"],
+      [undefined, "missing_proof"],
+    ] as const) {
+      const e = await expectReject(p.admit!(call({ proof })));
+      expect([e.httpStatus, e.reason]).toEqual([401, reason]);
+    }
+    // Both refusals were charged to the caller's IP first.
+    expect(await bucketOf(() => p.admit!(call({ proof: otherAgent })))).toBe(IP_BUCKET);
+  });
+
+  it("checks the size first", async () => {
+    const p = admitting({ maxMessageBytes: 4, rateLimit: "1/min" });
+    const e = await expectReject(p.admit!(call({ proof: valid, message: "too long" })));
+    expect(e.reason).toBe("message_too_large");
+  });
+
+  it("is run by run() itself when given no verdict, and only then", async () => {
+    const p = admitting({ rateLimit: "1/min" });
+    const e = await expectReject(p.run(call()));
+    expect(e.reason).toBe("missing_proof");
+    expect(await p.run(call({ proof: valid }))).toBe("invoke:Book a table");
+    // Given the verdict, run admits nothing again: the bucket is not charged twice.
+    expect(await p.run({ ...call({ proof: valid }), verified: true })).toBe("invoke:Book a table");
+  });
 });

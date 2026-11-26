@@ -24,6 +24,8 @@
 
 import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 
+import { logger } from "./logger.js";
+
 /** Outcome of one verification check. */
 export interface SignatureVerificationResult {
   readonly ok: boolean;
@@ -93,27 +95,31 @@ function decodeBase58btcEd25519(body: string): Buffer {
   return decoded;
 }
 
-/**
- * Pull the first Ed25519VerificationKey2020-style raw key out of a DID doc.
- *
- * Gjallar publishes its DID at `/.well-known/did.json` with a
- * `verificationMethod` array. This helper reaches for the first entry whose
- * `type` contains `Ed25519` and pulls the
- * `publicKeyMultibase` / `publicKeyBase64` / `publicKeyJwk` form.
- *
- * Returns the raw 32-byte Ed25519 public key. Throws on any malformed
- * document so callers can fail fast with a clear message.
- */
-export function extractEd25519KeyFromDid(didDocument: Record<string, unknown>): Buffer {
-  const rawMethods = didDocument["verificationMethod"];
+function checkEd25519KeyLength(key: Buffer): Buffer {
+  if (key.length !== 32) throw new RangeError(`an Ed25519 public key is 32 bytes, not ${key.length}`);
+  return key;
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Yield every Ed25519 verification method's label and raw key, in document
+ * order, or the error that makes its key unusable. Each is decoded only when
+ * it is asked for. A value of the wrong JSON type counts as absent, so an
+ * entry of the wrong shape is never an Ed25519 method. */
+function* ed25519Keys(didDocument: unknown): Generator<readonly [string, Buffer | Error]> {
+  const rawMethods = isJsonObject(didDocument) ? didDocument["verificationMethod"] : undefined;
   const methods: unknown[] = Array.isArray(rawMethods) ? rawMethods : [];
-  for (const entry of methods) {
-    const method = entry as Record<string, unknown>;
-    const typeStr = String(method["type"] ?? "");
-    const jwk = (method["publicKeyJwk"] as Record<string, unknown> | null | undefined) || {};
-    const isEd25519Type = typeStr.includes("Ed25519");
+  for (const [index, method] of methods.entries()) {
+    if (!isJsonObject(method)) continue;
+    const typeStr = method["type"];
+    const jwk = isJsonObject(method["publicKeyJwk"]) ? method["publicKeyJwk"] : {};
+    const isEd25519Type = typeof typeStr === "string" && typeStr.includes("Ed25519");
     const isEd25519Jwk = jwk["kty"] === "OKP" && jwk["crv"] === "Ed25519" && "x" in jwk;
     if (!isEd25519Type && !isEd25519Jwk) continue;
+    const methodId = method["id"];
+    const label = typeof methodId === "string" ? methodId : `verificationMethod[${index}]`;
     // publicKeyMultibase. Gjallar's own did.json (credential_service.
     // get_did_document) emits the spec-compliant "z" (base58btc) form the
     // Ed25519VerificationKey2020 type mandates: base58btc over the raw key
@@ -122,20 +128,75 @@ export function extractEd25519KeyFromDid(didDocument: Record<string, unknown>): 
     // (base64url) form is still accepted for did.json documents Gjallar
     // served before the Seam-B fix (see gjallar-api COORDINATION.md).
     const multibase = method["publicKeyMultibase"];
-    if (typeof multibase === "string" && multibase.startsWith("u")) {
-      return b64DecodeTolerant(multibase.slice(1));
+    let key: Buffer;
+    try {
+      if (typeof multibase === "string" && multibase.startsWith("u")) {
+        key = b64DecodeTolerant(multibase.slice(1));
+      } else if (typeof multibase === "string" && multibase.startsWith("z")) {
+        key = decodeBase58btcEd25519(multibase.slice(1));
+      } else if (typeof method["publicKeyBase64"] === "string") {
+        key = b64DecodeTolerant(method["publicKeyBase64"] as string);
+      } else if (isEd25519Jwk) {
+        const x = jwk["x"];
+        if (typeof x !== "string") throw new Error("the publicKeyJwk x is not a string");
+        key = b64DecodeTolerant(x);
+      } else {
+        continue;
+      }
+      key = checkEd25519KeyLength(key);
+    } catch (exc) {
+      yield [label, exc instanceof Error ? exc : new Error(String(exc))];
+      continue;
     }
-    if (typeof multibase === "string" && multibase.startsWith("z")) {
-      return decodeBase58btcEd25519(multibase.slice(1));
-    }
-    if (typeof method["publicKeyBase64"] === "string") {
-      return b64DecodeTolerant(method["publicKeyBase64"] as string);
-    }
-    if (isEd25519Jwk) {
-      return b64DecodeTolerant(String(jwk["x"]));
-    }
+    yield [label, key];
   }
-  throw new Error("DID document has no Ed25519 verification method");
+}
+
+/**
+ * Every usable Ed25519 raw key in a DID doc, in document order.
+ *
+ * Gjallar rotates its signing key by publishing the old key and the new one
+ * side by side, so an agent trusts every key its did.json lists, looking at
+ * the first `MAX_ISSUER_KEYS`. One whose key does not decode to 32 bytes is
+ * skipped with a warning: the keys beside it stay trusted, so one bad entry
+ * can neither take the issuer offline nor stop a later proof from failing for
+ * a reason that re-fetches did.json. Throws when the document has no Ed25519
+ * key, or the first entry's error when none is usable.
+ */
+export function extractEd25519KeysFromDid(didDocument: Record<string, unknown>): Buffer[] {
+  const keys: Buffer[] = [];
+  const unusable: (readonly [string, Error])[] = [];
+  let seen = 0;
+  for (const [label, key] of ed25519Keys(didDocument)) {
+    if (key instanceof Error) unusable.push([label, key]);
+    else keys.push(key);
+    seen += 1;
+    if (seen === MAX_ISSUER_KEYS) break;
+  }
+  if (keys.length === 0) {
+    throw unusable[0]?.[1] ?? new Error("DID document has no Ed25519 verification method");
+  }
+  for (const [label, exc] of unusable) {
+    logger.warning(`Skipping the Ed25519 key ${label} in the DID document: ${exc.message}`);
+  }
+  return keys;
+}
+
+/**
+ * Pull the first Ed25519VerificationKey2020-style raw key out of a DID doc.
+ *
+ * Gjallar publishes its DID at `/.well-known/did.json` with a
+ * `verificationMethod` array. This helper reaches for the first entry whose
+ * `type` contains `Ed25519` and pulls the
+ * `publicKeyMultibase` / `publicKeyBase64` / `publicKeyJwk` form. The
+ * signature gate trusts every such key (`extractEd25519KeysFromDid`); this
+ * one returns the first of them.
+ *
+ * Returns the raw 32-byte Ed25519 public key. Throws when the document has no
+ * usable key so callers can fail fast with a clear message.
+ */
+export function extractEd25519KeyFromDid(didDocument: Record<string, unknown>): Buffer {
+  return extractEd25519KeysFromDid(didDocument)[0]!;
 }
 
 // ===========================================================================
@@ -260,10 +321,22 @@ export function didWebFromUrl(url: string): string {
 // Issuer key resolution — cached, negative-cached, single-flight.
 // ===========================================================================
 
-type CacheEntry = { readonly key: Buffer; readonly at: number };
+// Gjallar's signing keys, during a rotation as at any other time: every
+// Ed25519 key in its did.json is trusted (at most MAX_ISSUER_KEYS), and a proof
+// refused for one of REFRESH_REASONS makes the gate re-fetch did.json, at most
+// once per ISSUER_REFRESH_MIN_INTERVAL_S per issuer. Without the re-fetch an
+// agent would refuse Gjallar's new key for up to DID_TTL_S after a rotation.
+export const MAX_ISSUER_KEYS = 8;
+export const ISSUER_REFRESH_MIN_INTERVAL_S = 30;
+export const REFRESH_REASONS: ReadonlySet<string> = new Set(["invalid_signature", "untrusted_issuer_key"]);
 
-const DID_CACHE = new Map<string, CacheEntry>();
+type CacheEntry = { readonly keys: readonly Buffer[]; readonly at: number };
+
+const ISSUER_KEY_CACHE = new Map<string, CacheEntry>();
 const DID_FAIL_CACHE = new Map<string, number>();
+// When each issuer's did.json was last fetched (or primed), whether the fetch
+// worked or not: the refresh interval counts from here.
+const DID_LAST_FETCH = new Map<string, number>();
 const DID_TTL_S = 3600;
 const DID_FAIL_TTL_S = 30;
 const DID_MAX_BYTES = 64 * 1024;
@@ -273,24 +346,32 @@ const DID_MAX_BYTES = 64 * 1024;
 // One in-flight promise per issuerDid (an agent configures exactly one);
 // cache hits never touch it. (Python uses per-issuer threading.Locks; in
 // Node's single-threaded event loop a shared promise is the equivalent.)
-const DID_INFLIGHT = new Map<string, Promise<Buffer>>();
+const DID_INFLIGHT = new Map<string, Promise<readonly Buffer[]>>();
+const DID_REFRESHING = new Map<string, Promise<readonly Buffer[]>>();
 
 /** Injectable DID-document fetch (hermetic tests inject this). */
 export type DidFetch = (url: string) => unknown | Promise<unknown>;
+
+/** Options for resolving, refreshing and priming the issuer's keys. */
+export interface IssuerKeyOptions {
+  readonly fetchImpl?: DidFetch;
+  /** Monotonic seconds; `performance.now() / 1000` when omitted. */
+  readonly clock?: () => number;
+}
 
 /** Monotonic clock in seconds, mirroring Python's `time.monotonic`. */
 const monotonicSeconds = (): number => performance.now() / 1000;
 
 /**
- * Probe both DID caches: return the positively-cached key, throw on a fresh
+ * Probe both DID caches: return the positively-cached keys, throw on a fresh
  * negative-cache entry, or return null when a real fetch is needed. Shared by
- * resolveIssuerKey's fast path and its in-flight re-check, so the two can
+ * resolveIssuerKeys's fast path and its in-flight re-check, so the two can
  * never drift apart.
  */
-function cachedIssuerKey(issuerDid: string, now: number): Buffer | null {
-  const cached = DID_CACHE.get(issuerDid);
+function cachedIssuerKeys(issuerDid: string, now: number): readonly Buffer[] | null {
+  const cached = ISSUER_KEY_CACHE.get(issuerDid);
   if (cached && now - cached.at < DID_TTL_S) {
-    return cached.key;
+    return cached.keys;
   }
   const failedAt = DID_FAIL_CACHE.get(issuerDid);
   if (failedAt !== undefined && now - failedAt < DID_FAIL_TTL_S) {
@@ -312,51 +393,139 @@ async function defaultDidFetch(url: string): Promise<unknown> {
   return JSON.parse(raw.toString("utf-8")) as unknown;
 }
 
+async function fetchIssuerKeys(issuerDid: string, fetchImpl: DidFetch): Promise<Buffer[]> {
+  const doc = await fetchImpl(didWebToUrl(issuerDid));
+  return extractEd25519KeysFromDid(doc as Record<string, unknown>);
+}
+
+/** Run `flight` as the one in-flight promise for `issuerDid` in `inflight`. */
+function singleFlight(
+  inflight: Map<string, Promise<readonly Buffer[]>>,
+  issuerDid: string,
+  flight: Promise<readonly Buffer[]>,
+): Promise<readonly Buffer[]> {
+  inflight.set(issuerDid, flight);
+  // Cleanup on settle, with rejection explicitly handled so a failed flight
+  // never surfaces as an unhandled rejection (callers get it via `return`).
+  void flight.then(
+    () => inflight.delete(issuerDid),
+    () => inflight.delete(issuerDid),
+  );
+  return flight;
+}
+
 /**
- * Resolve Gjallar's canonical Ed25519 public key from its DID document.
+ * Resolve every Ed25519 key in Gjallar's DID document, in document order.
  *
  * Positively cached with a TTL. Failures are **negatively** cached for a short
  * window so a slow/down issuer is fetched at most once per interval instead of
  * blocking every inbound call (an availability DoS). `fetchImpl` is injectable
  * for tests.
  */
-export async function resolveIssuerKey(
-  issuerDid: string,
-  opts: { fetchImpl?: DidFetch; clock?: () => number } = {},
-): Promise<Buffer> {
+export async function resolveIssuerKeys(issuerDid: string, opts: IssuerKeyOptions = {}): Promise<readonly Buffer[]> {
   const clock = opts.clock ?? monotonicSeconds;
   const fetchImpl = opts.fetchImpl ?? defaultDidFetch;
-  const cached = cachedIssuerKey(issuerDid, clock());
+  const cached = cachedIssuerKeys(issuerDid, clock());
   if (cached !== null) return cached;
   const existing = DID_INFLIGHT.get(issuerDid);
   if (existing !== undefined) return existing;
-  const flight = (async (): Promise<Buffer> => {
+  const flight = (async (): Promise<readonly Buffer[]> => {
     // Double-checked: another caller may have resolved (or negative-cached)
     // this issuer while this promise was being scheduled — re-read both caches
     // so a cold-cache stampede collapses to ONE network fetch instead of one
     // 5s fetch per concurrent handler invocation.
     const now = clock();
-    const again = cachedIssuerKey(issuerDid, now);
+    const again = cachedIssuerKeys(issuerDid, now);
     if (again !== null) return again;
     try {
-      const doc = await fetchImpl(didWebToUrl(issuerDid));
-      const key = extractEd25519KeyFromDid(doc as Record<string, unknown>);
-      DID_CACHE.set(issuerDid, { key, at: now });
+      const keys = await fetchIssuerKeys(issuerDid, fetchImpl);
+      ISSUER_KEY_CACHE.set(issuerDid, { keys, at: now });
       DID_FAIL_CACHE.delete(issuerDid);
-      return key;
+      DID_LAST_FETCH.set(issuerDid, now);
+      return keys;
     } catch (exc) {
       DID_FAIL_CACHE.set(issuerDid, now);
+      DID_LAST_FETCH.set(issuerDid, now);
       throw exc;
     }
   })();
-  DID_INFLIGHT.set(issuerDid, flight);
-  // Cleanup on settle, with rejection explicitly handled so a failed flight
-  // never surfaces as an unhandled rejection (callers get it via `return`).
-  void flight.then(
-    () => DID_INFLIGHT.delete(issuerDid),
-    () => DID_INFLIGHT.delete(issuerDid),
-  );
-  return flight;
+  return singleFlight(DID_INFLIGHT, issuerDid, flight);
+}
+
+/**
+ * Resolve Gjallar's first Ed25519 public key from its DID document: the
+ * single-key form of `resolveIssuerKeys`, sharing its caches.
+ */
+export async function resolveIssuerKey(issuerDid: string, opts: IssuerKeyOptions = {}): Promise<Buffer> {
+  return (await resolveIssuerKeys(issuerDid, opts))[0]!;
+}
+
+/**
+ * Re-fetch Gjallar's DID document after a proof failed for a key reason.
+ *
+ * Resolves to the keys trusted afterwards. The document is fetched at most
+ * once per `ISSUER_REFRESH_MIN_INTERVAL_S` per issuer, counted from its last
+ * fetch or prime. While a fetch for the issuer is in flight, a refresh
+ * resolves to the keys already trusted instead of waiting for it, so a flood
+ * of forged proofs never queues on one and concurrent refreshes collapse into
+ * one fetch. A failed refresh keeps the keys already trusted
+ * and is not negative-cached; it still counts toward the interval. An issuer
+ * the cache does not hold (its keys came from somewhere else) is never
+ * fetched, and the result is empty.
+ */
+export async function refreshIssuerKeys(issuerDid: string, opts: IssuerKeyOptions = {}): Promise<readonly Buffer[]> {
+  const clock = opts.clock ?? monotonicSeconds;
+  const fetchImpl = opts.fetchImpl ?? defaultDidFetch;
+  const cached = ISSUER_KEY_CACHE.get(issuerDid);
+  if (cached === undefined) return [];
+  const last = DID_LAST_FETCH.get(issuerDid);
+  if (last !== undefined && clock() - last < ISSUER_REFRESH_MIN_INTERVAL_S) return cached.keys;
+  // A fetch for this issuer is in flight: answer from the keys already
+  // trusted rather than hold the request until it lands.
+  if (DID_REFRESHING.has(issuerDid) || DID_INFLIGHT.has(issuerDid)) return cached.keys;
+  const flight = (async (): Promise<readonly Buffer[]> => {
+    const now = clock();
+    try {
+      const keys = await fetchIssuerKeys(issuerDid, fetchImpl);
+      ISSUER_KEY_CACHE.set(issuerDid, { keys, at: now });
+      return keys;
+    } catch (exc) {
+      logger.warning(
+        `Could not refresh the keys of ${issuerDid} (${exc instanceof Error ? exc.name : typeof exc}); ` +
+          "keeping the keys already trusted.",
+      );
+      return ISSUER_KEY_CACHE.get(issuerDid)?.keys ?? cached.keys;
+    } finally {
+      DID_LAST_FETCH.set(issuerDid, now);
+    }
+  })();
+  return singleFlight(DID_REFRESHING, issuerDid, flight);
+}
+
+/**
+ * Trust `keys` for `issuerDid` as if its did.json had just been fetched.
+ *
+ * A public seam for tests and operations: a hermetic test, or an agent that
+ * must start without reaching did.json, primes the keys instead. They stay
+ * trusted for the usual cache TTL and are refreshed as fetched keys are.
+ * Throws TypeError or RangeError for keys that could never verify a proof.
+ */
+export function primeIssuerKeys(
+  issuerDid: string,
+  keys: readonly Uint8Array[],
+  opts: { readonly clock?: () => number } = {},
+): void {
+  for (const key of keys) {
+    if (!(key instanceof Uint8Array)) throw new TypeError("issuer keys must be bytes");
+    checkEd25519KeyLength(Buffer.from(key));
+  }
+  if (keys.length < 1 || keys.length > MAX_ISSUER_KEYS) {
+    throw new RangeError(`prime between 1 and ${MAX_ISSUER_KEYS} issuer keys, not ${keys.length}`);
+  }
+  const now = (opts.clock ?? monotonicSeconds)();
+  ISSUER_KEY_CACHE.set(issuerDid, { keys: keys.map((k) => Buffer.from(k)), at: now });
+  DID_FAIL_CACHE.delete(issuerDid);
+  DID_LAST_FETCH.set(issuerDid, now);
 }
 
 // ===========================================================================
@@ -380,7 +549,10 @@ export interface VerifyInvocationProofOptions {
   /** The call's `message.messageId` — what a 1.0 first send's proof binds. */
   readonly messageId?: string | null;
   readonly agentDid: string;
-  readonly resolvedKey: Uint8Array;
+  /** A trusted issuer key; `resolvedKeys` adds more. At least one is required. */
+  readonly resolvedKey?: Uint8Array;
+  /** Every key the issuer's did.json lists (Gjallar's key rotation). */
+  readonly resolvedKeys?: readonly Uint8Array[];
   readonly seenNonces: NonceStoreLike;
 }
 
@@ -401,16 +573,17 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Verify an inbound `invocationProof` OFFLINE against Gjallar's CANONICAL key.
+ * Verify an inbound `invocationProof` OFFLINE against Gjallar's CANONICAL keys.
  *
  * SECURITY: this deliberately does NOT mirror gjallar-api's own
  * `verify_invocation_proof`, which trusts the embedded `publicKeyBase64`
  * (safe only for verifying one's own receipts). For an external agent that is
  * a forgery hole — an attacker self-signs with their own key and embeds it.
- * Here the signature is verified against `resolvedKey` (fetched from the
- * issuer's did.json), and any embedded key must EQUAL it. Then the proof is
- * bound to this exact call via messageHash / agentDid and its binding claims,
- * and replayed nonces are rejected.
+ * Here the signature is verified against the trusted keys (fetched from the
+ * issuer's did.json: `resolvedKey` and every one of `resolvedKeys`), and any
+ * embedded key must EQUAL one of them, which alone then checks the signature.
+ * Then the proof is bound to this exact call via messageHash / agentDid and
+ * its binding claims, and replayed nonces are rejected.
  *
  * Binding claims: a legacy proof binds `taskId`; a 1.0 proof binds
  * `messageId`, plus `taskId` on a continuation — a 1.0 first send carries no
@@ -422,7 +595,14 @@ export function verifyInvocationProof(
   opts: VerifyInvocationProofOptions,
 ): SignatureVerificationResult {
   // Python gates on `_HAS_CRYPTO` here; node:crypto always has Ed25519 — N/A.
-  const { message, taskId, messageId, agentDid, resolvedKey, seenNonces } = opts;
+  const { message, taskId, messageId, agentDid, seenNonces } = opts;
+  let trusted: readonly Uint8Array[] = [
+    ...(opts.resolvedKey === undefined ? [] : [opts.resolvedKey]),
+    ...(opts.resolvedKeys ?? []),
+  ];
+  if (trusted.length === 0) {
+    throw new TypeError("verifyInvocationProof needs resolvedKey or resolvedKeys");
+  }
 
   const claims = proof["claims"];
   const sigB64 = proof["proofValue"];
@@ -432,28 +612,37 @@ export function verifyInvocationProof(
 
   const embedded = proof["publicKeyBase64"];
   if (embedded) {
+    let embeddedKey: Buffer;
     try {
-      if (
-        typeof embedded !== "string" ||
-        !b64DecodeTolerant(embedded).equals(Buffer.from(resolvedKey))
-      ) {
-        return fail("untrusted_issuer_key");
-      }
+      if (typeof embedded !== "string") return fail("untrusted_issuer_key");
+      embeddedKey = b64DecodeTolerant(embedded);
     } catch {
       return fail("untrusted_issuer_key");
     }
+    if (!trusted.some((key) => embeddedKey.equals(Buffer.from(key)))) {
+      return fail("untrusted_issuer_key");
+    }
+    trusted = [embeddedKey];
   }
 
   try {
     if (typeof sigB64 !== "string") {
       throw new TypeError("proofValue must be a string");
     }
-    const keyObject = createPublicKey({
-      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(resolvedKey)]),
-      format: "der",
-      type: "spki",
-    });
-    const valid = cryptoVerify(null, jcsCanonical(claims), keyObject, b64DecodeTolerant(sigB64));
+    const signature = b64DecodeTolerant(sigB64);
+    const signed = jcsCanonical(claims);
+    const valid = trusted.some((key) =>
+      cryptoVerify(
+        null,
+        signed,
+        createPublicKey({
+          key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(key)]),
+          format: "der",
+          type: "spki",
+        }),
+        signature,
+      ),
+    );
     if (!valid) {
       return fail("invalid_signature");
     }

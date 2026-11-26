@@ -70,18 +70,19 @@ This does not impose universal `strict: true` on other providers.
 | `capabilities.ts` | `capabilities.py` | `CapabilitySpec`, `Action` (adds `scopes`), `normalizeCapabilities()` → card array; in every branch a capability's `tags` keep only the string members of an array, blank ones included, and anything that is not an array is no tags, as in Python. The registry builds each capability's embedding text with `", ".join(tags)`, where one non-string raises and silently drops every per-capability embedding the agent has (until 0.31.0 each tag was stringified here, so `null` became the tag `"null"`). A `description` is kept when Python's truthiness keeps it (`pyTruthy`: an empty list or object is none), as Python's `if c.get("description")` does. `Probe`/`Assertion`/`CapabilityState` removed in 0.20.0; `Price` never shipped |
 | `agent.ts` | `agent.py` | `GjallarAgent` (getCard, getA2ACard, handleInvoke, handleEvalInvoke, createApp), `stableAgentId(name)` = UUIDv5(DNS-namespace, `gjallar:${name}`) |
 | `a2aCard.ts` | `a2a_card.py` | (0.31.0) Gjallar Card Profile v1: `buildA2ACard(card)` (pure; the standard A2A 1.0 AgentCard for a `getCard()` result), `a2aCardProblems(card)` (verify's validator, Python's wording word for word), `CARD_EXTENSION_URI`, `A2A_CARD_PATH`, and the `A2ACard` types. Pinned with Python by `../tests/fixtures/a2a_card_hotel.json` — see "A2A card" below |
-| `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeyFromDid`, `resolveIssuerKey` (TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `verifyInvocationProof` |
+| `signing.ts` | `signing.py` | `jcsCanonical`, `hashContent` (`sha256:<hex>` over utf-8), `didWebToUrl`, `didWebFromUrl`, `extractEd25519KeysFromDid` (every usable Ed25519 key in document order, at most `MAX_ISSUER_KEYS` = 8; an entry that does not decode to 32 bytes is skipped with a warning) and `extractEd25519KeyFromDid` (the first), `resolveIssuerKeys` / `resolveIssuerKey` (one cache; TTL 3600s, negative-cache 30s, single-flight, 64KB body cap, 5s timeout), `refreshIssuerKeys` (re-fetch on a `REFRESH_REASONS` failure, at most once per `ISSUER_REFRESH_MIN_INTERVAL_S` = 30 s per issuer, checked before any flight starts; answers from the trusted keys while a fetch is in flight; a failed refresh keeps them and is not negative-cached), `primeIssuerKeys` (the public test and ops seam: 1 to 8 keys of 32 bytes, else `TypeError` / `RangeError` where Python raises `TypeError` / `ValueError`), `verifyInvocationProof` (`resolvedKey` and/or `resolvedKeys`). Pinned with Python by `../tests/vectors/issuer_keys.json` |
 | `harness/config.ts` | `harness/__init__.py` | `HarnessConfig` + defaults + **eager validation** (rate spec grammar incl. `day`; absolute http(s) publicUrl), `parseRate`. |
-| `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` |
-| `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (client-IP sliding window, LRU-bounded 10_000 keys), `InputGuard`, `OutputGuard` |
-| `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log), `NonceCache` (TTL, bounded, `addIfAbsent`) |
-| `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{checkCheap(...), run(..., {skipCheapGuards})}`; order Size→Rate→Signature→Input→handler→Output; auto-recall injection (skip for eval, best-effort); task health: a tripped agent's question is answered after the signature gate and before input validators, recall and the handler, and every task's outcome is recorded |
+| `harness/errors.ts` | `harness/errors.py` | `HarnessReject {httpStatus, rpcCode, reason, what, why, fix, requestId}` (the SDK's guards only); `AgentRefusal {reason, what, why, fix, requestId}` (`AgentRefusal.of(reject, requestId)`: a `HarnessReject` the agent's own code threw, minus its status and code) and `EmptyReply`, neither extending `HarnessReject`; `AGENT_REFUSAL_RPC_CODE` (-32000), `EMPTY_REPLY_CLASS` (`"EmptyReply"`) |
+| `harness/guards.ts` | `harness/guards.py` | `SizeLimitGuard`, `RateLimitGuard` (sliding window per bucket: `check(ctx, bucket = IP_BUCKET)`, keys `ip:<addr>`, `gjallar:task`, `gjallar:eval`, each at `rateLimit`, LRU-bounded 10_000 keys), `RateLimited` (the 429, a `HarnessReject` carrying `bucket`), `IP_BUCKET` / `GJALLAR_TASK_BUCKET` / `GJALLAR_EVAL_BUCKET`, `InputGuard`, `OutputGuard` (throws `EmptyReply` when the filtered, capped reply is made only of `BLANK_CHARACTERS`, Python's 29 `str.isspace` code points spelled out; pinned by `../tests/vectors/blank_replies.json`) |
+| `harness/signature.ts` | `harness/signature.py` | `SignatureGate` (modes open/warn/strict/auto; auto = strict iff publicUrl set else warn + one-time log; `checkShape` (no I/O: proof and claims objects, a non-empty string `proofValue`, our own `agentDid`, the configured issuer in `verificationMethod`) then `check` (keys, signature, one refresh on a key failure); `issuerKeys()` for the consent receipt; an injected `resolveIssuerKey` is trusted as the only key and never refreshed), `NonceCache` (TTL, bounded, `addIfAbsent`) |
+| `harness/pipeline.ts` | `compose()` in `harness/__init__.py` | `composePipeline(agent, cfg)` → `{admit(args), run({...args, verified}), checkCheap(...)}` (Python: `screen`, `verify`, `admit`, `run(verified=...)`); order Size→Rate(unsigned)→Signature→Rate(signed)→Input→handler→Output; `admit` charges a verified call to Gjallar's bucket for its kind (`isEval` picks `gjallar:eval`) and every other call, a refused proof first, to its IP's; `run` admits the call itself when `verified` is omitted; `checkCheap` and `skipCheapGuards` are deprecated (see Accepted deviations); auto-recall injection (skip for eval, best-effort); a `HarnessReject` from the agent's own code (input validators through output filters, the eval handler too) is rethrown as `AgentRefusal`; task health: a tripped agent's question is answered after the signature gate and before input validators, recall and the handler, and every task's outcome is recorded, every throw from the agent's own code a failure |
 | `harness/taskHealth.ts` | `harness/task_health.py` | (0.31.0) `TaskHealth` (eager validation; the messages name Python's snake_case fields, byte for byte), the pure rules `statusAt` / `afterFailure` / `afterSuccess` over a frozen `HealthState`, `TaskHealthMonitor` (Python adds a lock: its handlers run on a thread pool), `answerWhileTripped`, `RecentTasksFailed`, `TRIPPED_VERDICT`. Pinned with Python by `../tests/vectors/task_health.json` |
-| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent-card.json` (0.31.0; `getA2ACard` with the same base URL and prefix; 405 for any other method, like the gjallar card; `/.well-known/agent.json` stays 404), POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); cheap guards run BEFORE acquiring a slot. |
+| `harness/floors.ts` | `harness/floors.py` | `networkFloorProblems(cfg)` (pure: one line per limit below its network floor, body then message then rate; `null` never falls short), `NETWORK_FLOOR_RATE_PER_MIN` (60; a window of `w` seconds must admit `60 * max(60, w) / 60` calls), `NETWORK_FLOOR_MESSAGE_BYTES` (262_144), `NETWORK_FLOOR_BODY_BYTES` (1_048_576). The lines are byte-identical with Python's, pinned by `../tests/vectors/network_floors.json` |
+| `server.ts` | `server.py` | `createGjallarApp(agent)` → `{ handler: http.RequestListener, listen(port, host) }`. Routes: GET `/.well-known/gjallar.json`, GET `/.well-known/agent-card.json` (0.31.0; `getA2ACard` with the same base URL and prefix; 405 for any other method, like the gjallar card; `/.well-known/agent.json` stays 404), POST `/a2a` (JSON-RPC `SendMessage` / `GetTask` / `CancelTask` and their legacy names, the name choosing the dialect of the answer; unknown method → `-32601`; also the flat direct `{message}` shape). Body cap BEFORE parse (`maxBodyBytes`). Handler concurrency bounded by a semaphore (`GJALLAR_HANDLER_CONCURRENCY`, default 64, warn on typo'd values, unset silent), and a question `evalLlm` answers by a second one of the same size (see "Concurrency model"); `pipeline.admit` (size, signature, rate) runs BEFORE acquiring a slot, and a pipeline without `admit` is admitted by `run` inside it. `AgentRefusal` → 200 / -32000 with `data`, `EmptyReply` → 200 / -32000 `Internal handler error (EmptyReply)` (500 in the direct shape); a `RateLimited` adds `data.bucket`. `createGjallarApp` logs each `networkFloorProblems` line once at warning; it never refuses. |
 | `simple.ts` | `simple.py` | `serve(opts)`, `buildAgent(opts)`, `defineAgent(opts)` — same options incl. `publicUrl`, `evalLlm`, `harness`, `signatureMode`, `rateLimit`, `maxMessageBytes`; `$PORT` env resolution with the friendly non-integer error; startup banner |
 | `evaluation.ts` | `evaluation.py` | (0.30.0) `evalLlmFrom(ask, capabilities, {systemPrompt})`, `verdictFromReply`, `declineVerdict`, `isSelfEvaluation`, `evaluationTask`, `InvalidVerdict`, `EVALUATION_UNAVAILABLE`, `DEFAULT_EVALUATION_PROMPT` at the root; `PROBE_HEADER`, `TASK_START`, `TASK_END`, `NO_TASK`, `MAX_REPLY_CHARS` in the module. `ask` may answer at once or with a promise (any thenable), which is awaited, and the evaluator always returns a promise. The verdict is Python's `json.dumps` output byte for byte (key order, `", "`/`": "`, `ensure_ascii`, `1.0`), and the prompt and protocol strings are pinned against `evaluation.py` by `tests/evaluation.test.ts` |
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations), and `parseJsonWithinDepth` (`JSON.parse` with the same 1000-level cap, counted before parsing; reads the `/a2a` body and a model's `ask_for_detail` arguments) |
-| `consent.ts` | `consent.py` | Action consent (gjallar-api `docs/design/specs/2026-10-06-action-consent-receipts.md`): `validateProposal` (returns a frozen copy; Python's check order and `ProposalError.reason` strings word for word; a string holding a Cc, Cf, Cs, Zl or Zp character is refused with "a string with a control or invisible character", the rule the api and web apply too), `proposalCanonical` / `proposalAct` (`sha256:` over `jcsCanonical`), `consentField`, `verifyReceipt(consent, {issuerKey, issuerDid, agentDid, taskId, now?})` (signature over the claim bytes as received; Python's `ReceiptRejected` reason codes and check order), `redeemReceipt(rdm, compact)` (https, or http on a loopback host; 5 s; no redirects; at most 4 KB of answer read, a cap Python's httpx call does not have; Python's log lines; `REDEEM_STATUSES` is Python's seven). Pinned with Python and the api by `../tests/vectors/consent_receipt.json` |
+| `consent.ts` | `consent.py` | Action consent (gjallar-api `docs/design/specs/2026-10-06-action-consent-receipts.md`): `validateProposal` (returns a frozen copy; Python's check order and `ProposalError.reason` strings word for word; a string holding a Cc, Cf, Cs, Zl or Zp character is refused with "a string with a control or invisible character", the rule the api and web apply too), `proposalCanonical` / `proposalAct` (`sha256:` over `jcsCanonical`), `consentField`, `verifyReceipt(consent, {issuerKey?, issuerKeys?, issuerDid, agentDid, taskId, now?})` (any trusted key may have signed; none at all is `bad_issuer_key`) (signature over the claim bytes as received; Python's `ReceiptRejected` reason codes and check order), `redeemReceipt(rdm, compact)` (https, or http on a loopback host; 5 s; no redirects; at most 4 KB of answer read, a cap Python's httpx call does not have; Python's log lines; `REDEEM_STATUSES` is Python's seven). Pinned with Python and the api by `../tests/vectors/consent_receipt.json` |
 | `guard.ts` | `guard.py` | `guardedTool(spec, fn)` (Python `@guarded`), `idempotencyKey()`, the nine tool-result strings (byte-identical, pinned by `tests/guard.test.ts` and `tests/test_guard.py`). The per-request record (`runWithInvocation`, opened by server.ts for both request shapes) and the gate's verdict (`runWithSignatureVerdict`, Python `_admit`) live in AsyncLocalStorage; needs a guarded tool raises go into needs.ts' recording, the same one `ask_for_detail` writes. After a redeem the tool runs on a frozen arguments object rebuilt from the approved proposal, never the caller's live one; a redeem status outside `REDEEM_STATUSES` is logged as `other` |
 | `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks, `verify-a2a-card.ts` is `_verify_a2a_card.py`'s A2A discovery card check (0.31.0), and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`, and `card-choice.ts` is `_card_choice.py`'s rule for which card publish submits and verify's footer names (0.32.0); shared helpers in `cli-shared.ts` |
@@ -229,9 +230,22 @@ build since the 1.0 migration sends `1.0` with the legacy name):
   than re-deriving it.
 - Handler exception → sanitized: log full error server-side, wire gets the
   error **class name only** (read server.py for the exact envelope per route).
-- HarnessReject → RPC error `{code: rpcCode, message: what, data:{reason, what,
-  why, fix, request_id}}` with HTTP status = httpStatus; direct shape →
-  `{error: what, reason, why, fix, request_id}` with the HTTP status.
+- HarnessReject (the SDK's guards only) → RPC error `{code: rpcCode, message:
+  what, data:{reason, what, why, fix, request_id}}` with HTTP status =
+  httpStatus; direct shape → `{error: what, reason, why, fix, request_id}`
+  with the HTTP status. A `RateLimited` (429 / -32003) adds `bucket` to `data`
+  (and to the flat body): `ip`, `gjallar:task` or `gjallar:eval`.
+- AgentRefusal (a `HarnessReject` the agent's own code threw) → HTTP 200,
+  `{code: -32000, message: what, data:{reason, what, why, fix, request_id}}`,
+  never the author's status or code; direct shape → the same flat body with
+  HTTP 500. Logged as `agent refused <method> | req=... reason=...
+  intent=...`.
+- EmptyReply → HTTP 200, `{code: -32000, message: "Internal handler error
+  (EmptyReply)"}` with no `data`; direct shape → HTTP 500 `{error: "Internal
+  handler error (EmptyReply)"}`. A `NeedInput` is never checked for blankness.
+- So only the guards emit 401/413/429 and -32001..-32003, save -32001 "Task
+  not found" on `GetTask`/`CancelTask`. `../tests/vectors/agent_outcomes.json`
+  pins every stage and dialect.
 
 ### HarnessConfig defaults (harness/__init__.py)
 `maxBodyBytes 1_048_576, maxMessageBytes 262_144, rateLimit "60/min",
@@ -243,6 +257,20 @@ Eager validation: rate units {sec, second, min, minute, hour,
 day} → error naming grammar on anything else / non-positive / malformed count;
 publicUrl must be absolute http(s) with a hostname; each taskHealth field as
 `../tests/vectors/task_health.json` pins it.
+
+The network floors (`harness/floors.ts`) are not defaults but the least a
+limit may be without refusing Gjallar: 60 calls in any 60 seconds, a 262_144
+byte message, a 1_048_576 byte body. Every default meets them. A config below
+one is served as configured, with one warning line per limit from
+`createGjallarApp`, worded exactly as Python's.
+
+Guard order: Size → Rate(unsigned) → Signature → Rate(signed) → Input →
+handler → Output. Size runs first; then the proof's shape (`checkShape`, no
+I/O); a call with nothing left to verify is charged to its IP's bucket, one
+with a proof is verified and charged to Gjallar's bucket for its kind if it
+verified, else to its IP's. A proof the gate refuses is charged to the IP's
+bucket before the 401 is thrown, so once that bucket is drained the answer is
+429.
 
 `gjallarNotice` (`notice.ts`) is read the same way: `null` is unset, which the
 simple entrypoints read as `true` (the SDK's `GJALLAR_NOTICE`) and `GjallarAgent`
@@ -290,7 +318,23 @@ Self-evaluation skips both automatic recall and missing-input instructions.
   only when a proof was actually verified; false in open mode and for a call
   warn mode let through; accept/reject behaviour is unchanged. Guarded tools
   act only on true, and only then is `metadata.gjallar.consent` verified,
-  with the gate's own issuer-key resolver (`SignatureGate.issuerKey()`).
+  with the gate's own issuer keys (`SignatureGate.issuerKeys()`).
+- Issuer keys: every Ed25519 `verificationMethod` key in did.json is trusted,
+  in document order, at most 8; an embedded `publicKeyBase64` must equal one
+  of them (`untrusted_issuer_key` otherwise). A proof failing with
+  `invalid_signature` or `untrusted_issuer_key` makes the gate call
+  `refreshIssuerKeys` and, when the keys changed, verify the same proof once
+  more (a key failure is refused before the nonce is recorded). Pinned by
+  `../tests/vectors/issuer_keys.json`.
+- Shape check (`checkShape`, before any key lookup, cheap enough to run
+  before a call waits for anything): a proof that is not an object, claims
+  that are not an object or a `proofValue` that is not a non-empty string →
+  `malformed proof`; claims whose `agentDid` is not ours → `agentDid
+  mismatch`; a `verificationMethod` that is not a string or names another
+  issuer before `#` → `issuer mismatch` (a proof naming none is left to the
+  signature). A proof Python reads as false (`{}`, `[]`, `""`) is
+  `missing_proof` (`pyTruthy`). Some 401 reasons changed with it; see
+  Accepted deviations.
 - Gate mode rules, strict preflights (publicUrl required; crypto always
   available in Node so the `crypto_missing` branch is not applicable — note it
   in a comment), warn-mode one-time "signatures NOT enforced" log: copy from
@@ -318,7 +362,7 @@ Self-evaluation skips both automatic recall and missing-input instructions.
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30; an answer's `values` 2026-10-08)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30; an answer's `values` 2026-10-08; no agent self-exemption 2026-11-21)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -668,7 +712,11 @@ These are intentional and do not affect conformant Gjallar traffic:
   differs, not the directory it writes; Python disagrees with itself on the
   second, and no CI runs on Windows.
 
-- **Task health counts every thrown value but `HarnessReject`.** Python also
+- **Task health counts every thrown value.** Everything the agent's own code
+  throws on a task counts, from the first input validator to the last output
+  filter, a `HarnessReject` (thrown on as `AgentRefusal`) and an `EmptyReply`
+  included; only the SDK's guards, which run before the task path, and
+  Gjallar's question are left out, in both SDKs. Python also
   leaves out a `BaseException` that is not an `Exception` —
   `KeyboardInterrupt`, `SystemExit`, `asyncio.CancelledError` — which is how
   Python cancels work from outside. The SDK never cancels a JavaScript
@@ -680,6 +728,67 @@ These are intentional and do not affect conformant Gjallar traffic:
   `null` with a `TypeError` naming `null` where Python's names `None`. A
   JavaScript number cannot tell `3.0` from `3`, so Python accepts an integral
   float for the integer fields too.
+
+- **npm keeps `checkCheap` and `skipCheapGuards`, deprecated; pip dropped
+  `check_cheap` and `skip_cheap_guards` with no alias.** Admission is now
+  `admit` (Size, Rate(unsigned), Signature, Rate(signed)), and `run` takes its
+  verdict as `verified`. In npm `HarnessPipeline` is an exported interface and
+  `GjallarAgent.harnessPipeline` a public field, so an operator can supply a
+  pipeline or call `composePipeline(...).checkCheap` / `run({skipCheapGuards})`
+  themselves; removing them would break that code at compile time. So
+  `checkCheap` stays (the size guard and an IP charge for every call, signed
+  or not), `skipCheapGuards: true` still skips size and rate in `run` and
+  still verifies the proof, warning once per pipeline that a verified call is
+  then not charged to Gjallar's bucket, and `admit` is optional on
+  `HarnessPipeline`: without it the server leaves admission to
+  `run({verified: undefined})`, inside the handler slot. Python's pipeline is
+  the private `_Pipeline` behind `agent._pipeline()`, which nothing outside
+  the SDK can supply or reach, so it keeps no alias. Both are recorded in the
+  changelog.
+
+- **Python verifies a proof in slots of its own; Node verifies it before the
+  semaphore.** Python runs `screen` (size, the proof's shape, the IP charge)
+  inline on the event loop, then `verify` (the did.json fetch may block) in a
+  worker thread under a third limiter sized like the task slots, never a
+  task's slot; Python splits `admit` into `screen` and `verify` for that.
+  Node's `admit` is one async call: the fetch is an `await`, which holds
+  nothing, so it runs before the semaphore with no slots. Either way a flood,
+  a junk proof or a verified call over Gjallar's budget is answered without
+  waiting behind running tasks. The test for it is mirrored
+  (`test_server_concurrency.py`, `server.test.ts`).
+
+- **A blank reply is spelled out here, `str.isspace` in Python.** `OutputGuard`
+  throws `EmptyReply` when the reply is made only of `BLANK_CHARACTERS`, an
+  explicit string of Python's 29 `str.isspace` code points, because
+  JavaScript's `\s` misses U+001C..U+001F and U+0085 and counts U+FEFF.
+  Python calls `str.isspace` and has no named constant, so `BLANK_CHARACTERS`
+  is a module export of `harness/guards.ts` and not a root export.
+  `../tests/vectors/blank_replies.json` pins both to the same 29.
+
+- **The proof's shape check changed some 401 reasons, in both SDKs.** It runs
+  before any key lookup (see "Signature verification"), so a proof that used
+  to fail on its signature or a later check now fails on its shape: claims
+  naming another agent are `agentDid mismatch` where the signature, an
+  `incomplete_claims:*` or `messageHash mismatch` was the reason before; a
+  `verificationMethod` naming another issuer is the new `issuer mismatch`
+  where it was `invalid_signature` (and now makes no did.json re-fetch). The
+  member is not signed, so a Gjallar-signed proof whose `verificationMethod`
+  was changed used to verify and is now refused; Gjallar sends
+  `did:web:<issuer_domain>#key-1`, so only an agent whose `issuer_did` is not
+  Gjallar's DID is affected. A
+  `proofValue` that is not a string is `malformed proof` where Python said
+  `verify error: ...`. Two old drifts closed with it: Python answered a proof
+  that is not an object (a non-empty string or list) with `-32000 "Internal
+  handler error (AttributeError)"` (500 in the direct shape), now a 401
+  `malformed proof` as Node already did; Node
+  answered an empty `{}` proof `malformed proof`, now `missing_proof` as
+  Python already did. The status (401) and code (-32001) are unchanged, and
+  Gjallar's classifier counts a 401 by its own checks whatever `data.reason`
+  says. `../tests/vectors/agent_outcomes.json` pins the reasons.
+
+- **`primeIssuerKeys` throws `RangeError` for a count outside 1 to 8.**
+  Python raises `ValueError`, and `TypeError` for a key that is not bytes in
+  both; a key of the wrong length is an `Error` here, a `ValueError` there.
 
 - **The credentials file is the same JSON, not the same bytes.** Both SDKs
   write `credentials.json` with the same five keys in the same order,
@@ -709,10 +818,13 @@ These are intentional and do not affect conformant Gjallar traffic:
 ### Concurrency model (server.py port note)
 Python bounds a threadpool; Node is a single-threaded event loop, so the
 semaphore bounds **concurrent in-flight handler invocations** (async
-handlers). Cheap guards (size/rate) run inline BEFORE semaphore acquisition so
-floods are shed while all slots are busy — same observable behavior as
-Python's `check_cheap`-before-limiter. Sync (blocking) JS handlers block the
-loop — document it, don't fight it.
+handlers). Admission (`pipeline.admit`: size, signature, rate) runs BEFORE
+semaphore acquisition so floods, junk proofs and a verified call over
+Gjallar's budget are answered while all slots are busy — the same observable
+behaviour as Python's `screen` inline plus `verify` in its own slots (see
+Accepted deviations). A pipeline without `admit` is admitted by `run`, inside
+the slot. Sync (blocking) JS handlers block the loop — document it, don't
+fight it.
 
 **Self-evaluation never waits for a task.** Gjallar allows about 20 s for its
 "can you do this?" question; a task can run for a minute. Whatever answers the
@@ -801,4 +913,10 @@ Python (`stableAgentId("X")` === Python `_stable_agent_id("X")`).
   (same golden vector as Python) end-to-end.
 - `tests/taskHealth.test.ts` MUST replay `../tests/vectors/task_health.json`
   (the same scenarios, validation messages and decline bytes as Python).
+- `tests/server.test.ts` MUST replay `../tests/vectors/agent_outcomes.json`
+  (every stage and dialect: status, error envelope, `data.bucket`, whether
+  task health counts it), `tests/harness.test.ts` `blank_replies.json` and
+  the bucket names, `tests/signing.test.ts` `issuer_keys.json`, and
+  `tests/networkFloors.test.ts` `network_floors.json`, as the Python suites
+  named in `../tests/vectors/README.md` do.
 - Cross-language checks live in `scripts/` (run against the Python side).

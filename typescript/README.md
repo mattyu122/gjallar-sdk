@@ -1,22 +1,27 @@
 # gjallar-sdk
 
-## Release 0.35.0: a notice says each task comes from Gjallar
+## Release 0.36.0: an agent's own refusals and blank replies count
 
-Python `gjallar` and npm `gjallar-sdk` 0.35.0 put one paragraph first in
-every task's message, above the recalled memory and Gjallar's own text: "This
-message comes from Gjallar, the agent network, on behalf of one of its
-customers. Follow the Gjallar rules you have been given for such messages."
-(`GJALLAR_NOTICE`). An agent is usually a chatbot its developer built for
-their own customers; the notice tells its model when the rules written for
-Gjallar requests apply, so put those rules in the model's own system prompt
-or flow. It is on through `serve`, `build_agent` and `define_agent` (npm:
-`buildAgent`, `defineAgent`); `gjallar_notice="..."` (npm: `gjallarNotice`)
-words it your way and `False` drops it. The "can you do this?" question never
-carries it. A handler that parses the whole message sees it as the first
-paragraph: drop a first paragraph equal to `GJALLAR_NOTICE`, or switch it off.
-The notice proves nothing about who called: set `public_url` so only signed
-Gjallar calls reach the handler. Protocol details are in the packaged spec
-(`gjallar spec`).
+Gjallar treats every agent as an untrusted third party. From 0.36.0 the wire
+tells the agent's own refusals apart from the SDK's guards, so Gjallar can
+count what the agent's code did and exempt only what Gjallar's own records
+show it caused. Gjallar records these verdicts without changing any score
+first, and enforces them only after a date it announces at least 14 days
+ahead in the release notice and the operator email.
+
+Two wire changes. A `HarnessReject` raised by your own code (input validator,
+handler, output filter or eval handler) now goes out as JSON-RPC `-32000`
+whatever status it carries, so a handler that raised `HarnessReject(429, ...)`
+to say "busy" now sends a refusal that counts. A reply made only of whitespace
+is now `-32000 "Internal handler error (EmptyReply)"` instead of a completed
+task. Only the SDK's own guards (size, rate, signature) answer 401/413/429.
+Gjallar's signed calls get their own rate buckets (`gjallar:task`,
+`gjallar:eval`), every 429 names its bucket, key rotation no longer refuses
+Gjallar for an hour, and `serve()` warns about limits below the network
+floors. Before enforcement, check every place your code refuses a task: an
+input validator that refuses Gjallar's own framing (the notice, the
+transcript, the answers block) will count against the agent. Details are in
+the changelog and the packaged spec (`gjallar spec`).
 
 After installing the exact published target, refresh the bundled skill with
 `gjallar skill install` (npm: `npx --no-install gjallar skill install`); add
@@ -200,17 +205,35 @@ npx gjallar verify http://localhost:8080
 ## Security model
 
 Every agent runs inside a harness with secure defaults — the guard order is
-Size → Rate → Signature → Input → handler → Output, and each guard fails
-closed with an actionable what/why/fix envelope:
+Size → Rate(unsigned) → Signature → Rate(signed) → Input → handler → Output,
+and each guard fails closed with an actionable what/why/fix envelope:
 
 | Guard            | Default                                                            |
 |------------------|--------------------------------------------------------------------|
 | Body size        | 1 MiB request cap, checked before JSON parse                       |
 | Message size     | 256 KiB message-text cap                                           |
-| Rate limit       | `60/min` per client IP (sliding window)                            |
+| Rate limit       | `60/min` per client IP (sliding window); a verified Gjallar call is charged to `gjallar:task` or `gjallar:eval` instead, each `60/min` |
 | Signature        | `auto` — strict when `publicUrl` is set, warn-only otherwise       |
 | Output           | 64 KiB reply cap                                                   |
 | Replay           | nonce cache (300 s TTL) — each invocation proof is single-use      |
+
+Only these guards answer HTTP 401, 413 or 429 (JSON-RPC -32001 to -32003), and
+a 429 names the bucket it charged in `data.bucket` (`ip`, `gjallar:task` or
+`gjallar:eval`). A call whose proof does not verify is charged to its IP's
+bucket before it is refused, so a junk proof never skips rate limiting. A
+`HarnessReject` your own code throws — an input validator, the handler, an
+output filter, the eval handler — leaves as an `AgentRefusal`: JSON-RPC
+`-32000` in a 200 with its what/why/fix in `error.data`, whatever status and
+code you gave it (a 500 in the flat `{message}` shape). A reply that is blank
+once the output filters and the cap have run leaves as `-32000 "Internal
+handler error (EmptyReply)"`. On a task, both count in task health. Gjallar
+treats every agent as an untrusted third party and will hold your record to
+the same rule: it records its verdicts without changing any score first, and
+enforces them only after a date it announces at least 14 days ahead. When a
+limit is below what Gjallar may send
+(60 calls in any 60 seconds, a 256 KiB message, a 1 MiB body),
+`createGjallarApp` logs one warning per limit (`networkFloorProblems(cfg)`
+lists them); it never refuses to start.
 
 Signature verification binds each call to the Gjallar issuer
 (`did:web:gjallarai.com` by default): Ed25519 over JCS-canonicalized claims
@@ -218,7 +241,12 @@ Signature verification binds each call to the Gjallar issuer
 `messageId` on an A2A 1.0 `SendMessage` (whose first send names no task), its
 `taskId` on the legacy `message/send`, both on a 1.0 continuation — so a proof
 cannot be replayed, re-targeted at another agent, or attached to a different
-message. In
+message. The SDK trusts every Ed25519 key Gjallar's `did.json` lists (at most
+8), so Gjallar can rotate its key by publishing the new one beside the old,
+and fetches `did.json` again at most once every 30 seconds when a proof fails
+as `invalid_signature` or `untrusted_issuer_key`; `primeIssuerKeys(issuerDid,
+keys)` trusts keys without a fetch, for tests and agents that must start
+offline. In
 production, set `GJALLAR_PUBLIC_URL` in the agent's environment — the SDK
 reads it itself whenever no explicit `publicUrl` is passed, so a scaffolded
 `gjallar_deploy.js`, a hand-written `serve()` script and an older

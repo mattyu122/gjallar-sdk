@@ -115,8 +115,8 @@ export interface SignatureVerdictInit {
   readonly issuerDid: string;
   /** This agent's own DID (from its public URL). */
   readonly agentDid: string;
-  /** The gate's issuer-key resolver. */
-  readonly issuerKey: () => Promise<Uint8Array>;
+  /** The gate's issuer-key resolver: every key Gjallar's did.json lists. */
+  readonly issuerKeys: () => Promise<readonly Uint8Array[]>;
 }
 
 /**
@@ -149,7 +149,7 @@ async function acceptedReceipt(verdict: SignatureVerdictInit, taskId: string): P
   if (!verdict.verified || consent == null) return null;
   try {
     const result = verifyReceipt(consent, {
-      issuerKey: await verdict.issuerKey(),
+      issuerKeys: await verdict.issuerKeys(),
       issuerDid: verdict.issuerDid,
       agentDid: verdict.agentDid,
       taskId,
