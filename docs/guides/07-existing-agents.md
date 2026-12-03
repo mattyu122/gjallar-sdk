@@ -218,10 +218,12 @@ async def handler(message: str, ctx) -> str:
 | `ctx.context_id` | the A2A `contextId` — **stable across every turn** of a conversation |
 | `ctx.task_id` | per-invocation id |
 
-There is **no `ctx.memory`**. You do not need one: Gjallar bundles
-conversation history *into the message text* before it reaches you, as
-"Our conversation so far" with one `Customer:` / `You:` / `Gjallar:` line per
-message. Handlers stay stateless. Use `ctx.context_id` as a
+There is **no `ctx.memory`**. You do not need one: Gjallar puts what it and
+your agent said earlier in the conversation *into the message text* before it
+reaches you, as "What we said before", with a `Gjallar:` line for each request
+it sent you and a `You:` line for each answer you gave. The customer's own
+chat with Gjallar is not included; what you need from it is written into the
+request. Handlers stay stateless. Use `ctx.context_id` as a
 cache key if you want per-conversation caching of your own.
 
 ### Claude Agent SDK: a customer's message is text, not input to Claude Code
@@ -234,8 +236,8 @@ tool is involved, so `tools=[]` does not stop it — and a message starting with
 loads the Claude Code settings of whatever machine it runs on: the hooks, MCP
 servers and `CLAUDE.md` in that machine's `~/.claude` run and speak on every
 customer's task. The message is not only the customer's own words either:
-Gjallar puts the conversation history into it, so text quoted from anyone in
-the conversation arrives the same way.
+Gjallar puts its earlier requests to you and your answers into it, so text
+from earlier in the conversation arrives the same way.
 
 The generated handler runs every task on a copy of your options with two
 defaults added; a value you set yourself wins:

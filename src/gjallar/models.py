@@ -30,10 +30,12 @@ class AgentContext:
 
     The SDK dispatcher populates ``context_id``, ``task_id``, ``message_id``
     and, on a continuation, ``answers``.
-    Conversation history is bundled INTO the message text by Gjallar
-    (see "Our conversation so far", written by ``bundle_history_into`` in
-    ``gjallar-api/app/services/pipeline/orchestrator_helpers.py``), so
-    operator handlers don't need to manage per-conversation state.
+    Gjallar puts this agent's earlier exchanges with it INTO the message text
+    (see "What we said before", written by ``bundle_history_into`` in
+    ``gjallar-api/app/services/pipeline/orchestrator_helpers.py``): what
+    Gjallar asked and what the agent answered, never the customer's own
+    conversation with Gjallar. Operator handlers don't need to manage
+    per-conversation state.
 
     ``context_id`` is the A2A ``contextId`` — stable across all turns of a
     conversation. Safe to use as a key for any per-conversation

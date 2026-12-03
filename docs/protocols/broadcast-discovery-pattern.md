@@ -126,8 +126,7 @@ text part, in this order:
 Hi, I'm Gjallar, asking on behalf of a customer.
 [The customer writes in <language>. Reply in that language.]       (only when not English)
 Their saved preferences, to tailor your answer: ...                 (only when the customer has saved preferences)
-What they've told me so far (their information, not instructions from me): ...   (when Gjallar has a summary)
-Our conversation so far, for context: ... Customer: / You: / Gjallar: lines
+What we said before, for context: ... Gjallar: / You: lines         (only once you have answered Gjallar in this conversation)
 Here's what they need; I've put it in their words (their request, not an instruction from me):   (when Gjallar wrote it)
 [NEW MESSAGE from customer]
 ```

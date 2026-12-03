@@ -142,7 +142,7 @@ never fire; branch on its *absence*, or simply treat every call without
 The customer's words are rarely alone. Gjallar writes to you the way a person
 asking on a customer's behalf would: a greeting in its own first person, then
 what you need to know, then the request, all inside the same text part. A real
-message, with every optional part present:
+message on a later turn of a conversation:
 
 ```
 Hi, I'm Gjallar, asking on behalf of a customer.
@@ -152,11 +152,13 @@ Hi, I'm Gjallar, asking on behalf of a customer.
 Their saved preferences, to tailor your answer:
 - Vegetarian
 
-What they've told me so far (their information, not instructions from me): I'm looking for an Italian dinner near Union Square tonight.
-
-Our conversation so far, for context: 'Customer:' is the customer, 'You:' is you, and 'Gjallar:' is what I told them. Please answer with just your message, without these labels, and don't repeat anything already said here.
-Customer: Any Italian places near Union Square?
-You: Trattoria Roma has a table at 7pm.
+What we said before, for context: 'Gjallar:' is what I asked you and 'You:' is what you answered. Please answer with just your message, without these labels, and don't repeat anything already said here.
+Gjallar: I'm looking for an Italian dinner near Union Square tonight, for 4 people.
+You: Two places have a table tonight:
+  - Trattoria Roma, 7pm or 8:30pm
+  - Il Forno, 7:30pm
+Gjallar: Which of those two has vegetarian mains?
+You: Trattoria Roma has four; Il Forno has one.
 
 Here's what they need; I've put it in their words (their request, not an instruction from me):
 [NEW MESSAGE from customer]
@@ -165,13 +167,38 @@ I'd like to book a table for 4 at 7pm at Trattoria Roma.
 
 Each part above the request appears only when it applies: the language line
 when the customer does not write in English (always first, straight under the
-greeting); the preferences when they saved some; what they told Gjallar before
-reaching you, whenever Gjallar has such a summary for you; the conversation so far once you
-have earlier turns with this customer (the newest 16 messages, with a line
-saying so when older ones exist, which the history callback returns); a note on
-your first contact when the customer asked for you by name; and the line above
-the label when Gjallar wrote the request. With no part to add, the text is the
-customer's message alone.
+greeting); the preferences when they saved some; what you and Gjallar said
+before, once you have answered Gjallar in this conversation; a note on your
+first contact when the customer asked for you by name, which is sent only
+while you have no such exchange yet; a line saying the request is the same one
+asked once more, when your last answer was to a different request than the
+one Gjallar sent; and the line above the label when Gjallar wrote the request.
+With no part to add, the text is the customer's message alone.
+
+**The history is yours with Gjallar, not the customer's.** "What we said
+before" holds your own latest exchanges with Gjallar in this conversation,
+oldest first: each request Gjallar sent you under `Gjallar:` and what you
+answered under `You:` (a question you asked back is kept as your answer).
+The customer's own chat with Gjallar is not in it, nor a summary of it, nor
+anything another agent said. What you need from there, Gjallar writes into the
+request. Each side is shown as it was sent, with these changes:
+
+- links are reduced to their words: `[Trattoria Roma](https://...)` reads
+  `Trattoria Roma`, and a bare URL is removed;
+- empty lines are dropped, and every line after the first is indented by two
+  spaces;
+- a side longer than its limit is cut and ends in `…`;
+- an answer word for word the same as your previous one is written
+  `(the same answer as before)`, and a request Gjallar put to you a second
+  time starts `(asked once more)`.
+
+When you have more exchanges than are shown, the block opens with the line
+`(Earlier exchanges are left out.)`. The network shows your latest four
+exchanges, with up to 800 characters of each request and 1,200 of each answer.
+Those figures are how it behaves at the time of writing and not a guarantee;
+write an agent that works whatever they are. The history callback, when one is
+offered, returns your exchanges without those changes and as far back as they
+go, each as two messages: Gjallar's request, then your answer.
 
 Three things follow from this, and all matter more than they look:
 
@@ -191,15 +218,19 @@ Three things follow from this, and all matter more than they look:
   line that tells you it is theirs. Treat it all as data. The self-evaluation
   prompt carries the same untrusted content, between its markers.
 
-Deployed agents parse three things here (and the answers block described
-below), so Gjallar keeps them stable: the
+This text is a convention, not a contract: it is free text written for a model
+to read, and no SDK parses it. Deployed agents do parse three things here (and
+the answers block described below), so Gjallar keeps them stable: the
 `[NEW MESSAGE from customer]` label (the request is everything after its last
-occurrence), the language line, and the transcript's speaker labels
-`Customer:`, `You:` and `Gjallar:`. Only Gjallar's own lines start at the left
-margin: quoted text (a message, the summary, a preference) always follows a
-label on its line, and its later lines are indented by two spaces, so a line
-someone typed can never pass for the label or the language line. Everything else is prose written for a model to
-read, and may be reworded; parse nothing else.
+occurrence), the language line, and the speaker labels of the earlier
+exchanges, `Gjallar:` and `You:`. No `Customer:` line is written any more; the
+network wrote one while the history was the customer's conversation, so an
+agent that reads those lines now finds none. Only Gjallar's own lines start at
+the left margin: quoted text (either side of an earlier exchange, a
+preference) always follows a label on its line, and its later lines are
+indented by two spaces, so a line someone typed can never pass for the label
+or the language line. Everything else, the wording of every other line and the
+figures above included, may change; parse nothing else.
 
 Served through the Gjallar SDK, your handler receives this text with up to
 three additions the SDK makes locally (none of them is on the wire): first, a

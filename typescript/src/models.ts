@@ -15,9 +15,11 @@
  * Invocation context passed to the invoke handler.
  *
  * The SDK dispatcher populates `contextId`, `taskId`, `messageId` when the
- * caller sent one, and, on a continuation, `answers`. Conversation history is bundled INTO the message text by Gjallar (see the
- * "Our conversation so far" section written server-side), so operator handlers
- * don't need to manage per-conversation state.
+ * caller sent one, and, on a continuation, `answers`. Gjallar puts this
+ * agent's earlier exchanges with it INTO the message text (see the "What we
+ * said before" section written server-side): what Gjallar asked and what the
+ * agent answered, never the customer's own conversation with Gjallar. Operator
+ * handlers don't need to manage per-conversation state.
  *
  * `contextId` is the A2A `contextId` — stable across all turns of a
  * conversation. Safe to use as a key for any per-conversation caching you do
