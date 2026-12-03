@@ -1,9 +1,10 @@
 # Conversation history as a model tool (2026-11-17, unreleased)
 
 `read_current_conversation_history`: an agent's model can read its stored
-exchanges with Gjallar in the current conversation. Local work in the worktree
-`.claude/worktrees/history-tool` (branch `history-fetch-tool`). Not committed,
-not released; versions are not bumped (that is the release step).
+exchanges with Gjallar in the current conversation. Committed as df17065 and
+merged into main on 2026-12-04 (the branch `history-fetch-tool` and its worktree
+are removed). Not released, and its version is not chosen: main is 0.36.0,
+which the owner decided (2026-11-26) is the accountability change alone.
 
 - [x] Read history.py, tool_formats.py, server.py and the TypeScript twins.
 - [x] Tests first for the executor: scope, positions, budgets, failures.
@@ -29,12 +30,13 @@ not released; versions are not bumped (that is the release step).
 
 - No wire change. `history.fetch()` is unchanged; `_set_callback` now returns
   a pair, which only `server.py` and the tests hold.
-- Still open: bump both versions, date the CHANGELOG section, write
-  `releases/0.36.0.json` and run the release skill. Each needs its own request.
-- Found, not fixed here: `GJALLAR-spec.md` (three copies) still describes the
-  older transcript ("Our conversation so far", `Customer:` lines, the newest
-  16 messages); the network now sends "What we said before" with `Gjallar:` /
-  `You:` and the latest four exchanges. `_loops.py` says
+- Still open: the owner decides which version carries the tool (0.36.0 is
+  taken: `releases/0.36.0.json` is the accountability change's notice and does
+  not name the tool). Then date the CHANGELOG "Unreleased" section, write that
+  version's release notice and run the release skill. Each needs its own request.
+- Found then, fixed since: `GJALLAR-spec.md` (three copies) described the
+  older transcript; main 74e2fc1 rewrote them to what the network sends.
+  Found, not fixed here: `_loops.py` says
   `run_coroutine_threadsafe` does not carry the caller's context; on CPython
   3.12 it does.
 
