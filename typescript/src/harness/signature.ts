@@ -23,9 +23,16 @@
  */
 
 import type { GuardContext, HarnessConfig } from "./config.js";
+import { pyTruthy } from "../cli-shared.js";
 import { logger } from "../logger.js";
 import { HarnessReject } from "./errors.js";
-import { didWebFromUrl, resolveIssuerKey, verifyInvocationProof } from "../signing.js";
+import {
+  REFRESH_REASONS,
+  didWebFromUrl,
+  refreshIssuerKeys,
+  resolveIssuerKeys,
+  verifyInvocationProof,
+} from "../signing.js";
 
 /** Monotonic clock in seconds, mirroring Python's `time.monotonic`. */
 const monotonicSeconds = (): number => performance.now() / 1000;
@@ -124,11 +131,15 @@ export class NonceCache {
 }
 
 /** Injectable issuer-key resolution (the test seam mirroring Python's
- * monkeypatch of `gjallar.signing.resolve_issuer_key`). */
+ * monkeypatch of `gjallar.signing.resolve_issuer_keys`). The gate trusts
+ * exactly the key it returns and never refreshes it. */
 export type IssuerKeyResolver = (issuerDid: string) => Uint8Array | Promise<Uint8Array>;
 
 export interface SignatureGateDeps {
   resolveIssuerKey?: IssuerKeyResolver;
+  /** Monotonic seconds for the issuer-key caches (their TTLs and the
+   * refresh interval); `performance.now() / 1000` when omitted. */
+  readonly clock?: () => number;
 }
 
 export class SignatureGate {
@@ -136,14 +147,16 @@ export class SignatureGate {
   /** Kept for parity with the Python constructor; unused by the gate itself. */
   private readonly agent: unknown;
   private readonly nonces: NonceCache;
-  private readonly resolveKey: IssuerKeyResolver;
+  private readonly injectedResolver: IssuerKeyResolver | undefined;
+  private readonly clock: (() => number) | undefined;
   private warnedUnenforced = false;
 
   constructor(cfg: HarnessConfig, agent: unknown = null, deps: SignatureGateDeps = {}) {
     this.cfg = cfg;
     this.agent = agent;
     this.nonces = new NonceCache({ ttlS: cfg.nonceCacheTtlS });
-    this.resolveKey = deps.resolveIssuerKey ?? ((did) => resolveIssuerKey(did));
+    this.injectedResolver = deps.resolveIssuerKey;
+    this.clock = deps.clock;
   }
 
   private mode(): string {
@@ -171,19 +184,40 @@ export class SignatureGate {
     return didWebFromUrl(this.cfg.publicUrl || "");
   }
 
-  /** The issuer's key, through the same resolver the gate checks proofs with
-   * (the consent receipt is verified with it; see guard.ts). */
+  /** Every key the gate trusts for the issuer, through the same resolver it
+   * checks proofs with (the consent receipt is verified with them; see
+   * guard.ts). */
+  async issuerKeys(): Promise<readonly Uint8Array[]> {
+    if (this.injectedResolver !== undefined) return [await this.injectedResolver(this.cfg.issuerDid)];
+    return resolveIssuerKeys(this.cfg.issuerDid, { clock: this.clock });
+  }
+
+  /** The first of `issuerKeys()`. */
   async issuerKey(): Promise<Uint8Array> {
-    return this.resolveKey(this.cfg.issuerDid);
+    return (await this.issuerKeys())[0]!;
+  }
+
+  /** The keys trusted after re-fetching the issuer's did.json; empty for an
+   * injected resolver, which is never refreshed. */
+  private async refreshedKeys(): Promise<readonly Uint8Array[]> {
+    if (this.injectedResolver !== undefined) return [];
+    return refreshIssuerKeys(this.cfg.issuerDid, { clock: this.clock });
   }
 
   /**
-   * Verify the call's invocation proof per the mode. Throws HarnessReject
-   * where the mode refuses the call; otherwise returns the verdict: true only
-   * when a proof was actually verified (never in open mode, nor for a call
-   * warn mode let through unverified). Guarded tools act only on true.
+   * The part of `check` that needs no I/O, cheap enough to run before a call
+   * waits for anything: true when the call carries a proof still to be
+   * verified.
+   *
+   * False when nothing is left to verify: open mode, or warn mode letting
+   * through a call whose proof is missing or could never verify for this
+   * agent. Strict mode refuses those, as `check` does. A proof could never
+   * verify when it or its claims are not objects, its proofValue is not a
+   * non-empty string, its claims name another agent's DID, or its verificationMethod names an
+   * issuer other than the configured one (a proof that names none is left to
+   * the signature).
    */
-  async check(ctx: GuardContext): Promise<boolean> {
+  checkShape(ctx: GuardContext): boolean {
     const mode = this.mode();
     if (mode === "open") return false;
 
@@ -206,8 +240,9 @@ export class SignatureGate {
     }
 
     const proof = (ctx.gjallarMeta ?? {})["invocationProof"];
-    if (!proof) {
-      this.failOrWarn(
+    // Python's `not proof`: an empty object or array is no proof either.
+    if (!pyTruthy(proof)) {
+      return this.failOrWarn(
         mode,
         "missing_proof",
         "request carried no invocationProof",
@@ -215,15 +250,43 @@ export class SignatureGate {
         "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'",
         ctx,
       );
-      return false;
     }
+    const problem = this.shapeProblem(proof);
+    if (problem !== null) return this.rejectProof(mode, problem, ctx);
+    return true;
+  }
 
-    let key: Uint8Array;
+  /** Why `proof` could never verify for this agent, or null. */
+  private shapeProblem(proof: unknown): string | null {
+    if (!isPlainObject(proof)) return "malformed proof";
+    const claims = proof["claims"];
+    const signature = proof["proofValue"];
+    if (!isPlainObject(claims) || typeof signature !== "string" || !signature) return "malformed proof";
+    if (claims["agentDid"] !== this.agentDid()) return "agentDid mismatch";
+    const method = proof["verificationMethod"];
+    if (method != null && (typeof method !== "string" || method.split("#", 1)[0] !== this.cfg.issuerDid)) {
+      return "issuer mismatch";
+    }
+    return null;
+  }
+
+  /**
+   * Verify the call's invocation proof per the mode. Throws HarnessReject
+   * where the mode refuses the call; otherwise returns the verdict: true only
+   * when a proof was actually verified (never in open mode, nor for a call
+   * warn mode let through unverified). Guarded tools act only on true.
+   */
+  async check(ctx: GuardContext): Promise<boolean> {
+    if (!this.checkShape(ctx)) return false;
+    const mode = this.mode();
+    const proof = ctx.gjallarMeta["invocationProof"] as Record<string, unknown>;
+
+    let keys: readonly Uint8Array[];
     try {
-      key = await this.resolveKey(this.cfg.issuerDid);
+      keys = await this.issuerKeys();
     } catch (exc) {
       // strict must fail closed
-      this.failOrWarn(
+      return this.failOrWarn(
         mode,
         "issuer_unresolved",
         `could not resolve issuer key for ${this.cfg.issuerDid}: ${
@@ -233,35 +296,46 @@ export class SignatureGate {
         "check network access to the issuer DID, or set signature_mode='warn'",
         ctx,
       );
-      return false;
     }
 
     // The call's ids, which the proof's binding claims must equal: taskId
     // (legacy proofs, and 1.0 continuations) and messageId (1.0 proofs).
     const taskId = ctx.agentContext?.taskId ?? "";
     const messageId = ctx.agentContext?.messageId ?? "";
-    const res = verifyInvocationProof(proof as Record<string, unknown>, {
-      message: ctx.message,
-      taskId,
-      messageId,
-      agentDid: this.agentDid(),
-      resolvedKey: key,
-      seenNonces: this.nonces,
-    });
-    if (!res.ok) {
-      this.failOrWarn(
-        mode,
-        res.reason || "invalid_signature",
-        `invocationProof rejected: ${res.reason}`,
-        "an attacker could self-sign with their own key, or replay a captured proof",
-        "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
-        ctx,
-      );
-      return false;
+    const verify = (trusted: readonly Uint8Array[]) =>
+      verifyInvocationProof(proof, {
+        message: ctx.message,
+        taskId,
+        messageId,
+        agentDid: this.agentDid(),
+        resolvedKeys: trusted,
+        seenNonces: this.nonces,
+      });
+    let res = verify(keys);
+    if (!res.ok && REFRESH_REASONS.has(res.reason ?? "")) {
+      // Gjallar may have rotated its key since did.json was cached. A key
+      // failure is refused before the nonce is recorded, so the same proof
+      // can be checked again against the refreshed keys.
+      const fresh = await this.refreshedKeys();
+      if (fresh.length > 0 && !sameKeys(fresh, keys)) res = verify(fresh);
     }
+    if (!res.ok) return this.rejectProof(mode, res.reason || "invalid_signature", ctx);
     return true;
   }
 
+  /** A proof that failed a check, by the mode: refused, or let through (false). */
+  private rejectProof(mode: string, reason: string, ctx: GuardContext): boolean {
+    return this.failOrWarn(
+      mode,
+      reason,
+      `invocationProof rejected: ${reason}`,
+      "an attacker could self-sign with their own key, or replay a captured proof",
+      "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'",
+      ctx,
+    );
+  }
+
+  /** Throws the 401 in strict mode; logs and returns false in warn mode. */
   private failOrWarn(
     mode: string,
     reason: string,
@@ -269,10 +343,10 @@ export class SignatureGate {
     why: string,
     fix: string,
     ctx: GuardContext,
-  ): void {
+  ): false {
     if (mode === "warn") {
       logger.warning(`signature ${reason} (allowed in warn mode) req=${ctx.requestId}`);
-      return;
+      return false;
     }
     throw new HarnessReject({
       httpStatus: 401,
@@ -284,4 +358,12 @@ export class SignatureGate {
       requestId: ctx.requestId,
     });
   }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function sameKeys(a: readonly Uint8Array[], b: readonly Uint8Array[]): boolean {
+  return a.length === b.length && a.every((key, i) => Buffer.from(key).equals(Buffer.from(b[i]!)));
 }

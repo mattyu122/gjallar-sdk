@@ -102,6 +102,21 @@ describe("the shared vector", () => {
     });
     expect(result.receipt.proposal).toEqual(VEC.proposal);
   });
+
+  it("verifies a receipt signed by any trusted key (Gjallar's did.json during a rotation)", () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const der = publicKey.export({ format: "der", type: "spki" });
+    const rotated = Buffer.from(der.subarray(der.length - 32));
+    const body = jcsCanonical(VEC.claims);
+    const receipt = `${body.toString("base64url")}.${Buffer.from(cryptoSign(null, body, privateKey)).toString("base64url")}`;
+    const verify = (over: Partial<VerifyReceiptOptions>) => {
+      const result = verifyReceipt({ receipt, proposal: VEC.proposal }, vectorOptions(over));
+      return result.ok ? "ok" : result.reason;
+    };
+    expect(verify({ issuerKeys: [rotated] })).toBe("ok");
+    expect(verify({ issuerKey: undefined, issuerKeys: [ISSUER_KEY, rotated] })).toBe("ok");
+    expect(verify({})).toBe("bad_signature");
+  });
 });
 
 describe("receipt verification refuses", () => {
@@ -129,6 +144,10 @@ describe("receipt verification refuses", () => {
     );
     expect(reasonOf(`${claimPart}.${sigPart!.slice(0, 10)}`, VEC.proposal)).toBe("bad_signature");
     expect(reasonOf(VEC.receipt, VEC.proposal, { issuerKey: ISSUER_KEY.subarray(0, 31) })).toBe("bad_issuer_key");
+  });
+
+  it("a receipt when no trusted key is given", () => {
+    expect(reasonOf(VEC.receipt, VEC.proposal, { issuerKey: undefined })).toBe("bad_issuer_key");
   });
 
   it("a receipt for another agent", () => {

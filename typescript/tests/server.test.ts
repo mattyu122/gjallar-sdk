@@ -5,14 +5,24 @@
  * (the Node-portable subset), exercised against real ephemeral-port servers.
  */
 
-import { generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomUUID,
+  sign as cryptoSign,
+} from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { a2aCardProblems, buildA2ACard } from "../src/a2aCard.js";
 import { GjallarAgent } from "../src/agent.js";
 import { HarnessConfig } from "../src/harness/config.js";
+import { HarnessReject } from "../src/harness/errors.js";
+import { TaskHealthMonitor } from "../src/harness/taskHealth.js";
 import {
   HANDLER_CONCURRENCY_DEFAULT,
   Semaphore,
@@ -1638,5 +1648,349 @@ describe("parseMessageSendEnvelope — the message's id", () => {
       await postJson(`${base}/a2a`, sendMessage("hi", { messageId: "m-42" }));
     });
     expect(seen).toEqual(["m-42"]);
+  });
+});
+
+// --- No self-exemption: who refused a call, as the wire shows it --------------
+
+interface OutcomeCode {
+  returns?: string;
+  raises?: Record<string, string | number>;
+}
+
+interface OutcomeCall {
+  intent?: string;
+  proof?: string;
+  message?: string;
+  method?: string;
+  params?: Record<string, unknown>;
+  expect: {
+    http_status: number;
+    ok?: boolean;
+    error?: Record<string, unknown>;
+    body?: Record<string, unknown>;
+    task_health_counts: boolean;
+  };
+}
+
+interface OutcomeCase {
+  name: string;
+  dialect: string;
+  config: Record<string, unknown>;
+  agent: Record<string, OutcomeCode>;
+  calls: OutcomeCall[];
+}
+
+const OUTCOMES = JSON.parse(
+  readFileSync(new URL("../../tests/vectors/agent_outcomes.json", import.meta.url), "utf-8"),
+) as { cases: OutcomeCase[]; agent_did: string; issuer_did: string; public_url: string };
+
+function outcomeKey(first: number): KeyObject {
+  const seed = Buffer.from(Array.from({ length: 32 }, (_v, i) => first + i));
+  return createPrivateKey({
+    key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function rawPublic(privateKey: KeyObject): Buffer {
+  const der = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  return Buffer.from(der.subarray(der.length - 32));
+}
+
+/** The issuer key in invocation_proof.json, and a key Gjallar never published. */
+const GJALLAR_KEY = outcomeKey(0);
+const FORGER_KEY = outcomeKey(32);
+
+/** The invocationProof agent_outcomes.json names `kind` for this call. */
+function outcomeProof(kind: string, message: string, ids: Record<string, string>): Record<string, unknown> {
+  if (kind === "malformed_claims") return { claims: "junk", proofValue: "junk" };
+  const claims = {
+    nonce: randomUUID(),
+    ...ids,
+    agentDid: kind === "other_agent" ? "did:web:other-agent.example.com" : OUTCOMES.agent_did,
+    messageHash: hashContent(kind === "lifted" ? "another message" : message),
+  };
+  const issuer = kind === "other_issuer" ? "did:web:other-issuer.example.com" : OUTCOMES.issuer_did;
+  const key = kind === "forged" ? FORGER_KEY : GJALLAR_KEY;
+  return {
+    type: "Ed25519Signature2020",
+    verificationMethod: `${issuer}#key-1`,
+    proofPurpose: "authentication",
+    nonce: claims.nonce,
+    claims,
+    proofValue: Buffer.from(cryptoSign(null, jcsCanonical(claims), key)).toString("base64url"),
+    ...(kind === "forged" ? {} : { publicKeyBase64: rawPublic(key).toString("base64url") }),
+  };
+}
+
+/** The exception class agent_outcomes.json names. */
+class BookingFailed extends Error {}
+
+const camel = (name: string): string => name.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+
+/** One piece of agent code from a case: it returns a text or throws. */
+function outcomeAgentCode(spec: OutcomeCode): () => string {
+  if (spec.returns !== undefined) {
+    const text = spec.returns;
+    return () => text;
+  }
+  const { class: kind, ...raised } = spec.raises ?? {};
+  const error =
+    kind === "BookingFailed"
+      ? new BookingFailed("the booking backend answered 500")
+      : new HarnessReject(
+          Object.fromEntries(Object.entries(raised).map(([k, v]) => [camel(k), v])) as never,
+        );
+  return () => {
+    throw error;
+  };
+}
+
+function outcomeAgent(c: OutcomeCase): GjallarAgent {
+  const code = c.agent;
+  const agent = new GjallarAgent({ name: "Outcomes", capabilities: [{ id: "x", name: "X" }] });
+  agent.invoke(outcomeAgentCode(code["handler"]!));
+  if (code["eval_handler"]) agent.registerEvalHandler(outcomeAgentCode(code["eval_handler"]));
+  const cfg = new HarnessConfig({
+    ...Object.fromEntries(Object.entries(c.config).map(([k, v]) => [camel(k), v])),
+    inputValidators: code["input_validator"] ? [outcomeAgentCode(code["input_validator"])] : [],
+    outputFilters: code["output_filter"] ? [outcomeAgentCode(code["output_filter"])] : [],
+  });
+  agent.harnessConfig = cfg;
+  // Gjallar's key, trusted as the issuer's without fetching did.json.
+  agent.harnessPipeline = composePipeline(agent, cfg, { resolveIssuerKey: async () => rawPublic(GJALLAR_KEY) });
+  return agent;
+}
+
+function outcomeRequest(dialect: string, call: OutcomeCall, seq: number): Record<string, unknown> {
+  if (call.method) return { jsonrpc: "2.0", id: "o1", method: call.method, params: call.params };
+  if (dialect === "direct") return { message: call.message };
+  // Each call its own ids, as Gjallar sends them: messageId in 1.0, taskId in legacy.
+  const ids: Record<string, string> = dialect === "1.0" ? { messageId: `m-${seq}` } : { taskId: `t-${seq}` };
+  const meta: Record<string, unknown> = call.intent === "self_evaluate" ? { intent: "self_evaluate" } : {};
+  if ((call.proof ?? "none") !== "none") meta["invocationProof"] = outcomeProof(call.proof!, call.message!, ids);
+  const extras = Object.keys(meta).length > 0 ? { metadata: { gjallar: meta } } : {};
+  if (dialect === "1.0") return sendMessage(call.message!, ids, extras, "o1");
+  const body = messageSend(call.message!, extras, "o1");
+  Object.assign((body.params as { message: Record<string, unknown> }).message, ids);
+  return body;
+}
+
+/** Each call's request; a 'replayed' call resends the last 'valid' one as it was. */
+function* outcomeRequests(c: OutcomeCase): Generator<[OutcomeCall, Record<string, unknown>]> {
+  let lastValid: Record<string, unknown> | undefined;
+  for (const [seq, call] of c.calls.entries()) {
+    if (call.proof === "replayed") {
+      yield [call, lastValid!];
+      continue;
+    }
+    const request = outcomeRequest(c.dialect, call, seq);
+    if (call.proof === "valid") lastValid = request;
+    yield [call, request];
+  }
+}
+
+/** `member` less its request_id, which is a fresh non-empty string. */
+function withoutRequestId(member: Record<string, unknown>): Record<string, unknown> {
+  const { request_id: requestId, ...rest } = member;
+  expect(typeof requestId === "string" && requestId.length > 0).toBe(true);
+  return rest;
+}
+
+function expectOutcome(
+  pinned: OutcomeCall["expect"],
+  body: Record<string, any>,
+  clientIp: string,
+): void {
+  const expected = JSON.parse(JSON.stringify(pinned).replaceAll("{client_ip}", clientIp)) as OutcomeCall["expect"];
+  if (expected.ok) {
+    expect(body).not.toHaveProperty("error");
+    expect("response" in body || "result" in body).toBe(true);
+  } else if (expected.error) {
+    const error = { ...body["error"] };
+    if ("data" in error) error.data = withoutRequestId(error.data);
+    expect(error).toEqual(expected.error);
+  } else {
+    expect("reason" in body ? withoutRequestId(body) : body).toEqual(expected.body);
+  }
+}
+
+describe("agent outcomes follow the shared vector", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  for (const c of OUTCOMES.cases) {
+    it(c.name, async () => {
+      const counted: string[] = [];
+      const recordFailure = TaskHealthMonitor.prototype.failed;
+      vi.spyOn(TaskHealthMonitor.prototype, "failed").mockImplementation(function (
+        this: TaskHealthMonitor,
+        outcome,
+      ) {
+        counted.push(outcome.error);
+        recordFailure.call(this, outcome);
+      });
+      await withServer(outcomeAgent(c), async (base) => {
+        for (const [call, request] of outcomeRequests(c)) {
+          const before = counted.length;
+          const r = await postJson(`${base}/a2a`, request);
+          expect(r.status).toBe(call.expect.http_status);
+          expectOutcome(call.expect, r.json, "127.0.0.1");
+          expect(counted.length > before).toBe(call.expect.task_health_counts);
+        }
+      });
+    });
+  }
+
+  it("serves a signed call from an address whose own bucket is drained", async () => {
+    // Gjallar's verified calls are limited only in Gjallar's own bucket, so a
+    // flood from the address they share cannot lock Gjallar out.
+    const agent = outcomeAgent({
+      name: "drained",
+      dialect: "1.0",
+      config: { public_url: OUTCOMES.public_url, signature_mode: "warn", rate_limit: "2/min" },
+      agent: { handler: { returns: "ok" } },
+      calls: [],
+    });
+    const unsigned: OutcomeCall = { intent: "task", message: "Book a table", expect: {} as never };
+    const signed: OutcomeCall = { ...unsigned, proof: "valid" };
+    await withServer(agent, async (base) => {
+      const statuses: number[] = [];
+      for (const [seq, call] of [unsigned, unsigned, unsigned, signed].entries()) {
+        statuses.push((await postJson(`${base}/a2a`, outcomeRequest("1.0", call, seq))).status);
+      }
+      expect(statuses).toEqual([200, 200, 429, 200]);
+    });
+  });
+
+  it("sends the agent's refusal as -32000, not with the author's status", async () => {
+    const agent = new GjallarAgent({ name: "Refuses", capabilities: [{ id: "x", name: "X" }] });
+    agent.invoke(
+      outcomeAgentCode({
+        raises: {
+          class: "HarnessReject",
+          http_status: 401,
+          rpc_code: -32001,
+          reason: "author_unsigned",
+          what: "w",
+          why: "y",
+          fix: "f",
+        },
+      }),
+    );
+    await withServer(agent, async (base) => {
+      for (const body of [sendMessage("hello"), messageSend("hello")]) {
+        const r = await postJson(`${base}/a2a`, body);
+        expect(r.status).toBe(200);
+        expect(r.json["error"]["code"]).toBe(-32000);
+        expect(r.json["error"]["message"]).toBe("w");
+        expect(r.json["error"]["data"]["reason"]).toBe("author_unsigned");
+      }
+      const direct = await postJson(`${base}/a2a`, { message: "hello" });
+      expect(direct.status).toBe(500);
+      expect(direct.json["reason"]).toBe("author_unsigned");
+    });
+  });
+});
+
+describe("admission before the handler slots", () => {
+  const savedEnv = process.env["GJALLAR_HANDLER_CONCURRENCY"];
+
+  afterEach(() => {
+    if (savedEnv === undefined) {
+      delete process.env["GJALLAR_HANDLER_CONCURRENCY"];
+    } else {
+      process.env["GJALLAR_HANDLER_CONCURRENCY"] = savedEnv;
+    }
+    resetHandlerLimiterForTests();
+  });
+
+  /** `p`, or a failure once `ms` pass: a request queued behind the held slot
+   * would never answer (the bound only stops a broken build hanging). */
+  async function answered<T>(p: Promise<T>, ms = 5_000): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stuck = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("queued behind the busy handler slot")), ms);
+    });
+    try {
+      return await Promise.race([p, stuck]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  it(
+    "refuses a junk proof and rate-limits a verified call while the one handler slot is held",
+    async () => {
+      // No clock: the slow task is held until both answers are in.
+      process.env["GJALLAR_HANDLER_CONCURRENCY"] = "1";
+      resetHandlerLimiterForTests();
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => (entered = resolve));
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      const agent = outcomeAgent({
+        name: "busy",
+        dialect: "1.0",
+        config: { public_url: OUTCOMES.public_url, rate_limit: "1/min" },
+        agent: { handler: { returns: "unused" } },
+        calls: [],
+      });
+      agent.invoke(async () => {
+        entered();
+        await released;
+        return "finally done";
+      });
+      const call = (proof: string): OutcomeCall => ({
+        intent: "task",
+        message: "take your time",
+        proof,
+        expect: {} as never,
+      });
+      await withServer(agent, async (base) => {
+        const slow = postJson(`${base}/a2a`, outcomeRequest("1.0", call("valid"), 1));
+        try {
+          await answered(started);
+          const junk = await answered(postJson(`${base}/a2a`, outcomeRequest("1.0", call("other_agent"), 2)));
+          const over = await answered(postJson(`${base}/a2a`, outcomeRequest("1.0", call("valid"), 3)));
+          expect(junk.status).toBe(401);
+          expect(junk.json["error"]["data"]["reason"]).toBe("agentDid mismatch");
+          expect(over.status).toBe(429);
+          expect(over.json["error"]["data"]["bucket"]).toBe("gjallar:task");
+        } finally {
+          release();
+        }
+        expect((await slow).status).toBe(200);
+      });
+    },
+    20_000,
+  );
+
+  it("serves through a user pipeline written without admit, which admits in run", async () => {
+    const agent = buildTestAgent();
+    const seen: Record<string, unknown>[] = [];
+    const checkCheap = vi.fn();
+    agent.harnessPipeline = {
+      checkCheap,
+      async run(args) {
+        seen.push({ ...args });
+        return `custom: ${args.message}`;
+      },
+    };
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, sendMessage("hi"));
+      expect(r.status).toBe(200);
+      expect(r.json["result"]["task"]["artifacts"][0]["parts"][0]["text"]).toBe("custom: hi");
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!["verified"]).toBeUndefined();
+    expect(seen[0]!["skipCheapGuards"]).toBeUndefined();
+    expect(seen[0]!["isEval"]).toBe(false);
+    expect(checkCheap).not.toHaveBeenCalled();
   });
 });

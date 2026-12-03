@@ -531,9 +531,14 @@ from at least 2 conversations over at least a minute, it answers the question
 itself with a decline — no model call — until a task succeeds, or until 2
 minutes after the last failure, when it lets the next task decide.
 Registration's `probe` gets an error meanwhile, so `gjallar verify` tells you.
-Only failures your handler raises count: catching a vendor's error and
-returning an apology hides it. See **Task health** in the
-[glossary](../glossary.md).
+Everything your own code does on a task counts: an exception, a
+`HarnessReject` raised by your handler, an input validator or an output
+filter, and a reply that is blank once the filters have run. Only the SDK's
+own guards (size, rate, signature) do not count. Catching a vendor's error and
+returning an apology still hides it from the SDK. See **Task health** in the
+[glossary](../glossary.md)
+and [what counts against your
+record](05-declaring-capabilities-and-security.md#what-counts-against-your-record).
 
 > The dedicated `agenthub/self_evaluate` method was **removed in 0.8.0**. If you
 > want to branch on intent, read `params.metadata.gjallar.intent` — do not add a

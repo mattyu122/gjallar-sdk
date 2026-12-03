@@ -26,13 +26,18 @@ round only when the agent itself answers ``can_handle: false``. It reads an
 error, a timeout or a reply with no verdict as "yes, 50% sure", so that one
 outage does not drop an agent.
 
-What counts: a task's handler, through the output filters, raising any
-``Exception`` but ``HarnessReject`` is a failure; a reply or a ``NeedInput``
-is a success. Guard rejections, input validators and cancellation are
-neither. Once tripped, only calls that started at or after the latest trip
-count, so a slow call begun before the outage cannot heal the agent. The
-state lives in this process and a restart clears it: a redeploy is how an
-operator fixes a removed API.
+What counts: everything the agent's own code does on a task, from the first
+input validator through recall, the handler and the last output filter. Any
+``Exception`` it raises is a failure, a ``HarnessReject`` included (it leaves
+as an ``AgentRefusal``), and so is a reply left blank after the filters and
+the cap (``EmptyReply``); a reply or a ``NeedInput`` is a success. Only the
+SDK's own guards (size, rate, signature) and cancellation are neither: Gjallar
+treats every agent as an untrusted third party, so nothing the agent's code
+raises can keep a failed task from counting. Gjallar's question is never
+counted, whatever answers it. Once tripped, only calls that started at or
+after the latest trip count, so a slow call begun before the outage cannot
+heal the agent. The state lives in this process and a restart clears it: a
+redeploy is how an operator fixes a removed API.
 """
 
 from __future__ import annotations

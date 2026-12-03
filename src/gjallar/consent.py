@@ -25,6 +25,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
@@ -232,7 +233,8 @@ class ConsentReceipt:
 def verify_receipt(
     consent_meta: Any,
     *,
-    issuer_key: bytes,
+    issuer_key: bytes | None = None,
+    issuer_keys: Sequence[bytes] = (),
     issuer_did: str,
     agent_did: str,
     task_id: str,
@@ -241,8 +243,9 @@ def verify_receipt(
     """Check ``metadata.gjallar.consent`` and return the receipt it carries.
 
     The signature is checked over the claim bytes exactly as received (they
-    are never re-canonicalised), with Gjallar's key; then the claims must name
-    this issuer, this agent, this task and a live window, and the proposal
+    are never re-canonicalised), with Gjallar's keys (``issuer_key`` and each
+    of ``issuer_keys``; any one of them may have signed); then the claims must
+    name this issuer, this agent, this task and a live window, and the proposal
     sent beside the receipt must be the one whose hash the receipt signs.
     Raises :class:`ReceiptRejected` with the first reason it fails.
     """
@@ -251,7 +254,8 @@ def verify_receipt(
     compact = consent_meta.get("receipt")
     if not isinstance(compact, str):
         raise ReceiptRejected("receipt_missing")
-    claims = _signed_claims(compact, issuer_key)
+    trusted = (*(() if issuer_key is None else (issuer_key,)), *issuer_keys)
+    claims = _signed_claims(compact, trusted)
     _check_claims(
         claims,
         issuer_did=issuer_did,
@@ -279,19 +283,25 @@ def _b64url(text: str) -> bytes:
         raise ReceiptRejected("malformed") from None
 
 
-def _signed_claims(compact: str, issuer_key: bytes) -> dict[str, Any]:
+def _signed_claims(compact: str, issuer_keys: tuple[bytes, ...]) -> dict[str, Any]:
     parts = compact.split(".")
     if len(parts) != 2:
         raise ReceiptRejected("malformed")
     claim_bytes, signature = _b64url(parts[0]), _b64url(parts[1])
     if not _HAS_CRYPTO or Ed25519PublicKey is None:
         raise ReceiptRejected("crypto_unavailable")
-    try:
-        Ed25519PublicKey.from_public_bytes(issuer_key).verify(signature, claim_bytes)
-    except InvalidSignature:
-        raise ReceiptRejected("bad_signature") from None
-    except (TypeError, ValueError):
-        raise ReceiptRejected("bad_issuer_key") from None
+    if not issuer_keys:
+        raise ReceiptRejected("bad_issuer_key")
+    for issuer_key in issuer_keys:
+        try:
+            Ed25519PublicKey.from_public_bytes(issuer_key).verify(signature, claim_bytes)
+            break
+        except InvalidSignature:
+            continue
+        except (TypeError, ValueError):
+            raise ReceiptRejected("bad_issuer_key") from None
+    else:
+        raise ReceiptRejected("bad_signature")
     try:
         claims = json.loads(claim_bytes)
     except (ValueError, RecursionError):

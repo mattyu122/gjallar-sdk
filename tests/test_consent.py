@@ -120,6 +120,22 @@ def test_a_receipt_signed_by_another_key_is_rejected():
     _rejected(_meta(_sign(VEC["claims"], Ed25519PrivateKey.generate())), "bad_signature")
 
 
+def test_a_receipt_signed_by_any_trusted_key_verifies():
+    """During a rotation Gjallar's did.json lists the old key and the new."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    rotated = Ed25519PrivateKey.generate()
+    receipt = _sign(VEC["claims"], rotated)
+    rotated_public = rotated.public_key().public_bytes_raw()
+    assert _verify(_meta(receipt), issuer_keys=[rotated_public]).jti == VEC["claims"]["jti"]
+    assert _verify(_meta(), issuer_key=None, issuer_keys=[rotated_public, _public_key()])
+    _rejected(_meta(receipt), "bad_signature")
+
+
+def test_a_receipt_with_no_trusted_key_is_rejected():
+    _rejected(_meta(), "bad_issuer_key", issuer_key=None)
+
+
 def test_the_wrong_audience_is_rejected():
     _rejected(_meta(), "wrong_aud", agent_did="did:web:other.example.com")
 

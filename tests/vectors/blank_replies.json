@@ -1,0 +1,235 @@
+{
+  "about": "What a blank reply is (no self-exemption, 2026-11-19): a reply made only of the characters in 'blank_code_points' (Python's str.isspace set), the empty string included. It is checked after the output filters and the max_output_bytes cap, and goes out as JSON-RPC -32000 'Internal handler error (EmptyReply)'; a NeedInput is never checked. Replayed by tests/test_harness_guards.py and typescript/tests/harness.test.ts. Each 'blank'/'not_blank' case is [reply, why]; each 'after_cap' case is a reply, the cap and whether what the cap leaves is blank.",
+  "blank_code_points": [
+    "U+0009",
+    "U+000A",
+    "U+000B",
+    "U+000C",
+    "U+000D",
+    "U+001C",
+    "U+001D",
+    "U+001E",
+    "U+001F",
+    "U+0020",
+    "U+0085",
+    "U+00A0",
+    "U+1680",
+    "U+2000",
+    "U+2001",
+    "U+2002",
+    "U+2003",
+    "U+2004",
+    "U+2005",
+    "U+2006",
+    "U+2007",
+    "U+2008",
+    "U+2009",
+    "U+200A",
+    "U+2028",
+    "U+2029",
+    "U+202F",
+    "U+205F",
+    "U+3000"
+  ],
+  "blank_characters": "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
+  "blank": [
+    [
+      "",
+      "the empty string"
+    ],
+    [
+      " \n",
+      "a space and a newline"
+    ],
+    [
+      "\t\r\n\u000b\f",
+      "ASCII control whitespace"
+    ],
+    [
+      "\u001c\u001d\u001e\u001f",
+      "the four separators, which JavaScript's \\s misses"
+    ],
+    [
+      "\u0085",
+      "NEXT LINE, which JavaScript's \\s misses"
+    ],
+    [
+      "\u00a0\u3000\u2007",
+      "no-break, ideographic and figure spaces"
+    ],
+    [
+      "\u2028\u2029",
+      "the line and paragraph separators"
+    ],
+    [
+      "\t",
+      "U+0009 alone"
+    ],
+    [
+      "\n",
+      "U+000A alone"
+    ],
+    [
+      "\u000b",
+      "U+000B alone"
+    ],
+    [
+      "\f",
+      "U+000C alone"
+    ],
+    [
+      "\r",
+      "U+000D alone"
+    ],
+    [
+      "\u001c",
+      "U+001C alone"
+    ],
+    [
+      "\u001d",
+      "U+001D alone"
+    ],
+    [
+      "\u001e",
+      "U+001E alone"
+    ],
+    [
+      "\u001f",
+      "U+001F alone"
+    ],
+    [
+      " ",
+      "U+0020 alone"
+    ],
+    [
+      "\u0085",
+      "U+0085 alone"
+    ],
+    [
+      "\u00a0",
+      "U+00A0 alone"
+    ],
+    [
+      "\u1680",
+      "U+1680 alone"
+    ],
+    [
+      "\u2000",
+      "U+2000 alone"
+    ],
+    [
+      "\u2001",
+      "U+2001 alone"
+    ],
+    [
+      "\u2002",
+      "U+2002 alone"
+    ],
+    [
+      "\u2003",
+      "U+2003 alone"
+    ],
+    [
+      "\u2004",
+      "U+2004 alone"
+    ],
+    [
+      "\u2005",
+      "U+2005 alone"
+    ],
+    [
+      "\u2006",
+      "U+2006 alone"
+    ],
+    [
+      "\u2007",
+      "U+2007 alone"
+    ],
+    [
+      "\u2008",
+      "U+2008 alone"
+    ],
+    [
+      "\u2009",
+      "U+2009 alone"
+    ],
+    [
+      "\u200a",
+      "U+200A alone"
+    ],
+    [
+      "\u2028",
+      "U+2028 alone"
+    ],
+    [
+      "\u2029",
+      "U+2029 alone"
+    ],
+    [
+      "\u202f",
+      "U+202F alone"
+    ],
+    [
+      "\u205f",
+      "U+205F alone"
+    ],
+    [
+      "\u3000",
+      "U+3000 alone"
+    ]
+  ],
+  "not_blank": [
+    [
+      "ok",
+      "a word"
+    ],
+    [
+      "  ok  ",
+      "a word inside whitespace"
+    ],
+    [
+      "\ufeff",
+      "BYTE ORDER MARK, which JavaScript's \\s counts as space"
+    ],
+    [
+      "\u200b",
+      "ZERO WIDTH SPACE"
+    ],
+    [
+      " \u200b ",
+      "ZERO WIDTH SPACE inside whitespace"
+    ],
+    [
+      "\u180e",
+      "MONGOLIAN VOWEL SEPARATOR, no longer whitespace"
+    ],
+    [
+      "\u200c\u200d\u2060",
+      "zero width non-joiner, joiner and word joiner"
+    ],
+    [
+      ".",
+      "a full stop"
+    ]
+  ],
+  "after_cap": [
+    {
+      "reply": "\u00e9",
+      "max_output_bytes": 1,
+      "blank": true,
+      "why": "the cap drops the partial two-byte character and leaves nothing"
+    },
+    {
+      "reply": " \u00e9",
+      "max_output_bytes": 2,
+      "blank": true,
+      "why": "the cap leaves only the space"
+    },
+    {
+      "reply": "a\u00e9",
+      "max_output_bytes": 2,
+      "blank": false,
+      "why": "the cap leaves a"
+    }
+  ]
+}

@@ -31,7 +31,7 @@
  * as Python's `__init__.py`.)
  */
 
-export const VERSION = "0.35.0";
+export const VERSION = "0.36.0";
 
 // Simple API — start here
 export { serve, buildAgent, defineAgent, resolvePort } from "./simple.js";
@@ -156,9 +156,34 @@ export type {
   AgentContextLike,
   SignatureMode,
 } from "./harness/config.js";
-export { HarnessReject } from "./harness/errors.js";
-export type { HarnessRejectInit } from "./harness/errors.js";
-export { InputGuard, OutputGuard, RateLimitGuard, SizeLimitGuard } from "./harness/guards.js";
+// Only the SDK's guards answer with HarnessReject's status and code; the
+// agent's own refusals and blank replies leave as -32000 (AgentRefusal,
+// EmptyReply). A 429 is a RateLimited naming the bucket it charged.
+export {
+  AGENT_REFUSAL_RPC_CODE,
+  AgentRefusal,
+  EMPTY_REPLY_CLASS,
+  EmptyReply,
+  HarnessReject,
+} from "./harness/errors.js";
+export type { AgentRefusalInit, HarnessRejectInit } from "./harness/errors.js";
+export {
+  GJALLAR_EVAL_BUCKET,
+  GJALLAR_TASK_BUCKET,
+  IP_BUCKET,
+  InputGuard,
+  OutputGuard,
+  RateLimitGuard,
+  RateLimited,
+  SizeLimitGuard,
+} from "./harness/guards.js";
+// The limits below what Gjallar may send, which createGjallarApp warns about.
+export {
+  NETWORK_FLOOR_BODY_BYTES,
+  NETWORK_FLOOR_MESSAGE_BYTES,
+  NETWORK_FLOOR_RATE_PER_MIN,
+  networkFloorProblems,
+} from "./harness/floors.js";
 export { NonceCache, SignatureGate } from "./harness/signature.js";
 export type {
   IssuerKeyResolver,
@@ -168,6 +193,7 @@ export type {
 export { composePipeline } from "./harness/pipeline.js";
 export type {
   HarnessPipeline,
+  PipelineAdmitArgs,
   PipelineAgent,
   PipelineCallArgs,
   PipelineDeps,
@@ -179,16 +205,24 @@ export type { TaskHealthInit } from "./harness/taskHealth.js";
 
 // Signing / invocation-proof verification
 export {
+  ISSUER_REFRESH_MIN_INTERVAL_S,
+  MAX_ISSUER_KEYS,
+  REFRESH_REASONS,
   didWebFromUrl,
   didWebToUrl,
   extractEd25519KeyFromDid,
+  extractEd25519KeysFromDid,
   hashContent,
   jcsCanonical,
+  primeIssuerKeys,
+  refreshIssuerKeys,
   resolveIssuerKey,
+  resolveIssuerKeys,
   verifyInvocationProof,
 } from "./signing.js";
 export type {
   DidFetch,
+  IssuerKeyOptions,
   NonceStoreLike,
   SignatureVerificationResult,
   VerifyInvocationProofOptions,

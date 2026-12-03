@@ -9,10 +9,15 @@ JSON format spec embedded in the message text.
 
 from __future__ import annotations
 
+import json
+import pathlib
+
 import pytest
 from fastapi.testclient import TestClient
 
 from gjallar import GjallarAgent
+from gjallar.harness import HarnessConfig
+from gjallar.harness.errors import HarnessReject
 
 
 def _build_test_agent() -> GjallarAgent:
@@ -1265,3 +1270,249 @@ class TestInboundToleranceIsDeliberate:
         body = self._send([{"url": "s3://x"}])
         assert "mediaType" in body["error"]["message"]
         assert "there is no 'kind'" in body["error"]["message"]
+
+
+# --- No self-exemption: who refused a call, as the wire shows it --------------
+
+_OUTCOMES = json.loads(
+    (pathlib.Path(__file__).parent / "vectors" / "agent_outcomes.json").read_text("utf-8")
+)
+
+
+class BookingFailed(Exception):
+    """The exception class agent_outcomes.json names."""
+
+
+def _outcome_agent_code(spec: dict):
+    """One piece of agent code from a case: it returns a text or raises."""
+    if "returns" in spec:
+        text = spec["returns"]
+        return lambda *_: text
+    raised = dict(spec["raises"])
+    if raised.pop("class") == "BookingFailed":
+        error: Exception = BookingFailed("the booking backend answered 500")
+    else:
+        error = HarnessReject(**raised)
+
+    def raise_it(*_):
+        raise error
+
+    return raise_it
+
+
+def _outcome_app(case: dict) -> TestClient:
+    code = case["agent"]
+    agent = GjallarAgent(name="Outcomes", capabilities=[{"id": "x", "name": "X"}])
+    agent.invoke(_outcome_agent_code(code["handler"]))
+    if "eval_handler" in code:
+        agent.register_eval_handler(_outcome_agent_code(code["eval_handler"]))
+    stages = {
+        "input_validators": [_outcome_agent_code(code["input_validator"])]
+        if "input_validator" in code
+        else [],
+        "output_filters": [_outcome_agent_code(code["output_filter"])]
+        if "output_filter" in code
+        else [],
+    }
+    agent._harness_config = HarnessConfig(**case["config"], **stages)
+    return TestClient(agent.create_app())
+
+
+def _outcome_key(first: int):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.from_private_bytes(bytes(range(first, first + 32)))
+
+
+# The issuer key in invocation_proof.json, and a key Gjallar never published.
+_GJALLAR_KEY = _outcome_key(0)
+_FORGER_KEY = _outcome_key(32)
+
+
+def _b64url(raw: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _outcome_proof(kind: str, message: str, ids: dict) -> dict:
+    """The invocationProof agent_outcomes.json names ``kind`` for this call."""
+    import hashlib
+    import uuid
+
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from gjallar.signing import jcs_canonical
+
+    if kind == "malformed_claims":
+        return {"claims": "junk", "proofValue": "junk"}
+    signed_text = "another message" if kind == "lifted" else message
+    claims = {
+        "nonce": str(uuid.uuid4()),
+        **ids,
+        "agentDid": "did:web:other-agent.example.com"
+        if kind == "other_agent"
+        else _OUTCOMES["agent_did"],
+        "messageHash": "sha256:" + hashlib.sha256(signed_text.encode("utf-8")).hexdigest(),
+    }
+    issuer = (
+        "did:web:other-issuer.example.com" if kind == "other_issuer" else _OUTCOMES["issuer_did"]
+    )
+    key = _FORGER_KEY if kind == "forged" else _GJALLAR_KEY
+    proof = {
+        "type": "Ed25519Signature2020",
+        "verificationMethod": f"{issuer}#key-1",
+        "proofPurpose": "authentication",
+        "nonce": claims["nonce"],
+        "claims": claims,
+        "proofValue": _b64url(key.sign(jcs_canonical(claims))),
+    }
+    if kind != "forged":
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        proof["publicKeyBase64"] = _b64url(public)
+    return proof
+
+
+def _outcome_request(dialect: str, call: dict, seq: int) -> dict:
+    if "method" in call:
+        return {"jsonrpc": "2.0", "id": "o1", "method": call["method"], "params": call["params"]}
+    if dialect == "direct":
+        return {"message": call["message"]}
+    # Each call its own ids, as Gjallar sends them: messageId in 1.0, taskId in legacy.
+    ids = {"messageId": f"m-{seq}"} if dialect == "1.0" else {"taskId": f"t-{seq}"}
+    params = _send_params(call["message"], **ids)
+    meta = {"intent": "self_evaluate"} if call["intent"] == "self_evaluate" else {}
+    if call.get("proof", "none") != "none":
+        meta["invocationProof"] = _outcome_proof(call["proof"], call["message"], ids)
+    if meta:
+        params["metadata"] = {"gjallar": meta}
+    method = "SendMessage" if dialect == "1.0" else "message/send"
+    return {"jsonrpc": "2.0", "id": "o1", "method": method, "params": params}
+
+
+def _outcome_requests(case: dict):
+    """Each call's request; a 'replayed' call resends the last 'valid' one as it was."""
+    last_valid = None
+    for seq, call in enumerate(case["calls"]):
+        if call.get("proof") == "replayed":
+            yield call, last_valid
+            continue
+        request = _outcome_request(case["dialect"], call, seq)
+        if call.get("proof") == "valid":
+            last_valid = request
+        yield call, request
+
+
+def _without_request_id(member: dict) -> dict:
+    """``member`` less its request_id, which is a fresh non-empty string."""
+    rest = dict(member)
+    request_id = rest.pop("request_id")
+    assert isinstance(request_id, str) and request_id
+    return rest
+
+
+def _assert_outcome(expect: dict, body: dict, client_ip: str) -> None:
+    expect = json.loads(json.dumps(expect).replace("{client_ip}", client_ip))
+    if expect.get("ok"):
+        assert "error" not in body
+        assert "response" in body or "result" in body
+    elif "error" in expect:
+        error = dict(body["error"])
+        if "data" in error:
+            error["data"] = _without_request_id(error["data"])
+        assert error == expect["error"]
+    else:
+        assert (_without_request_id(body) if "reason" in body else body) == expect["body"]
+
+
+def _trust_gjallars_outcome_key(monkeypatch) -> None:
+    """Prime the vector's issuer with Gjallar's key, in a cache of this test's
+    own, and make sure did.json is never fetched."""
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from gjallar import signing
+
+    def offline(_url):
+        raise RuntimeError("the outcome cases never fetch did.json")
+
+    for cache in ("_ISSUER_KEY_CACHE", "_DID_FAIL_CACHE", "_DID_LAST_FETCH"):
+        monkeypatch.setattr(signing, cache, {})
+    monkeypatch.setattr(signing, "_default_did_fetch", offline)
+    public = _GJALLAR_KEY.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    signing.prime_issuer_keys(_OUTCOMES["issuer_did"], [public])
+
+
+@pytest.mark.parametrize("case", _OUTCOMES["cases"], ids=[c["name"] for c in _OUTCOMES["cases"]])
+def test_agent_outcomes_follow_the_shared_vector(case, monkeypatch):
+    from gjallar.harness.task_health import TaskHealthMonitor
+
+    _trust_gjallars_outcome_key(monkeypatch)
+    counted: list[str] = []
+    record_failure = TaskHealthMonitor.failed
+
+    def failed(self, **outcome):
+        counted.append(outcome["error"])
+        record_failure(self, **outcome)
+
+    monkeypatch.setattr(TaskHealthMonitor, "failed", failed)
+    client = _outcome_app(case)
+    for call, request in _outcome_requests(case):
+        before = len(counted)
+        r = client.post("/a2a", json=request)
+        expect = call["expect"]
+        assert r.status_code == expect["http_status"], r.text
+        _assert_outcome(expect, r.json(), client_ip="testclient")
+        assert (len(counted) > before) is expect["task_health_counts"]
+
+
+def test_a_drained_ip_leaves_a_signed_call_from_the_same_address_served(monkeypatch):
+    """Gjallar's verified calls are limited only in Gjallar's own bucket, so a
+    flood from the address they share cannot lock Gjallar out."""
+    _trust_gjallars_outcome_key(monkeypatch)
+    client = _outcome_app(
+        {
+            "config": {
+                "public_url": _OUTCOMES["public_url"],
+                "signature_mode": "warn",
+                "rate_limit": "2/min",
+            },
+            "agent": {"handler": {"returns": "ok"}},
+        }
+    )
+    unsigned = {"intent": "task", "message": "Book a table"}
+    signed = {**unsigned, "proof": "valid"}
+    statuses = [
+        client.post("/a2a", json=_outcome_request("1.0", call, seq)).status_code
+        for seq, call in enumerate((unsigned, unsigned, unsigned, signed))
+    ]
+    assert statuses == [200, 200, 429, 200]
+
+
+def test_the_agents_refusal_leaves_as_minus_32000_not_with_the_authors_status():
+    agent = GjallarAgent(name="Refuses", capabilities=[{"id": "x", "name": "X"}])
+    agent.invoke(
+        _outcome_agent_code(
+            {
+                "raises": {
+                    "class": "HarnessReject",
+                    "http_status": 401,
+                    "rpc_code": -32001,
+                    "reason": "author_unsigned",
+                    "what": "w",
+                    "why": "y",
+                    "fix": "f",
+                }
+            }
+        )
+    )
+    client = _client(agent)
+    for method in ("SendMessage", "message/send"):
+        r = _rpc(client, method, _send_params("hello"))
+        assert r.status_code == 200
+        error = r.json()["error"]
+        assert error["code"] == -32000
+        assert error["message"] == "w"
+        assert error["data"]["reason"] == "author_unsigned"
+    direct = client.post("/a2a", json={"message": "hello"})
+    assert direct.status_code == 500
+    assert direct.json()["reason"] == "author_unsigned"

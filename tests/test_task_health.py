@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from gjallar import GjallarAgent, build_agent
 from gjallar.harness import HarnessConfig, compose
-from gjallar.harness.errors import HarnessReject
+from gjallar.harness.errors import AgentRefusal, EmptyReply, HarnessReject
 from gjallar.harness.task_health import (
     TRIPPED_VERDICT,
     HealthState,
@@ -364,18 +364,17 @@ def test_an_output_filter_that_raises_fails_the_task():
     assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
 
 
-def test_a_guard_rejection_from_the_handler_does_not_count():
-    def reject(message: str, ctx: AgentContext) -> str:
-        raise HarnessReject(
-            http_status=429, rpc_code=-32002, reason="busy", what="w", why="y", fix="f"
-        )
-
-    pipeline = _pipeline(reject, _Evaluator())
-    _fail(pipeline, error=HarnessReject)
-    assert _run(pipeline, QUESTION, is_eval=True) == YES
+def _busy(message: str, ctx: AgentContext | None = None) -> str:
+    raise HarnessReject(http_status=429, rpc_code=-32002, reason="busy", what="w", why="y", fix="f")
 
 
-def test_an_input_validator_refusing_a_request_does_not_count():
+def test_a_harness_reject_from_the_handler_counts_as_the_agents_refusal():
+    pipeline = _pipeline(_busy, _Evaluator())
+    _fail(pipeline, error=AgentRefusal)
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_an_input_validator_refusing_a_request_counts():
     def refuse_order_99(message: str) -> str:
         if message == "order 99":
             raise ValueError("no such order")
@@ -385,7 +384,88 @@ def test_an_input_validator_refusing_a_request_does_not_count():
     for i in range(3):
         with pytest.raises(ValueError):
             _run(pipeline, "order 99", conversation=f"c{i}")
-    assert _run(pipeline, QUESTION, is_eval=True) == YES
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_an_input_validator_raising_harness_reject_counts_as_the_agents_refusal():
+    task = _Task()
+    task.error = None
+    pipeline = _pipeline(task, _Evaluator(), input_validators=[_busy])
+    _fail(pipeline, error=AgentRefusal)
+    assert task.calls == []
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_an_output_filter_raising_harness_reject_counts_as_the_agents_refusal():
+    task = _Task()
+    task.error = None
+    pipeline = _pipeline(task, _Evaluator(), output_filters=[_busy])
+    _fail(pipeline, error=AgentRefusal)
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_the_refusal_keeps_what_why_fix_and_takes_the_calls_request_id():
+    pipeline = _pipeline(_busy, _Evaluator())
+    with pytest.raises(AgentRefusal) as refused:
+        _run(pipeline, "book a table")
+    assert (refused.value.reason, refused.value.what, refused.value.why, refused.value.fix) == (
+        "busy",
+        "w",
+        "y",
+        "f",
+    )
+    assert refused.value.request_id == "r1"
+
+
+def test_a_blank_reply_counts():
+    task = _Task()
+    task.error, task.reply = None, " \n"
+    pipeline = _pipeline(task, _Evaluator())
+    _fail(pipeline, error=EmptyReply)
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_an_output_filter_that_blanks_the_reply_counts():
+    task = _Task()
+    task.error = None
+    pipeline = _pipeline(task, _Evaluator(), output_filters=[lambda reply: ""])
+    _fail(pipeline, error=EmptyReply)
+    assert _run(pipeline, QUESTION, is_eval=True) == TRIPPED_VERDICT
+
+
+def test_a_request_for_more_input_is_never_checked_for_blankness():
+    task = _Task()
+    task.error, task.reply = None, need_input("date", "Which date?")
+    pipeline = _pipeline(task, _Evaluator(), output_filters=[lambda reply: ""])
+    assert isinstance(_run(pipeline, "book a table"), NeedInput)
+
+
+def test_a_blank_answer_to_the_question_is_an_error_that_does_not_count():
+    calls: list[str] = []
+
+    def answer_blank(message: str, ctx: AgentContext) -> str:
+        calls.append(message)
+        return "\t"
+
+    pipeline = _pipeline(_Task(), answer_blank)
+    for i in range(4):
+        with pytest.raises(EmptyReply):
+            _run(pipeline, QUESTION, is_eval=True, conversation=f"c{i}")
+    assert len(calls) == 4  # never declined: the question's blank answers count nothing
+
+
+def test_a_harness_reject_answering_the_question_does_not_count():
+    calls: list[str] = []
+
+    def refuse(message: str, ctx: AgentContext) -> str:
+        calls.append(message)
+        return _busy(message)
+
+    pipeline = _pipeline(_Task(), refuse)
+    for i in range(4):
+        with pytest.raises(AgentRefusal):
+            _run(pipeline, QUESTION, is_eval=True, conversation=f"c{i}")
+    assert len(calls) == 4  # never declined: the question's refusals count nothing
 
 
 def test_the_probe_is_matched_as_it_came_off_the_wire():

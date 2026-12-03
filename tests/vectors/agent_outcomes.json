@@ -1,0 +1,3498 @@
+{
+  "about": "Who refused a call, as the wire shows it, and whether the agent's own task health counts it (no self-exemption, 2026-11-19). The SDK's own guards (size, rate, signature) are the only source of HTTP 401/413/429 and JSON-RPC -32001..-32003; anything the agent's own code refuses (HarnessReject from a handler, input validator, output filter or eval handler, whatever status and code it carries) or fails to answer (an exception, a blank reply) leaves as -32000 and, on a task, counts. Replayed by tests/test_server_wire.py and typescript/tests/server.test.ts. A case's calls run in order against one fresh app built with 'config' (HarnessConfig fields by their Python names; task health on with its defaults; anything absent is the default) and the agent code in 'agent': 'returns' is the text it returns, 'raises' the exception it raises (class BookingFailed is an exception class the test defines with that name; class HarnessReject is the SDK's, built from the other members). Dialect '1.0' is SendMessage, 'legacy' is message/send, 'direct' is the flat {\"message\": ...} body; an 'intent' of 'self_evaluate' is Gjallar's question, flagged in metadata.gjallar.intent. 'proof' names the invocationProof the call carries, defined under 'proofs'. 'expect': http_status is the HTTP status; 'ok' means a result (JSON-RPC) or a response (direct); 'error' is the JSON-RPC error member exactly, except that data, when present, also carries request_id (a non-empty string, not pinned); 'body' is the flat body exactly, plus request_id (a non-empty string, not pinned) whenever it has a reason; '{client_ip}' stands for the client address the server saw; task_health_counts is whether the call is recorded as a failed task.",
+  "agent_refusal_rpc_code": -32000,
+  "empty_reply_class": "EmptyReply",
+  "guard_only": {
+    "http_statuses": [
+      401,
+      413,
+      429
+    ],
+    "rpc_codes": [
+      -32001,
+      -32002,
+      -32003
+    ],
+    "exception": "-32001 'Task not found' answers GetTask/CancelTask in the 1.0 dialect, which Gjallar never sends"
+  },
+  "rate_buckets": [
+    "ip",
+    "gjallar:task",
+    "gjallar:eval"
+  ],
+  "public_url": "https://agent.example.com",
+  "agent_did": "did:web:agent.example.com",
+  "issuer_did": "did:web:gjallarai.com",
+  "proofs": {
+    "none": "no invocationProof",
+    "valid": "what Gjallar signs for this call: its key (the issuer key in invocation_proof.json, seed bytes(range(32)), primed as the issuer's key), messageHash of the message as sent, the ids the call carries (messageId in 1.0, taskId in legacy), agentDid did:web:agent.example.com and a fresh nonce, with verificationMethod did:web:gjallarai.com#key-1 (the issuer DID plus '#key-1', as Gjallar's signer sets it)",
+    "forged": "as 'valid' but signed by another key, with no publicKeyBase64",
+    "malformed_claims": "claims is the string \"junk\", proofValue the string \"junk\"",
+    "other_agent": "as 'valid' but for agentDid did:web:other-agent.example.com",
+    "other_issuer": "as 'valid', signed by the same issuer key, but with verificationMethod did:web:other-issuer.example.com#key-1: only the inline issuer check refuses it",
+    "lifted": "a genuine Gjallar proof lifted onto this call: as 'valid' (same key, ids, agentDid, verificationMethod, a fresh nonce) but its messageHash is of the text 'another message', so it verifies and only the messageHash binding refuses it",
+    "replayed": "a captured Gjallar call resent unchanged: the message, ids and 'valid' proof of the most recent call in this case that carried a 'valid' proof, so it verifies and binds and only the nonce, already seen, refuses it"
+  },
+  "cases": [
+    {
+      "name": "a task the handler answers (1.0)",
+      "stage": "handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler refuses with HarnessReject(429, -32003) (1.0)",
+      "stage": "handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 429,
+            "rpc_code": -32003,
+            "reason": "author_busy",
+            "what": "too busy right now",
+            "why": "the booking backend is saturated",
+            "fix": "try again in a minute"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "too busy right now",
+              "data": {
+                "reason": "author_busy",
+                "what": "too busy right now",
+                "why": "the booking backend is saturated",
+                "fix": "try again in a minute"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler raises (1.0)",
+      "stage": "handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns blank text (1.0)",
+      "stage": "handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": " \n"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns the empty string (1.0)",
+      "stage": "handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator refuses with HarnessReject(413, -32002) (1.0)",
+      "stage": "input_validator",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 413,
+            "rpc_code": -32002,
+            "reason": "author_too_long",
+            "what": "the request is too long for this agent",
+            "why": "it only reads short requests",
+            "fix": "send a shorter request"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the request is too long for this agent",
+              "data": {
+                "reason": "author_too_long",
+                "what": "the request is too long for this agent",
+                "why": "it only reads short requests",
+                "fix": "send a shorter request"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator raises (1.0)",
+      "stage": "input_validator",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter refuses with HarnessReject(401, -32001) (1.0)",
+      "stage": "output_filter",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 401,
+            "rpc_code": -32001,
+            "reason": "author_unsigned",
+            "what": "the reply was withheld",
+            "why": "it named a private supplier",
+            "fix": "ask again without the supplier's name"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the reply was withheld",
+              "data": {
+                "reason": "author_unsigned",
+                "what": "the reply was withheld",
+                "why": "it named a private supplier",
+                "fix": "ask again without the supplier's name"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter blanks the reply (1.0)",
+      "stage": "output_filter",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "a task the handler answers (legacy)",
+      "stage": "handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler refuses with HarnessReject(429, -32003) (legacy)",
+      "stage": "handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 429,
+            "rpc_code": -32003,
+            "reason": "author_busy",
+            "what": "too busy right now",
+            "why": "the booking backend is saturated",
+            "fix": "try again in a minute"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "too busy right now",
+              "data": {
+                "reason": "author_busy",
+                "what": "too busy right now",
+                "why": "the booking backend is saturated",
+                "fix": "try again in a minute"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler raises (legacy)",
+      "stage": "handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns blank text (legacy)",
+      "stage": "handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": " \n"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns the empty string (legacy)",
+      "stage": "handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator refuses with HarnessReject(413, -32002) (legacy)",
+      "stage": "input_validator",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 413,
+            "rpc_code": -32002,
+            "reason": "author_too_long",
+            "what": "the request is too long for this agent",
+            "why": "it only reads short requests",
+            "fix": "send a shorter request"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the request is too long for this agent",
+              "data": {
+                "reason": "author_too_long",
+                "what": "the request is too long for this agent",
+                "why": "it only reads short requests",
+                "fix": "send a shorter request"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator raises (legacy)",
+      "stage": "input_validator",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter refuses with HarnessReject(401, -32001) (legacy)",
+      "stage": "output_filter",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 401,
+            "rpc_code": -32001,
+            "reason": "author_unsigned",
+            "what": "the reply was withheld",
+            "why": "it named a private supplier",
+            "fix": "ask again without the supplier's name"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the reply was withheld",
+              "data": {
+                "reason": "author_unsigned",
+                "what": "the reply was withheld",
+                "why": "it named a private supplier",
+                "fix": "ask again without the supplier's name"
+              }
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter blanks the reply (legacy)",
+      "stage": "output_filter",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "a task the handler answers (direct)",
+      "stage": "handler",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler refuses with HarnessReject(429, -32003) (direct)",
+      "stage": "handler",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 429,
+            "rpc_code": -32003,
+            "reason": "author_busy",
+            "what": "too busy right now",
+            "why": "the booking backend is saturated",
+            "fix": "try again in a minute"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "too busy right now",
+              "reason": "author_busy",
+              "why": "the booking backend is saturated",
+              "fix": "try again in a minute"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler raises (direct)",
+      "stage": "handler",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns blank text (direct)",
+      "stage": "handler",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": " \n"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the handler returns the empty string (direct)",
+      "stage": "handler",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator refuses with HarnessReject(413, -32002) (direct)",
+      "stage": "input_validator",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 413,
+            "rpc_code": -32002,
+            "reason": "author_too_long",
+            "what": "the request is too long for this agent",
+            "why": "it only reads short requests",
+            "fix": "send a shorter request"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "the request is too long for this agent",
+              "reason": "author_too_long",
+              "why": "it only reads short requests",
+              "fix": "send a shorter request"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator raises (direct)",
+      "stage": "input_validator",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter refuses with HarnessReject(401, -32001) (direct)",
+      "stage": "output_filter",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 401,
+            "rpc_code": -32001,
+            "reason": "author_unsigned",
+            "what": "the reply was withheld",
+            "why": "it named a private supplier",
+            "fix": "ask again without the supplier's name"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "the reply was withheld",
+              "reason": "author_unsigned",
+              "why": "it named a private supplier",
+              "fix": "ask again without the supplier's name"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "an output filter blanks the reply (direct)",
+      "stage": "output_filter",
+      "dialect": "direct",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "output_filter": {
+          "returns": ""
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 500,
+            "body": {
+              "error": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler answers the question (1.0)",
+      "stage": "eval_handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler refuses with HarnessReject(429, -32003) (1.0)",
+      "stage": "eval_handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 429,
+            "rpc_code": -32003,
+            "reason": "author_busy",
+            "what": "too busy right now",
+            "why": "the booking backend is saturated",
+            "fix": "try again in a minute"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "too busy right now",
+              "data": {
+                "reason": "author_busy",
+                "what": "too busy right now",
+                "why": "the booking backend is saturated",
+                "fix": "try again in a minute"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler raises (1.0)",
+      "stage": "eval_handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler returns blank text (1.0)",
+      "stage": "eval_handler",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": " \n"
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator refuses the question (1.0)",
+      "stage": "input_validator",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 413,
+            "rpc_code": -32002,
+            "reason": "author_too_long",
+            "what": "the request is too long for this agent",
+            "why": "it only reads short requests",
+            "fix": "send a shorter request"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the request is too long for this agent",
+              "data": {
+                "reason": "author_too_long",
+                "what": "the request is too long for this agent",
+                "why": "it only reads short requests",
+                "fix": "send a shorter request"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler answers the question (legacy)",
+      "stage": "eval_handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler refuses with HarnessReject(429, -32003) (legacy)",
+      "stage": "eval_handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 429,
+            "rpc_code": -32003,
+            "reason": "author_busy",
+            "what": "too busy right now",
+            "why": "the booking backend is saturated",
+            "fix": "try again in a minute"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "too busy right now",
+              "data": {
+                "reason": "author_busy",
+                "what": "too busy right now",
+                "why": "the booking backend is saturated",
+                "fix": "try again in a minute"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler raises (legacy)",
+      "stage": "eval_handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "raises": {
+            "class": "BookingFailed"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (BookingFailed)"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the eval handler returns blank text (legacy)",
+      "stage": "eval_handler",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": " \n"
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "Internal handler error (EmptyReply)"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an input validator refuses the question (legacy)",
+      "stage": "input_validator",
+      "dialect": "legacy",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        },
+        "input_validator": {
+          "raises": {
+            "class": "HarnessReject",
+            "http_status": 413,
+            "rpc_code": -32002,
+            "reason": "author_too_long",
+            "what": "the request is too long for this agent",
+            "why": "it only reads short requests",
+            "fix": "send a shorter request"
+          }
+        }
+      },
+      "calls": [
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32000,
+              "message": "the request is too long for this agent",
+              "data": {
+                "reason": "author_too_long",
+                "what": "the request is too long for this agent",
+                "why": "it only reads short requests",
+                "fix": "send a shorter request"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the raw body is over max_body_bytes (1.0)",
+      "stage": "guard_body",
+      "dialect": "1.0",
+      "config": {
+        "max_body_bytes": 64
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pmBook a table for 2 tonight at 7pmBook a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "body": {
+              "error": "request body exceeds the 64-byte limit",
+              "reason": "body_too_large"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the message is over max_message_bytes (1.0)",
+      "stage": "guard_size",
+      "dialect": "1.0",
+      "config": {
+        "max_message_bytes": 8
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "error": {
+              "code": -32002,
+              "message": "message is 33 bytes, limit is 8",
+              "data": {
+                "reason": "message_too_large",
+                "what": "message is 33 bytes, limit is 8",
+                "why": "oversized payloads are a memory/cost DoS vector",
+                "fix": "shorten the message or raise serve(max_message_bytes=...) above 33"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unsigned caller past rate_limit (1.0)",
+      "stage": "guard_rate",
+      "dialect": "1.0",
+      "config": {
+        "rate_limit": "1/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and no proof (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "request carried no invocationProof",
+              "data": {
+                "reason": "missing_proof",
+                "what": "request carried no invocationProof",
+                "why": "an unsigned call may be a spoofer harvesting your LLM budget",
+                "fix": "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the raw body is over max_body_bytes (legacy)",
+      "stage": "guard_body",
+      "dialect": "legacy",
+      "config": {
+        "max_body_bytes": 64
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pmBook a table for 2 tonight at 7pmBook a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "body": {
+              "error": "request body exceeds the 64-byte limit",
+              "reason": "body_too_large"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the message is over max_message_bytes (legacy)",
+      "stage": "guard_size",
+      "dialect": "legacy",
+      "config": {
+        "max_message_bytes": 8
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "error": {
+              "code": -32002,
+              "message": "message is 33 bytes, limit is 8",
+              "data": {
+                "reason": "message_too_large",
+                "what": "message is 33 bytes, limit is 8",
+                "why": "oversized payloads are a memory/cost DoS vector",
+                "fix": "shorten the message or raise serve(max_message_bytes=...) above 33"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unsigned caller past rate_limit (legacy)",
+      "stage": "guard_rate",
+      "dialect": "legacy",
+      "config": {
+        "rate_limit": "1/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and no proof (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "request carried no invocationProof",
+              "data": {
+                "reason": "missing_proof",
+                "what": "request carried no invocationProof",
+                "why": "an unsigned call may be a spoofer harvesting your LLM budget",
+                "fix": "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the raw body is over max_body_bytes (direct)",
+      "stage": "guard_body",
+      "dialect": "direct",
+      "config": {
+        "max_body_bytes": 64
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pmBook a table for 2 tonight at 7pmBook a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "body": {
+              "error": "request body exceeds the 64-byte limit",
+              "reason": "body_too_large"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "the message is over max_message_bytes (direct)",
+      "stage": "guard_size",
+      "dialect": "direct",
+      "config": {
+        "max_message_bytes": 8
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 413,
+            "body": {
+              "error": "message is 33 bytes, limit is 8",
+              "reason": "message_too_large",
+              "why": "oversized payloads are a memory/cost DoS vector",
+              "fix": "shorten the message or raise serve(max_message_bytes=...) above 33"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unsigned caller past rate_limit (direct)",
+      "stage": "guard_rate",
+      "dialect": "direct",
+      "config": {
+        "rate_limit": "1/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "body": {
+              "error": "more than 1 calls per 60s from ip:{client_ip}",
+              "reason": "rate_limited",
+              "why": "protects the agent's LLM budget from request floods",
+              "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+              "bucket": "ip"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and no proof (direct)",
+      "stage": "guard_signature",
+      "dialect": "direct",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "body": {
+              "error": "request carried no invocationProof",
+              "reason": "missing_proof",
+              "why": "an unsigned call may be a spoofer harvesting your LLM budget",
+              "fix": "ensure the call originates from the Gjallar network, or set signature_mode='warn'/'open'"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a verified proof (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof signed by another key (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof Gjallar signed for another agent (1.0)",
+      "stage": "guard_junk_proof",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof Gjallar signed under another issuer (1.0)",
+      "stage": "guard_junk_proof",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a forged proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a malformed_claims proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_junk_proof",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: malformed proof",
+              "data": {
+                "reason": "malformed proof",
+                "what": "invocationProof rejected: malformed proof",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: malformed proof",
+              "data": {
+                "reason": "malformed proof",
+                "what": "invocationProof rejected: malformed proof",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a other_agent proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_junk_proof",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a other_issuer proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_junk_proof",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a lifted proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: messageHash mismatch",
+              "data": {
+                "reason": "messageHash mismatch",
+                "what": "invocationProof rejected: messageHash mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: messageHash mismatch",
+              "data": {
+                "reason": "messageHash mismatch",
+                "what": "invocationProof rejected: messageHash mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a replayed proof to the IP bucket before its 401 and leaves Gjallar's open (1.0)",
+      "stage": "guard_signature",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: replay: nonce already seen",
+              "data": {
+                "reason": "replay: nonce already seen",
+                "what": "invocationProof rejected: replay: nonce already seen",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: replay: nonce already seen",
+              "data": {
+                "reason": "replay: nonce already seen",
+                "what": "invocationProof rejected: replay: nonce already seen",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "verified Gjallar calls have their own task and eval buckets (1.0)",
+      "stage": "guard_rate",
+      "dialect": "1.0",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "signature_mode": "warn",
+        "rate_limit": "1/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from gjallar:task",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from gjallar:task",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "gjallar:task"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "valid",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "valid",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from gjallar:eval",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from gjallar:eval",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "gjallar:eval"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a verified proof (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof signed by another key (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof Gjallar signed for another agent (legacy)",
+      "stage": "guard_junk_proof",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode and a proof Gjallar signed under another issuer (legacy)",
+      "stage": "guard_junk_proof",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a forged proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: invalid_signature",
+              "data": {
+                "reason": "invalid_signature",
+                "what": "invocationProof rejected: invalid_signature",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a malformed_claims proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_junk_proof",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: malformed proof",
+              "data": {
+                "reason": "malformed proof",
+                "what": "invocationProof rejected: malformed proof",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: malformed proof",
+              "data": {
+                "reason": "malformed proof",
+                "what": "invocationProof rejected: malformed proof",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "malformed_claims",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a other_agent proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_junk_proof",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: agentDid mismatch",
+              "data": {
+                "reason": "agentDid mismatch",
+                "what": "invocationProof rejected: agentDid mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_agent",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a other_issuer proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_junk_proof",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: issuer mismatch",
+              "data": {
+                "reason": "issuer mismatch",
+                "what": "invocationProof rejected: issuer mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "other_issuer",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a lifted proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: messageHash mismatch",
+              "data": {
+                "reason": "messageHash mismatch",
+                "what": "invocationProof rejected: messageHash mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: messageHash mismatch",
+              "data": {
+                "reason": "messageHash mismatch",
+                "what": "invocationProof rejected: messageHash mismatch",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "lifted",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "strict mode charges a replayed proof to the IP bucket before its 401 and leaves Gjallar's open (legacy)",
+      "stage": "guard_signature",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "rate_limit": "2/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: replay: nonce already seen",
+              "data": {
+                "reason": "replay: nonce already seen",
+                "what": "invocationProof rejected: replay: nonce already seen",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 401,
+            "error": {
+              "code": -32001,
+              "message": "invocationProof rejected: replay: nonce already seen",
+              "data": {
+                "reason": "replay: nonce already seen",
+                "what": "invocationProof rejected: replay: nonce already seen",
+                "why": "an attacker could self-sign with their own key, or replay a captured proof",
+                "fix": "ensure the call is a genuine Gjallar invocation, or set signature_mode='warn'"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "replayed",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 2 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 2 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "verified Gjallar calls have their own task and eval buckets (legacy)",
+      "stage": "guard_rate",
+      "dialect": "legacy",
+      "config": {
+        "public_url": "https://agent.example.com",
+        "signature_mode": "warn",
+        "rate_limit": "1/min"
+      },
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        },
+        "eval_handler": {
+          "returns": "{\"confidence\": 0.9, \"can_handle\": true, \"reasoning\": \"I book tables.\", \"capabilities_matched\": []}"
+        }
+      },
+      "calls": [
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "none",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "valid",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from gjallar:task",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from gjallar:task",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "gjallar:task"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "valid",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 200,
+            "ok": true,
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "valid",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from gjallar:eval",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from gjallar:eval",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "gjallar:eval"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "self_evaluate",
+          "proof": "none",
+          "message": "Can you book a table for 2 tonight at 7pm?",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        },
+        {
+          "intent": "task",
+          "proof": "forged",
+          "message": "Book a table for 2 tonight at 7pm",
+          "expect": {
+            "http_status": 429,
+            "error": {
+              "code": -32003,
+              "message": "more than 1 calls per 60s from ip:{client_ip}",
+              "data": {
+                "reason": "rate_limited",
+                "what": "more than 1 calls per 60s from ip:{client_ip}",
+                "why": "protects the agent's LLM budget from request floods",
+                "fix": "slow down, or raise serve(rate_limit=...) / set rate_limit=None to disable",
+                "bucket": "ip"
+              }
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "GetTask names a task this SDK never holds (1.0)",
+      "stage": "task_query",
+      "dialect": "1.0",
+      "config": {},
+      "agent": {
+        "handler": {
+          "returns": "ok"
+        }
+      },
+      "calls": [
+        {
+          "method": "GetTask",
+          "params": {
+            "id": "t-1"
+          },
+          "expect": {
+            "http_status": 200,
+            "error": {
+              "code": -32001,
+              "message": "Task not found: t-1"
+            },
+            "task_health_counts": false
+          }
+        }
+      ]
+    }
+  ]
+}

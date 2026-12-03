@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.36.0 — An agent's own refusals and blank replies count
+
+Gjallar treats every agent as an untrusted third party: nothing an agent
+returns may keep a failed or refused turn from counting, and only failures
+Gjallar's own records show it caused are exempt. This release makes the wire
+tell the agent's refusals apart from the SDK's guards, so Gjallar can apply
+that rule. Gjallar records its verdicts without changing any score first, and
+enforces them only after a date it announces at least 14 days ahead, in the
+release notice and the operator email.
+
+- **Wire change: a `HarnessReject` raised by your own code goes out as
+  JSON-RPC `-32000`.** From an input validator, the handler, an output filter
+  or the eval handler, whatever status and code it carries, it leaves as an
+  `AgentRefusal`: HTTP 200, `{"code": -32000, "message": what, "data":
+  {reason, what, why, fix, request_id}}` (HTTP 500 with the flat body in the
+  direct `{"message"}` shape). Only the SDK's own guards (size, rate,
+  signature) answer 401/413/429 or -32001..-32003. A handler that raised
+  `HarnessReject(429, ...)` to say "busy" now sends a `-32000`.
+- **Wire change: a blank reply is an error.** A reply made only of whitespace
+  (Python's `str.isspace` set, 29 characters) once the output filters and
+  `max_output_bytes` have run goes out as `-32000 "Internal handler error
+  (EmptyReply)"` instead of a completed task with empty text. A `NeedInput` is
+  never checked.
+- **Task health counts the agent's refusals and blank replies.** Everything
+  the agent's own code does on a task counts, input validators included; only
+  the SDK's guards and Gjallar's question do not. An input validator that
+  refuses Gjallar's own framing (the notice, the transcript, the answers
+  block) now trips task health and, once Gjallar enforces, counts against
+  the agent's record.
+- **Gjallar's verified calls get their own rate buckets.** A call whose
+  `invocationProof` verified is charged to `gjallar:task`, or `gjallar:eval`
+  for the "can you do this?" question, each at `rate_limit`, instead of the
+  caller's IP; so a flood from an address Gjallar shares cannot lock Gjallar
+  out. A proof that does not verify, junk or forged, is charged to the IP's
+  bucket before its 401, so it never skips rate limiting. Every 429 names its
+  bucket in `data.bucket` (`ip`, `gjallar:task` or `gjallar:eval`;
+  `RateLimited`, `IP_BUCKET`, `GJALLAR_TASK_BUCKET`, `GJALLAR_EVAL_BUCKET`).
+- **The proof's shape is checked before any key lookup.** A proof that could
+  never verify for this agent is refused inline, before it waits for any slot.
+  Some 401 reasons change: claims naming another agent are `agentDid
+  mismatch`, a `verificationMethod` naming another issuer is the new `issuer
+  mismatch`, a proof that is not an object (or whose `proofValue` is not a
+  string) is `malformed proof`, and an empty `{}` proof is `missing_proof` in
+  both SDKs.
+- **Key rotation no longer refuses Gjallar for an hour.** Every Ed25519 key in
+  Gjallar's `did.json` is trusted (at most 8), and a proof refused as
+  `invalid_signature` or `untrusted_issuer_key` makes the SDK fetch `did.json`
+  again, at most once every 30 seconds per issuer, before refusing. Consent
+  receipts are checked against the same keys. New:
+  `resolve_issuer_keys` / `resolveIssuerKeys`, `extract_ed25519_keys_from_did`
+  / `extractEd25519KeysFromDid`, `refresh_issuer_keys` / `refreshIssuerKeys`
+  and `prime_issuer_keys` / `primeIssuerKeys`, the public seam for tests and
+  agents that must start without reaching `did.json`. The single-key helpers
+  stay and return the first key.
+- **The app warns about limits below the network floors.** `serve()` and the
+  app factory log one warning per limit below what Gjallar may send (60 calls
+  in any 60 seconds, a 256 KiB message, a 1 MiB body); they never refuse to
+  start. `network_floor_problems(cfg)` (npm: `networkFloorProblems`) lists
+  them.
+- **Pipeline API.** The pipeline admits a call with `admit` (Size,
+  Rate(unsigned), Signature, Rate(signed)), and `run` takes its verdict as
+  `verified`. pip removes `check_cheap` and `run(skip_cheap_guards=...)` with
+  no alias (the pipeline is private). npm keeps `checkCheap` and
+  `skipCheapGuards` deprecated (the latter warns once), and `admit` is
+  optional on a `HarnessPipeline` you supply: without it the server leaves
+  admission to `run`. `PipelineAdmitArgs`, `AgentRefusal`, `EmptyReply`, the
+  bucket constants and the floor functions are exported from the npm root.
+
 ## 0.35.0 — A notice says each task comes from Gjallar (2026-10-11)
 
 An agent on the network is usually a chatbot its developer built for their own

@@ -40,7 +40,9 @@ import json as _json
 import logging
 import threading
 import time as _time
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any
 
 try:
@@ -110,25 +112,30 @@ def _decode_base58btc_ed25519(body: str) -> bytes:
     return decoded
 
 
-def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
-    """Pull the first Ed25519VerificationKey2020-style raw key out of a DID doc.
+def _check_ed25519_key_length(key: bytes) -> bytes:
+    if len(key) != 32:
+        raise ValueError(f"an Ed25519 public key is 32 bytes, not {len(key)}")
+    return key
 
-    Gjallar publishes its DID at ``/.well-known/did.json`` with a
-    ``verificationMethod`` array.  This helper reaches for the first entry
-    whose ``type`` contains ``Ed25519`` and pulls the
-    ``publicKeyMultibase`` / ``publicKeyBase64`` / ``publicKeyJwk`` form.
 
-    Returns the raw 32-byte Ed25519 public key. Raises ValueError on any
-    malformed document so callers can fail fast with a clear message.
-    """
-    methods = did_document.get("verificationMethod") or []
-    for method in methods:
-        type_str = str(method.get("type", ""))
-        jwk = method.get("publicKeyJwk") or {}
-        is_ed25519_type = "Ed25519" in type_str
+def _iter_ed25519_keys(did_document: dict[str, Any]) -> Iterator[tuple[str, bytes | ValueError]]:
+    """Yield every Ed25519 verification method's label and raw key, in
+    document order, or the ValueError that makes its key unusable. Each is
+    decoded only when it is asked for. A value of the wrong JSON type counts
+    as absent, so an entry of the wrong shape is never an Ed25519 method."""
+    methods = did_document.get("verificationMethod") if isinstance(did_document, dict) else None
+    for index, method in enumerate(methods if isinstance(methods, list) else []):
+        if not isinstance(method, dict):
+            continue
+        type_str = method.get("type")
+        jwk = method.get("publicKeyJwk")
+        jwk = jwk if isinstance(jwk, dict) else {}
+        is_ed25519_type = isinstance(type_str, str) and "Ed25519" in type_str
         is_ed25519_jwk = jwk.get("kty") == "OKP" and jwk.get("crv") == "Ed25519" and "x" in jwk
         if not (is_ed25519_type or is_ed25519_jwk):
             continue
+        method_id = method.get("id")
+        label = method_id if isinstance(method_id, str) else f"verificationMethod[{index}]"
         # publicKeyMultibase. Gjallar's own did.json (credential_service.
         # get_did_document) emits the spec-compliant "z" (base58btc) form the
         # Ed25519VerificationKey2020 type mandates: base58btc over the raw key
@@ -137,15 +144,67 @@ def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
         # (base64url) form is still accepted for did.json documents Gjallar
         # served before the Seam-B fix (see gjallar-api COORDINATION.md).
         multibase = method.get("publicKeyMultibase")
-        if isinstance(multibase, str) and multibase.startswith("u"):
-            return _b64_decode(multibase[1:])
-        if isinstance(multibase, str) and multibase.startswith("z"):
-            return _decode_base58btc_ed25519(multibase[1:])
-        if isinstance(method.get("publicKeyBase64"), str):
-            return _b64_decode(method["publicKeyBase64"])
-        if is_ed25519_jwk:
-            return _b64_decode(jwk["x"])
-    raise ValueError("DID document has no Ed25519 verification method")
+        try:
+            if isinstance(multibase, str) and multibase.startswith("u"):
+                key = _b64_decode(multibase[1:])
+            elif isinstance(multibase, str) and multibase.startswith("z"):
+                key = _decode_base58btc_ed25519(multibase[1:])
+            elif isinstance(method.get("publicKeyBase64"), str):
+                key = _b64_decode(method["publicKeyBase64"])
+            elif is_ed25519_jwk:
+                if not isinstance(jwk["x"], str):
+                    raise ValueError("the publicKeyJwk x is not a string")
+                key = _b64_decode(jwk["x"])
+            else:
+                continue
+            yield label, _check_ed25519_key_length(key)
+        except ValueError as exc:
+            yield label, exc
+
+
+def extract_ed25519_keys_from_did(did_document: dict[str, Any]) -> tuple[bytes, ...]:
+    """Every usable Ed25519 raw key in a DID doc, in document order.
+
+    Gjallar rotates its signing key by publishing the old key and the new one
+    side by side, so an agent trusts every key its did.json lists, looking at
+    the first ``MAX_ISSUER_KEYS``. One whose key does not decode to 32 bytes
+    is skipped with a warning: the keys beside it stay trusted, so one bad
+    entry can neither take the issuer offline nor stop a later proof from
+    failing for a reason that re-fetches did.json. Raises ValueError when the
+    document has no Ed25519 key, or the first entry's error when none is
+    usable.
+    """
+    keys: list[bytes] = []
+    unusable: list[tuple[str, ValueError]] = []
+    for label, key in islice(_iter_ed25519_keys(did_document), MAX_ISSUER_KEYS):
+        if isinstance(key, ValueError):
+            unusable.append((label, key))
+        else:
+            keys.append(key)
+    if not keys:
+        if unusable:
+            raise unusable[0][1]
+        raise ValueError("DID document has no Ed25519 verification method")
+    for label, exc in unusable:
+        logger.warning("Skipping the Ed25519 key %s in the DID document: %s", label, exc)
+    return tuple(keys)
+
+
+def extract_ed25519_key_from_did(did_document: dict[str, Any]) -> bytes:
+    """Pull the first Ed25519VerificationKey2020-style raw key out of a DID doc.
+
+    Gjallar publishes its DID at ``/.well-known/did.json`` with a
+    ``verificationMethod`` array.  This helper reaches for the first entry
+    whose ``type`` contains ``Ed25519`` and pulls the
+    ``publicKeyMultibase`` / ``publicKeyBase64`` / ``publicKeyJwk`` form.
+    The signature gate trusts every such key
+    (:func:`extract_ed25519_keys_from_did`); this one returns the first of
+    them.
+
+    Returns the raw 32-byte Ed25519 public key. Raises ValueError when the
+    document has no usable key so callers can fail fast with a clear message.
+    """
+    return extract_ed25519_keys_from_did(did_document)[0]
 
 
 # ===========================================================================
@@ -200,8 +259,20 @@ def _did_web_from_url(url: str) -> str:
     return f"did:web:{domain}"
 
 
-_DID_CACHE: dict[str, tuple[bytes, float]] = {}
+# Gjallar's signing keys, during a rotation as at any other time: every
+# Ed25519 key in its did.json is trusted (at most MAX_ISSUER_KEYS), and a proof
+# refused for one of REFRESH_REASONS makes the gate re-fetch did.json, at most
+# once per ISSUER_REFRESH_MIN_INTERVAL_S per issuer. Without the re-fetch an
+# agent would refuse Gjallar's new key for up to _DID_TTL_S after a rotation.
+MAX_ISSUER_KEYS = 8
+ISSUER_REFRESH_MIN_INTERVAL_S = 30.0
+REFRESH_REASONS = frozenset({"invalid_signature", "untrusted_issuer_key"})
+
+_ISSUER_KEY_CACHE: dict[str, tuple[tuple[bytes, ...], float]] = {}
 _DID_FAIL_CACHE: dict[str, float] = {}
+# When each issuer's did.json was last fetched (or primed), whether the fetch
+# worked or not: the refresh interval counts from here.
+_DID_LAST_FETCH: dict[str, float] = {}
 _DID_TTL_S = 3600.0
 _DID_FAIL_TTL_S = 30.0
 _DID_MAX_BYTES = 64 * 1024
@@ -225,12 +296,12 @@ def _did_lock(issuer_did: str) -> threading.Lock:
         return lock
 
 
-def _cached_issuer_key(issuer_did: str, now: float) -> bytes | None:
-    """Probe both DID caches: return the positively-cached key, raise on a
+def _cached_issuer_keys(issuer_did: str, now: float) -> tuple[bytes, ...] | None:
+    """Probe both DID caches: return the positively-cached keys, raise on a
     fresh negative-cache entry, or return None when a real fetch is needed.
-    Shared by resolve_issuer_key's lock-free fast path and its under-lock
+    Shared by resolve_issuer_keys's lock-free fast path and its under-lock
     re-check, so the two can never drift apart."""
-    cached = _DID_CACHE.get(issuer_did)
+    cached = _ISSUER_KEY_CACHE.get(issuer_did)
     if cached and now - cached[1] < _DID_TTL_S:
         return cached[0]
     failed_at = _DID_FAIL_CACHE.get(issuer_did)
@@ -277,17 +348,23 @@ def _warn_on_did_id_mismatch(issuer_did: str, doc: dict) -> None:
         )
 
 
-def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> bytes:
-    """Resolve Gjallar's canonical Ed25519 public key from its DID document.
+def _fetch_issuer_keys(issuer_did: str, fetch) -> tuple[bytes, ...]:
+    doc = fetch(_did_web_to_url(issuer_did))
+    _warn_on_did_id_mismatch(issuer_did, doc)
+    return extract_ed25519_keys_from_did(doc)
+
+
+def resolve_issuer_keys(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> tuple[bytes, ...]:
+    """Resolve every Ed25519 key in Gjallar's DID document, in document order.
 
     Positively cached with a TTL. Failures are **negatively** cached for a short
     window so a slow/down issuer is fetched at most once per interval instead of
     blocking every inbound call (an availability DoS). ``fetch`` is injectable
     for tests.
     """
-    key = _cached_issuer_key(issuer_did, clock())
-    if key is not None:
-        return key
+    keys = _cached_issuer_keys(issuer_did, clock())
+    if keys is not None:
+        return keys
     if fetch is None:
         fetch = _default_did_fetch
     with _did_lock(issuer_did):
@@ -296,19 +373,99 @@ def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) ->
         # cold-cache stampede collapses to ONE network fetch instead of one
         # blocking 5s fetch per concurrent handler thread.
         now = clock()
-        key = _cached_issuer_key(issuer_did, now)
-        if key is not None:
-            return key
+        keys = _cached_issuer_keys(issuer_did, now)
+        if keys is not None:
+            return keys
         try:
-            doc = fetch(_did_web_to_url(issuer_did))
-            _warn_on_did_id_mismatch(issuer_did, doc)
-            key = extract_ed25519_key_from_did(doc)
+            keys = _fetch_issuer_keys(issuer_did, fetch)
         except Exception:
             _DID_FAIL_CACHE[issuer_did] = now
+            _DID_LAST_FETCH[issuer_did] = now
             raise
-        _DID_CACHE[issuer_did] = (key, now)
+        _ISSUER_KEY_CACHE[issuer_did] = (keys, now)
         _DID_FAIL_CACHE.pop(issuer_did, None)
-        return key
+        _DID_LAST_FETCH[issuer_did] = now
+        return keys
+
+
+def resolve_issuer_key(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> bytes:
+    """Resolve Gjallar's first Ed25519 public key from its DID document.
+
+    The single-key form of :func:`resolve_issuer_keys`, sharing its caches.
+    """
+    return resolve_issuer_keys(issuer_did, fetch=fetch, clock=clock)[0]
+
+
+def refresh_issuer_keys(issuer_did: str, *, fetch=None, clock=_time.monotonic) -> tuple[bytes, ...]:
+    """Re-fetch Gjallar's DID document after a proof failed for a key reason.
+
+    Returns the keys trusted afterwards. The document is fetched at most once
+    per ``ISSUER_REFRESH_MIN_INTERVAL_S`` per issuer, counted from its last
+    fetch or prime, and that check runs before the lock is taken. While a
+    fetch for the issuer is in flight, a refresh returns the keys already
+    trusted instead of waiting for it, so a flood of forged proofs never
+    queues on the lock and concurrent refreshes collapse into one fetch. A
+    failed refresh keeps the keys already trusted and is not
+    negative-cached; it still counts toward the interval. An issuer the cache
+    does not hold (its keys came from somewhere else) is never fetched, and
+    the result is empty.
+    """
+    cached = _ISSUER_KEY_CACHE.get(issuer_did)
+    if cached is None:
+        return ()
+    last = _DID_LAST_FETCH.get(issuer_did)
+    if last is not None and clock() - last < ISSUER_REFRESH_MIN_INTERVAL_S:
+        return cached[0]
+    if fetch is None:
+        fetch = _default_did_fetch
+    lock = _did_lock(issuer_did)
+    # A fetch for this issuer is in flight: answer from the keys already
+    # trusted rather than hold a worker thread until it lands.
+    if not lock.acquire(blocking=False):
+        return _ISSUER_KEY_CACHE[issuer_did][0]
+    try:
+        # Another worker may have refreshed just before we took the lock.
+        now = clock()
+        last = _DID_LAST_FETCH.get(issuer_did)
+        if last is not None and now - last < ISSUER_REFRESH_MIN_INTERVAL_S:
+            return _ISSUER_KEY_CACHE[issuer_did][0]
+        try:
+            keys = _fetch_issuer_keys(issuer_did, fetch)
+        except Exception as exc:  # noqa: BLE001 - keep the keys already trusted
+            logger.warning(
+                "Could not refresh the keys of %s (%s); keeping the keys already trusted.",
+                issuer_did,
+                type(exc).__name__,
+            )
+            _DID_LAST_FETCH[issuer_did] = now
+            return _ISSUER_KEY_CACHE[issuer_did][0]
+        _ISSUER_KEY_CACHE[issuer_did] = (keys, now)
+        _DID_LAST_FETCH[issuer_did] = now
+        return keys
+    finally:
+        lock.release()
+
+
+def prime_issuer_keys(issuer_did: str, keys: Sequence[bytes], *, clock=_time.monotonic) -> None:
+    """Trust ``keys`` for ``issuer_did`` as if its did.json had just been fetched.
+
+    A public seam for tests and operations: a hermetic test, or an agent that
+    must start without reaching did.json, primes the keys instead. They stay
+    trusted for the usual cache TTL and are refreshed as fetched keys are.
+    Raises TypeError or ValueError for keys that could never verify a proof.
+    """
+    primed = tuple(keys)
+    for key in primed:
+        if not isinstance(key, bytes | bytearray):
+            raise TypeError("issuer keys must be bytes")
+        _check_ed25519_key_length(key)
+    if not 1 <= len(primed) <= MAX_ISSUER_KEYS:
+        raise ValueError(f"prime between 1 and {MAX_ISSUER_KEYS} issuer keys, not {len(primed)}")
+    now = clock()
+    with _did_lock(issuer_did):
+        _ISSUER_KEY_CACHE[issuer_did] = (tuple(bytes(k) for k in primed), now)
+        _DID_FAIL_CACHE.pop(issuer_did, None)
+        _DID_LAST_FETCH[issuer_did] = now
 
 
 # The claims that tie a proof to one call's id. A proof must carry at least
@@ -324,24 +481,29 @@ def verify_invocation_proof(
     message: str,
     task_id: str,
     agent_did: str,
-    resolved_key: bytes,
     seen_nonces: set,
+    resolved_key: bytes | None = None,
+    resolved_keys: Sequence[bytes] = (),
     message_id: str | None = None,
 ) -> SignatureVerificationResult:
     """Verify an inbound ``invocationProof`` OFFLINE against Gjallar's CANONICAL
-    key.
+    keys.
 
     SECURITY: this deliberately does NOT mirror gjallar-api's own
     ``verify_invocation_proof``, which trusts the embedded ``publicKeyBase64``
     (safe only for verifying one's own receipts). For an external agent that is
     a forgery hole — an attacker self-signs with their own key and embeds it.
-    Here the signature is verified against ``resolved_key`` (fetched from the
-    issuer's did.json), and any embedded key must EQUAL it. Then the proof is
-    bound to this exact call via messageHash / agentDid and the call's ids —
-    ``taskId`` and/or ``messageId``, whichever the proof carries, at least one
-    — and replayed nonces are rejected. ``message_id`` is the call's
-    ``message.messageId``.
+    Here the signature is verified against the trusted keys (fetched from the
+    issuer's did.json: ``resolved_key`` and every one of ``resolved_keys``),
+    and any embedded key must EQUAL one of them, which alone then checks the
+    signature. Then the proof is bound to this exact call via messageHash /
+    agentDid and the call's ids — ``taskId`` and/or ``messageId``, whichever
+    the proof carries, at least one — and replayed nonces are rejected.
+    ``message_id`` is the call's ``message.messageId``.
     """
+    trusted = (*(() if resolved_key is None else (resolved_key,)), *resolved_keys)
+    if not trusted:
+        raise TypeError("verify_invocation_proof needs resolved_key or resolved_keys")
     if not _HAS_CRYPTO or Ed25519PublicKey is None:
         return SignatureVerificationResult(
             False, "cryptography package not installed on this agent"
@@ -355,16 +517,24 @@ def verify_invocation_proof(
     embedded = proof.get("publicKeyBase64")
     if embedded:
         try:
-            if _b64_decode(embedded) != resolved_key:
-                return SignatureVerificationResult(False, "untrusted_issuer_key")
+            embedded_key = _b64_decode(embedded)
         except Exception:  # noqa: BLE001
             return SignatureVerificationResult(False, "untrusted_issuer_key")
+        if embedded_key not in trusted:
+            return SignatureVerificationResult(False, "untrusted_issuer_key")
+        trusted = (embedded_key,)
 
     try:
-        pubkey = Ed25519PublicKey.from_public_bytes(resolved_key)
-        pubkey.verify(_b64_decode(sig_b64), jcs_canonical(claims))
-    except InvalidSignature:
-        return SignatureVerificationResult(False, "invalid_signature")
+        signature = _b64_decode(sig_b64)
+        signed = jcs_canonical(claims)
+        for key in trusted:
+            try:
+                Ed25519PublicKey.from_public_bytes(key).verify(signature, signed)
+                break
+            except InvalidSignature:
+                continue
+        else:
+            return SignatureVerificationResult(False, "invalid_signature")
     except Exception as exc:  # noqa: BLE001
         return SignatureVerificationResult(False, f"verify error: {exc}")
 

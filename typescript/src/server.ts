@@ -23,7 +23,15 @@ import {
 } from "./a2aWire.js";
 import { isSelfEvaluation } from "./evaluation.js";
 import { runWithInvocation } from "./guard.js";
-import { HarnessReject } from "./harness/errors.js";
+import {
+  AGENT_REFUSAL_RPC_CODE,
+  AgentRefusal,
+  EMPTY_REPLY_CLASS,
+  EmptyReply,
+  HarnessReject,
+} from "./harness/errors.js";
+import { networkFloorProblems } from "./harness/floors.js";
+import { RateLimited } from "./harness/guards.js";
 import { routesToEvaluator } from "./harness/pipeline.js";
 import { RecentTasksFailed } from "./harness/taskHealth.js";
 import { Callback, runWithCallback } from "./history.js";
@@ -51,11 +59,14 @@ import type { GjallarAgent } from "./agent.js";
 // shared pool would silently re-freeze the agent). Node is a single-threaded
 // event loop, so the port bounds **concurrent in-flight handler invocations**
 // (async handlers) with a semaphore sized via GJALLAR_HANDLER_CONCURRENCY.
-// The cheap guards (size/rate) run INLINE before the limiter, so floods are
-// shed in microseconds even when every handler slot is saturated — queued
-// behind the limiter instead, each rejected-in-waiting request would pin its
-// buffered body (up to max_body_bytes) in an unbounded FIFO. Card fetches
-// never touch the limiter and stay live regardless.
+// Admission (size, rate, signature) runs BEFORE the limiter, so floods, junk
+// proofs and a verified call over Gjallar's budget are answered even when
+// every handler slot is saturated — queued behind the limiter instead, each
+// rejected-in-waiting request would pin its buffered body (up to
+// max_body_bytes) in an unbounded FIFO. Python checks a proof in slots of its
+// own, because its DID fetch blocks a thread; here it is an await, which
+// holds nothing. Card fetches never touch the limiter and stay live
+// regardless.
 //
 // Sync (blocking) JS handlers block the event loop — that is a JavaScript
 // fact, not something the limiter can fix; write `async` handlers for
@@ -173,40 +184,37 @@ interface DispatchArgs {
 /**
  * Run the guard pipeline + handler for one invocation.
  *
- * The cheap guards (size/rate) run INLINE here, before the limiter, so floods
- * are shed in microseconds even when every handler slot is saturated (see the
- * limiter note above). The rest — signature gate (DID fetch), input guard,
- * handler, output guard — runs inside a limiter slot. Throws HarnessReject on
- * guard rejection — each route maps it to its own envelope shape.
+ * `pipeline.admit` runs here, before the limiter: size, the proof's shape and
+ * signature, and the rate charge its verdict picks, so a call the SDK's
+ * guards refuse is answered even when every handler slot is saturated (see
+ * the limiter note above). The rest — input guard, handler, output guard —
+ * runs inside a limiter slot. Throws HarnessReject on guard rejection,
+ * AgentRefusal when the agent's own code refuses and EmptyReply on a blank
+ * reply — each route maps them to its own envelope shape.
  *
  * Both invoke routes MUST go through this helper: it is the single place that
- * guarantees the cheap guards run pre-limiter and are not re-run
- * (double-billed) inside the slot, and that picks the invocation's slots.
+ * guarantees admission runs pre-limiter and is not re-run (double-billed)
+ * inside the slot, and that picks the invocation's slots. A pipeline written
+ * without `admit` admits the call in `run`, inside the slot.
  */
 async function dispatchThroughPipeline(
   agent: GjallarAgent,
   args: DispatchArgs,
 ): Promise<string | NeedInput> {
   const pipeline = await agent.pipeline();
-  pipeline.checkCheap({
+  const call = {
     message: args.message,
     ctx: args.ctx,
     clientIp: args.clientIp,
     gjallarMeta: args.gjallarMeta,
     requestId: args.requestId,
-  });
+    isEval: args.isEval,
+  };
+  const verified = pipeline.admit === undefined ? undefined : await pipeline.admit(call);
   const limiter = dispatchLimiter(agent, args.isEval);
   await limiter.acquire();
   try {
-    return await pipeline.run({
-      message: args.message,
-      ctx: args.ctx,
-      clientIp: args.clientIp,
-      gjallarMeta: args.gjallarMeta,
-      requestId: args.requestId,
-      isEval: args.isEval,
-      skipCheapGuards: true,
-    });
+    return await pipeline.run({ ...call, verified });
   } finally {
     limiter.release();
   }
@@ -227,6 +235,38 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
     "content-length": Buffer.byteLength(body),
   });
   res.end(body);
+}
+
+const EMPTY_REPLY_MESSAGE = `Internal handler error (${EMPTY_REPLY_CLASS})`;
+
+/** The what/why/fix a guard's rejection or the agent's refusal carries, and
+ * the bucket a rate-limited call was charged to. */
+function rejectionData(e: HarnessReject | AgentRefusal): Record<string, string> {
+  const data: Record<string, string> = {
+    reason: e.reason,
+    what: e.what,
+    why: e.why,
+    fix: e.fix,
+    request_id: e.requestId,
+  };
+  if (e instanceof RateLimited) data["bucket"] = e.bucket;
+  return data;
+}
+
+/** The same, in the direct `{"message"}` shape's flat body. */
+function flatRejection(e: HarnessReject | AgentRefusal): Record<string, string> {
+  const { what, ...rest } = rejectionData(e);
+  return { error: what!, ...rest };
+}
+
+function logRefusal(e: AgentRefusal, method: string, intent: string): void {
+  logger.warning(`agent refused ${method} | req=${e.requestId} reason=${e.reason} intent=${intent}`);
+}
+
+function logEmptyReply(requestId: string, method: string, intent: string): void {
+  logger.warning(
+    `agent's reply to ${method} was blank after the output filters | req=${requestId} intent=${intent}`,
+  );
 }
 
 function errorClassName(e: unknown): string {
@@ -319,6 +359,9 @@ export interface GjallarApp {
 
 /** Create the Gjallar HTTP app serving the Gjallar protocol endpoints. */
 export function createGjallarApp(agent: GjallarAgent): GjallarApp {
+  if (agent.harnessConfig !== null) {
+    for (const problem of networkFloorProblems(agent.harnessConfig)) logger.warning(problem);
+  }
   const handler: http.RequestListener = (req, res) => {
     handleRequest(agent, req, res).catch((err: unknown) => {
       logger.exception("unhandled server error", err);
@@ -557,13 +600,19 @@ async function handleDirectMessage(
   } catch (e) {
     if (e instanceof HarnessReject) {
       // Guard rejection (size/rate/signature) — actionable what/why/fix.
-      sendJson(res, e.httpStatus, {
-        error: e.what,
-        reason: e.reason,
-        why: e.why,
-        fix: e.fix,
-        request_id: e.requestId,
-      });
+      sendJson(res, e.httpStatus, flatRejection(e));
+      return;
+    }
+    if (e instanceof AgentRefusal) {
+      // The agent's own code refused: what/why/fix, but a failure's 500,
+      // never the status the author chose.
+      logRefusal(e, "direct", "task");
+      sendJson(res, 500, flatRejection(e));
+      return;
+    }
+    if (e instanceof EmptyReply) {
+      logEmptyReply(requestId, "direct", "task");
+      sendJson(res, 500, { error: EMPTY_REPLY_MESSAGE });
       return;
     }
     if (e instanceof NeedInputValidationError) {
@@ -743,8 +792,10 @@ function needInputFailure(error: NeedInputValidationError, requestId: string): R
 
 /**
  * Map a failed send onto its JSON-RPC error envelope in both dialects.
- * Guards carry their actionable rejection; invalid need_input parameters use
- * bounded validation metadata. Other handler crashes expose only the class.
+ * Guards carry their actionable rejection; the agent's own refusal keeps its
+ * what/why/fix under -32000; invalid need_input parameters use bounded
+ * validation metadata. Other handler crashes, a blank reply included, expose
+ * only the class.
  */
 function sendMessageSendError(
   res: http.ServerResponse,
@@ -759,17 +810,28 @@ function sendMessageSendError(
     sendJson(res, e.httpStatus, {
       jsonrpc: "2.0",
       id: rpcId,
-      error: {
-        code: e.rpcCode,
-        message: e.what,
-        data: {
-          reason: e.reason,
-          what: e.what,
-          why: e.why,
-          fix: e.fix,
-          request_id: e.requestId,
-        },
-      },
+      error: { code: e.rpcCode, message: e.what, data: rejectionData(e) },
+    });
+    return;
+  }
+  if (e instanceof AgentRefusal) {
+    // The agent's own code refused (a validator, the handler, a filter, the
+    // eval handler). It keeps its what/why/fix but leaves as the handler
+    // error it is: only the SDK's guards answer 401/413/429.
+    logRefusal(e, ctx.method, ctx.intentLabel);
+    sendJson(res, 200, {
+      jsonrpc: "2.0",
+      id: rpcId,
+      error: { code: AGENT_REFUSAL_RPC_CODE, message: e.what, data: rejectionData(e) },
+    });
+    return;
+  }
+  if (e instanceof EmptyReply) {
+    logEmptyReply(ctx.requestId, ctx.method, ctx.intentLabel);
+    sendJson(res, 200, {
+      jsonrpc: "2.0",
+      id: rpcId,
+      error: { code: AGENT_REFUSAL_RPC_CODE, message: EMPTY_REPLY_MESSAGE },
     });
     return;
   }

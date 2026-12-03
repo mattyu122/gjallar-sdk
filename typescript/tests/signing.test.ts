@@ -6,16 +6,28 @@
  */
 
 import { readFileSync } from "node:fs";
-import { generateKeyPairSync, sign as cryptoSign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+import type { KeyObject } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { HarnessConfig } from "../src/harness/config.js";
+import type { GuardContext } from "../src/harness/config.js";
+import { HarnessReject } from "../src/harness/errors.js";
+import { SignatureGate } from "../src/harness/signature.js";
 import {
+  ISSUER_REFRESH_MIN_INTERVAL_S,
+  MAX_ISSUER_KEYS,
+  REFRESH_REASONS,
   didWebFromUrl,
   didWebToUrl,
   extractEd25519KeyFromDid,
+  extractEd25519KeysFromDid,
   hashContent,
   jcsCanonical,
+  primeIssuerKeys,
+  refreshIssuerKeys,
   resolveIssuerKey,
+  resolveIssuerKeys,
   verifyInvocationProof,
 } from "../src/signing.js";
 
@@ -547,5 +559,531 @@ describe("verifyInvocationProof — the messageId binding", () => {
 describe("hashContent", () => {
   it("is sha256-prefixed hex over utf-8", () => {
     expect(hashContent(VEC.message)).toBe(VEC.invocationProof.claims["messageHash"]);
+  });
+});
+
+// --- Gjallar's key rotation (../../tests/vectors/issuer_keys.json) -----------
+//
+// Mirrors the rotation section of ../tests/test_signature_verify.py: every
+// Ed25519 key in Gjallar's did.json is trusted, and a proof that fails for a
+// key reason makes the SDK re-fetch did.json, at most once per 30 s per issuer.
+
+const KEYS = JSON.parse(
+  readFileSync(new URL("../../tests/vectors/issuer_keys.json", import.meta.url), "utf-8"),
+) as {
+  max_issuer_keys: number;
+  refresh_min_interval_s: number;
+  refresh_reasons: string[];
+  message: string;
+  task_id: string;
+  agent_did: string;
+  extraction: { name: string; did_document: Record<string, unknown>; keys_b64: string[] }[];
+  no_key: { did_document: Record<string, unknown>; error: string };
+  verification: {
+    name: string;
+    trusted_keys_b64: string[];
+    invocationProof: Record<string, unknown>;
+    reason: string | null;
+  }[];
+};
+const ROTATION_DOC = KEYS.extraction[0]!.did_document;
+
+const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+
+function seedKey(start: number): KeyObject {
+  return createPrivateKey({
+    key: Buffer.concat([PKCS8_ED25519_PREFIX, range(32, start)]),
+    format: "der",
+    type: "pkcs8",
+  });
+}
+
+function rawPublic(privateKey: KeyObject): Buffer {
+  const der = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  return Buffer.from(der.subarray(der.length - 32));
+}
+
+const OLD = seedKey(0); // the issuer key in invocation_proof.json
+const NEW = seedKey(32);
+const OLD_PUB = rawPublic(OLD);
+const NEW_PUB = rawPublic(NEW);
+
+function keyProof(privateKey: KeyObject, nonce: string, embed?: Buffer): Record<string, unknown> {
+  const claims = {
+    nonce,
+    taskId: KEYS.task_id,
+    agentDid: KEYS.agent_did,
+    messageHash: hashContent(KEYS.message),
+  };
+  const proof: Record<string, unknown> = {
+    claims,
+    proofValue: Buffer.from(cryptoSign(null, jcsCanonical(claims), privateKey)).toString("base64url"),
+  };
+  if (embed !== undefined) proof["publicKeyBase64"] = embed.toString("base64url");
+  return proof;
+}
+
+function keysDoc(...keys: Buffer[]): Record<string, unknown> {
+  return {
+    verificationMethod: keys.map((k) => ({
+      type: "Ed25519VerificationKey2020",
+      publicKeyMultibase: "u" + k.toString("base64url"),
+    })),
+  };
+}
+
+/** A did.json fetch that counts its calls and serves `doc`, or throws. */
+function countingFetch(doc: Record<string, unknown> | null): { calls: number; fetchImpl: () => unknown } {
+  const counter = {
+    calls: 0,
+    fetchImpl: (): unknown => {
+      counter.calls += 1;
+      if (doc === null) throw new Error("issuer down");
+      return doc;
+    },
+  };
+  return counter;
+}
+
+const asHex = (keys: readonly Uint8Array[]): string[] => keys.map((k) => Buffer.from(k).toString("hex"));
+
+describe("issuer key rotation: the vector", () => {
+  it("pins the rotation constants", () => {
+    expect(MAX_ISSUER_KEYS).toBe(KEYS.max_issuer_keys);
+    expect(ISSUER_REFRESH_MIN_INTERVAL_S).toBe(KEYS.refresh_min_interval_s);
+    expect([...REFRESH_REASONS].sort()).toEqual([...KEYS.refresh_reasons].sort());
+  });
+
+  it.each(KEYS.extraction.map((c) => [c.name, c] as const))(
+    "extracts every Ed25519 key in document order: %s",
+    (_name, c) => {
+      const expected = c.keys_b64.map((k) => Buffer.from(k, "base64url").toString("hex"));
+      expect(asHex(extractEd25519KeysFromDid(c.did_document))).toEqual(expected);
+      // The single-key helper keeps returning the first.
+      expect(extractEd25519KeyFromDid(c.did_document).toString("hex")).toBe(expected[0]);
+    },
+  );
+
+  it("refuses a document with no Ed25519 key in both helpers", () => {
+    expect(() => extractEd25519KeysFromDid(KEYS.no_key.did_document)).toThrow(KEYS.no_key.error);
+    expect(() => extractEd25519KeyFromDid(KEYS.no_key.did_document)).toThrow(KEYS.no_key.error);
+  });
+
+  it.each(KEYS.verification.map((c) => [c.name, c] as const))(
+    "verifies a proof against the trusted keys: %s",
+    (_name, c) => {
+      const res = verifyInvocationProof(c.invocationProof, {
+        message: KEYS.message,
+        taskId: KEYS.task_id,
+        agentDid: KEYS.agent_did,
+        resolvedKeys: c.trusted_keys_b64.map((k) => Buffer.from(k, "base64url")),
+        seenNonces: new Set<string>(),
+      });
+      expect(res.reason).toBe(c.reason);
+      expect(res.ok).toBe(c.reason === null);
+    },
+  );
+
+  it("still verifies the golden proof against the rotation keys", () => {
+    const res = verifyInvocationProof(VEC.invocationProof, {
+      message: VEC.message,
+      taskId: VEC.task_id,
+      agentDid: VEC.agent_did,
+      resolvedKeys: extractEd25519KeysFromDid(ROTATION_DOC),
+      seenNonces: new Set<string>(),
+    });
+    expect(res).toEqual({ ok: true, reason: null });
+  });
+
+  it("treats verifying without any key as a programming error", () => {
+    expect(() =>
+      verifyInvocationProof(VEC.invocationProof, {
+        message: VEC.message,
+        taskId: VEC.task_id,
+        agentDid: VEC.agent_did,
+        seenNonces: new Set<string>(),
+      }),
+    ).toThrow(TypeError);
+  });
+});
+
+describe("issuer key rotation: resolve, prime and refresh", () => {
+  // Module-level caches persist across tests: every test uses a UNIQUE issuer.
+
+  it("resolves every key, and the single-key seam the first", async () => {
+    const f = countingFetch(ROTATION_DOC);
+    const issuer = "did:web:rotation-resolve.example.com";
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl }))).toEqual(asHex([OLD_PUB, NEW_PUB]));
+    expect((await resolveIssuerKey(issuer, { fetchImpl: f.fetchImpl })).equals(OLD_PUB)).toBe(true);
+    expect(f.calls).toBe(1);
+  });
+
+  it("resolves primed keys without a fetch", async () => {
+    const issuer = "did:web:rotation-primed.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB, NEW_PUB]);
+    const f = countingFetch(null);
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl }))).toEqual(asHex([OLD_PUB, NEW_PUB]));
+    expect((await resolveIssuerKey(issuer, { fetchImpl: f.fetchImpl })).equals(OLD_PUB)).toBe(true);
+    expect(f.calls).toBe(0);
+  });
+
+  it.each([
+    ["none", [], RangeError],
+    ["short", [Buffer.alloc(31)], RangeError],
+    ["too many", Array.from({ length: 9 }, () => Buffer.alloc(32)), RangeError],
+    ["not bytes", ["not bytes"], TypeError],
+  ] as const)("refuses to prime keys that could never verify: %s", (_name, keys, error) => {
+    expect(() =>
+      primeIssuerKeys("did:web:rotation-bad-prime.example.com", keys as unknown as Uint8Array[]),
+    ).toThrow(error);
+  });
+
+  it("fetches the new keys once the interval has passed", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-refresh.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    const f = countingFetch(ROTATION_DOC);
+    t = 29;
+    expect(asHex(await refreshIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock }))).toEqual(asHex([OLD_PUB]));
+    expect(f.calls).toBe(0);
+    t = 30;
+    expect(asHex(await refreshIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock }))).toEqual(
+      asHex([OLD_PUB, NEW_PUB]),
+    );
+    expect(f.calls).toBe(1);
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock }))).toEqual(
+      asHex([OLD_PUB, NEW_PUB]),
+    );
+    expect(f.calls).toBe(1);
+  });
+
+  it("answers a second refresh within the interval from the cache, with no fetch", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-no-pileup.example.com";
+    const f = countingFetch(keysDoc(OLD_PUB));
+    await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock });
+    t = 100;
+    await refreshIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock });
+    expect(f.calls).toBe(2);
+    t = 129;
+    expect(asHex(await refreshIssuerKeys(issuer, { fetchImpl: f.fetchImpl, clock }))).toEqual(asHex([OLD_PUB]));
+    expect(f.calls).toBe(2);
+  });
+
+  it("keeps the old keys when a refresh fails, and leaves the negative cache alone", async () => {
+    const DID_TTL_S = 3600; // how long signing.ts trusts fetched or primed keys
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-failed-refresh.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    const down = countingFetch(null);
+    // Just before the primed keys expire, so a negative-cache entry written
+    // here would still be fresh when the next resolve has to fetch.
+    t = DID_TTL_S - 10;
+    expect(asHex(await refreshIssuerKeys(issuer, { fetchImpl: down.fetchImpl, clock }))).toEqual(asHex([OLD_PUB]));
+    expect(down.calls).toBe(1);
+    // Still trusted: resolving needs no fetch and does not throw.
+    t = DID_TTL_S - 9;
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: down.fetchImpl, clock }))).toEqual(asHex([OLD_PUB]));
+    // The failed attempt counts toward the interval too.
+    t = DID_TTL_S - 5;
+    await refreshIssuerKeys(issuer, { fetchImpl: down.fetchImpl, clock });
+    expect(down.calls).toBe(1);
+    // Not negative-cached: once the keys expire, resolving fetches again.
+    const up = countingFetch(ROTATION_DOC);
+    t = DID_TTL_S + 1;
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: up.fetchImpl, clock }))).toEqual(
+      asHex([OLD_PUB, NEW_PUB]),
+    );
+    expect(up.calls).toBe(1);
+  });
+
+  it("collapses concurrent refreshes into one fetch, and none waits for it", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-concurrent.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    t = 100;
+    let calls = 0;
+    let release: (() => void) | undefined;
+    const fetchImpl = (): Promise<unknown> => {
+      calls += 1;
+      return new Promise<unknown>((resolve) => {
+        release = () => resolve(ROTATION_DOC);
+      });
+    };
+    const first = refreshIssuerKeys(issuer, { fetchImpl, clock });
+    // While that refresh is in flight, others answer at once from the keys
+    // already trusted: no second fetch, and no waiting for the first.
+    const during = Array.from({ length: 5 }, () => refreshIssuerKeys(issuer, { fetchImpl, clock }));
+    let settled = 0;
+    for (const p of during) void p.then(() => (settled += 1));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(settled).toBe(5);
+    release!();
+    for (const r of await Promise.all(during)) expect(asHex(r)).toEqual(asHex([OLD_PUB]));
+    expect(asHex(await first)).toEqual(asHex([OLD_PUB, NEW_PUB]));
+    expect(calls).toBe(1);
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl, clock }))).toEqual(asHex([OLD_PUB, NEW_PUB]));
+  });
+
+  it("never refreshes an issuer the cache does not hold", async () => {
+    const f = countingFetch(ROTATION_DOC);
+    expect(await refreshIssuerKeys("did:web:rotation-unknown.example.com", { fetchImpl: f.fetchImpl })).toEqual([]);
+    expect(f.calls).toBe(0);
+  });
+});
+
+function keyMethod(raw: Buffer, id: string): Record<string, unknown> {
+  return { id, type: "Ed25519VerificationKey2020", publicKeyMultibase: "u" + raw.toString("base64url") };
+}
+
+// Key entries an issuer could publish by mistake. Each is skipped, so the keys
+// beside it stay trusted; the same entries are in test_signature_verify.py.
+const UNUSABLE: Record<string, Record<string, unknown>> = {
+  "a 31-byte key": {
+    id: "did:web:gjallarai.com#key-bad",
+    type: "Ed25519VerificationKey2020",
+    publicKeyBase64: Buffer.alloc(31).toString("base64url"),
+  },
+  "a key that is not base58": {
+    id: "did:web:gjallarai.com#key-bad",
+    type: "Ed25519VerificationKey2020",
+    publicKeyMultibase: "z!!!notbase58",
+  },
+  "a JWK whose x is not a string": {
+    id: "did:web:gjallarai.com#key-bad",
+    publicKeyJwk: { kty: "OKP", crv: "Ed25519", x: 123 },
+  },
+};
+const UNUSABLE_CASES = Object.entries(UNUSABLE);
+
+const THIRD_PUB_B64 = Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)).toString("base64url");
+
+// Entries of the wrong JSON shape. None is an Ed25519 verification method, so
+// each is passed over without a warning and never trusted, in both SDKs; the
+// same entries are in test_signature_verify.py.
+const MALFORMED: Record<string, unknown> = {
+  null: null,
+  "a string": "junk",
+  "a number": 7,
+  "a list": ["Ed25519VerificationKey2020"],
+  "a JWK that is a string": { type: "Ed25519VerificationKey2020", publicKeyJwk: "oops" },
+  "a type that is an object": { type: { Ed25519: true }, publicKeyBase64: THIRD_PUB_B64 },
+  "a type that is a list": { type: ["Ed25519VerificationKey2020"], publicKeyBase64: THIRD_PUB_B64 },
+};
+const MALFORMED_CASES = Object.entries(MALFORMED);
+
+describe("issuer key rotation: an unusable key entry", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(UNUSABLE_CASES)("is skipped and the others stay trusted: %s", (_name, bad) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const old = keyMethod(OLD_PUB, "did:web:gjallarai.com#key-1");
+    const nu = keyMethod(NEW_PUB, "did:web:gjallarai.com#key-2");
+    expect(asHex(extractEd25519KeysFromDid({ verificationMethod: [old, bad] }))).toEqual(asHex([OLD_PUB]));
+    const after = { verificationMethod: [bad, nu] };
+    expect(asHex(extractEd25519KeysFromDid(after))).toEqual(asHex([NEW_PUB]));
+    expect(extractEd25519KeyFromDid(after).equals(NEW_PUB)).toBe(true);
+  });
+
+  it("warns with its id when it is skipped", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    extractEd25519KeysFromDid({ verificationMethod: [keyMethod(OLD_PUB, "k1"), UNUSABLE["a 31-byte key"]!] });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]![0])).toMatch(
+      /^\[gjallar\] Skipping the Ed25519 key did:web:gjallarai\.com#key-bad in the DID document: /,
+    );
+  });
+
+  it("refuses a document whose every key is unusable, with the first reason", () => {
+    const doc = { verificationMethod: [UNUSABLE["a 31-byte key"]!, UNUSABLE["a key that is not base58"]!] };
+    expect(() => extractEd25519KeysFromDid(doc)).toThrow("an Ed25519 public key is 32 bytes, not 31");
+    expect(() => extractEd25519KeyFromDid(doc)).toThrow("an Ed25519 public key is 32 bytes, not 31");
+  });
+
+  it("refuses a JWK whose x is not a string with that reason", () => {
+    const doc = { verificationMethod: [UNUSABLE["a JWK whose x is not a string"]!] };
+    expect(() => extractEd25519KeysFromDid(doc)).toThrow(/^the publicKeyJwk x is not a string$/);
+  });
+
+  it.each(UNUSABLE_CASES)("does not stop the rest resolving: %s", async (name, bad) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = countingFetch({ verificationMethod: [keyMethod(OLD_PUB, "k1"), bad] });
+    const issuer = `did:web:rotation-unusable-resolve-${name.replace(/\W+/g, "-")}.example.com`;
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl }))).toEqual(asHex([OLD_PUB]));
+  });
+});
+
+describe("issuer key rotation: an entry of the wrong shape", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(MALFORMED_CASES)("is passed over silently: %s", (_name, bad) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const old = keyMethod(OLD_PUB, "did:web:gjallarai.com#key-1");
+    const nu = keyMethod(NEW_PUB, "did:web:gjallarai.com#key-2");
+    expect(asHex(extractEd25519KeysFromDid({ verificationMethod: [old, bad] }))).toEqual(asHex([OLD_PUB]));
+    expect(asHex(extractEd25519KeysFromDid({ verificationMethod: [bad, nu] }))).toEqual(asHex([NEW_PUB]));
+    expect(warn).not.toHaveBeenCalled();
+    expect(() => extractEd25519KeysFromDid({ verificationMethod: [bad] })).toThrow(
+      "DID document has no Ed25519 verification method",
+    );
+  });
+
+  it.each(MALFORMED_CASES)("does not stop the rest resolving: %s", async (name, bad) => {
+    const f = countingFetch({ verificationMethod: [keyMethod(OLD_PUB, "k1"), bad] });
+    const issuer = `did:web:rotation-malformed-resolve-${name.replace(/\W+/g, "-")}.example.com`;
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl }))).toEqual(asHex([OLD_PUB]));
+    expect(asHex(await resolveIssuerKeys(issuer, { fetchImpl: f.fetchImpl }))).toEqual(asHex([OLD_PUB]));
+    expect(f.calls).toBe(1);
+  });
+
+  it.each([
+    ["null", null],
+    ["a list", []],
+    ["a string", "junk"],
+    ["methods as a string", { verificationMethod: "junk" }],
+    ["methods as an object", { verificationMethod: { id: "k1" } }],
+  ])("finds no Ed25519 key in a document of the wrong shape: %s", (_name, doc) => {
+    expect(() => extractEd25519KeysFromDid(doc as unknown as Record<string, unknown>)).toThrow(
+      "DID document has no Ed25519 verification method",
+    );
+  });
+});
+
+describe("issuer key rotation: the signature gate", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** Serve `doc` from the gate's default did.json fetch, counting the calls. */
+  function stubDidFetch(doc: Record<string, unknown>): { calls: number } {
+    const counter = { calls: 0 };
+    vi.stubGlobal("fetch", async () => {
+      counter.calls += 1;
+      return new Response(JSON.stringify(doc), { status: 200 });
+    });
+    return counter;
+  }
+
+  function rotationGate(issuer: string, clock: () => number): SignatureGate {
+    const cfg = new HarnessConfig({
+      signatureMode: "strict",
+      publicUrl: "https://bella.example.com",
+      issuerDid: issuer,
+    });
+    return new SignatureGate(cfg, null, { clock });
+  }
+
+  function gateCtx(proof: Record<string, unknown>): GuardContext {
+    return {
+      message: KEYS.message,
+      agentContext: { contextId: "ctx-1", taskId: KEYS.task_id },
+      clientIp: "1.2.3.4",
+      gjallarMeta: { invocationProof: proof },
+      requestId: "r1",
+    };
+  }
+
+  async function rejection(p: Promise<unknown>): Promise<HarnessReject> {
+    try {
+      await p;
+    } catch (exc) {
+      expect(exc).toBeInstanceOf(HarnessReject);
+      return exc as HarnessReject;
+    }
+    throw new Error("expected HarnessReject, nothing was thrown");
+  }
+
+  it("accepts a proof by the new key after exactly one refresh", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-gate.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    const fetched = stubDidFetch(ROTATION_DOC);
+    const gate = rotationGate(issuer, clock);
+
+    t = 100;
+    expect(await gate.check(gateCtx(keyProof(NEW, "n-1")))).toBe(true);
+    expect(fetched.calls).toBe(1);
+    expect(await gate.check(gateCtx(keyProof(NEW, "n-2")))).toBe(true);
+    expect(await gate.check(gateCtx(keyProof(OLD, "n-3")))).toBe(true);
+    expect(fetched.calls).toBe(1);
+  });
+
+  it.each(UNUSABLE_CASES)(
+    "fetches the new key although did.json also lists an unusable one: %s",
+    async (name, bad) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let t = 0;
+      const clock = (): number => t;
+      const issuer = `did:web:rotation-gate-unusable-${name.replace(/\W+/g, "-")}.example.com`;
+      const served = { doc: { verificationMethod: [keyMethod(OLD_PUB, "k1"), bad] } as Record<string, unknown> };
+      const fetched = { calls: 0 };
+      vi.stubGlobal("fetch", async () => {
+        fetched.calls += 1;
+        return new Response(JSON.stringify(served.doc), { status: 200 });
+      });
+      const gate = rotationGate(issuer, clock);
+
+      expect(await gate.check(gateCtx(keyProof(OLD, "u-1")))).toBe(true);
+      expect(fetched.calls).toBe(1);
+      served.doc = ROTATION_DOC;
+      t = 100;
+      expect(await gate.check(gateCtx(keyProof(NEW, "u-2")))).toBe(true);
+      expect(fetched.calls).toBe(2);
+    },
+  );
+
+  it("refreshes once for a forged proof and still refuses it", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-gate-forged.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    const fetched = stubDidFetch(keysDoc(OLD_PUB));
+    const gate = rotationGate(issuer, clock);
+    const forger = seedKey(64);
+
+    t = 100;
+    const first = await rejection(gate.check(gateCtx(keyProof(forger, "f-1"))));
+    expect([first.httpStatus, first.reason]).toEqual([401, "invalid_signature"]);
+    const second = await rejection(gate.check(gateCtx(keyProof(forger, "f-2", rawPublic(forger)))));
+    expect(second.reason).toBe("untrusted_issuer_key");
+    expect(fetched.calls).toBe(1);
+  });
+
+  it("never refreshes for a proof refused for another reason", async () => {
+    let t = 0;
+    const clock = (): number => t;
+    const issuer = "did:web:rotation-gate-replay.example.com";
+    primeIssuerKeys(issuer, [OLD_PUB], { clock });
+    const fetched = stubDidFetch(ROTATION_DOC);
+    const gate = rotationGate(issuer, clock);
+
+    t = 100;
+    const proof = keyProof(OLD, "r-1");
+    expect(await gate.check(gateCtx(proof))).toBe(true);
+    const replay = await rejection(gate.check(gateCtx(proof)));
+    expect(replay.reason).toContain("replay");
+    expect(fetched.calls).toBe(0);
+  });
+
+  it("trusts an injected resolver's key as the whole truth and never refreshes it", async () => {
+    const fetched = stubDidFetch(ROTATION_DOC);
+    const gate = new SignatureGate(
+      new HarnessConfig({ signatureMode: "strict", publicUrl: "https://bella.example.com" }),
+      null,
+      { resolveIssuerKey: async () => OLD_PUB },
+    );
+    const e = await rejection(gate.check(gateCtx(keyProof(NEW, "i-1"))));
+    expect(e.reason).toBe("invalid_signature");
+    expect(fetched.calls).toBe(0);
   });
 });
