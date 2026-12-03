@@ -1,5 +1,62 @@
 # Changelog
 
+## Unreleased
+
+**The model can read this conversation's history when a request needs it.**
+Gjallar sends each request with only its latest few exchanges with the agent,
+shortened, and one line when older ones exist. `history.fetch()` has always
+been able to read the stored ones; a model could not ask for them. Now it can.
+
+- New model tool, `read_current_conversation_history`, in both packages. The
+  schema: `history.fetch_tool(target)` / `fetchTool(target)`, in every provider
+  envelope `recall_tool` supports. The executor:
+  `history.run_fetch_tool(arguments)` and `history.run_fetch_tool_async(arguments)`
+  / `runFetchTool(args)`. The callable for frameworks that take functions:
+  `history.fetch_tool_function()` and `history.fetch_tool_async_function()` /
+  `fetchToolFunction()`. The schema alone reads nothing: a loop has to run the
+  model's call through the executor and return the result.
+- It reads the agent's own exchanges with Gjallar in the **current**
+  conversation, in full. It is a separate tool from `recall_past_conversations`,
+  which searches the same customer's earlier conversations and needs their
+  consent. Recall, its consent and the auto-recall default are unchanged.
+- The model supplies one optional position, `before_sequence`, and nothing that
+  names a conversation, an agent or a customer: scope comes from the callback
+  Gjallar sent with the request. A position must be left out or be a
+  `next_before_sequence` an earlier result in the same request handed out; an
+  invented one is refused, because it would read the wrong window without the
+  model being able to tell.
+- Reads are budgeted per invocation, not per wrapper, by
+  `HistoryToolLimits`: 20 messages a read, 2 reads, 16,000 characters of stored
+  content, 10 seconds a read. Creating another wrapper does not reset the
+  count, the next invocation starts fresh, and concurrent invocations keep
+  their own. A page that does not fit the allowance keeps its newest messages;
+  the older ones stay reachable and cost no second request. These sit on top
+  of Gjallar's own limits.
+- Every result has a `status`: `success`, `unavailable`, `permission_denied`,
+  `budget_exhausted` or `error`, with a `code` and a `reason` when nothing was
+  read. Only a success carries `messages`, so a read that did not happen cannot
+  be taken for an empty history, and every such result says earlier exchanges
+  are unknown, not absent. A 200 answer the tool cannot vouch for (no
+  `messages`, no `has_more`, a message without its text or sequence number, a
+  page that is not below the position asked for) is `malformed_response`,
+  never an empty page.
+- An HTTP 429 from Gjallar is `budget_exhausted` / `server_call_limit` whether
+  it is the request's own call allowance or the network's per-address rate
+  limit: the tool cannot tell them apart, and its wording claims neither.
+- A successful result says how to treat it (`how_to_read`) and what it does
+  and does not cover (`coverage`), so the rules reach the model with the data
+  whatever the developer's prompt says. `speaker` is `gjallar` or `you`; the
+  wire's `user` role is never shown to a model, where it would read as the
+  customer.
+- `history.fetch()` is unchanged. Its docs now say what it reads: the agent's
+  stored exchanges with Gjallar, not "older conversation turns".
+- The two packages produce the same result text, byte for byte, for every case
+  in `tests/vectors/history_tool.json`. Accepted deviations
+  (`typescript/DESIGN.md`): the TypeScript callable takes the tool call's
+  input object and has no separate async form.
+- No wire change. Nothing new is sent or expected by Gjallar; an older network
+  that sends no callback gets `unavailable`.
+
 ## 0.36.0 — An agent's own refusals and blank replies count
 
 Gjallar treats every agent as an untrusted third party: nothing an agent

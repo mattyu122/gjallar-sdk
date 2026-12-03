@@ -1,0 +1,2289 @@
+{
+  "_about": "Results of the current-conversation history tool that both SDKs must produce, byte for byte. See README.md in this directory.",
+  "cases": [
+    {
+      "name": "outside an invocation",
+      "invocation": "none",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "unavailable",
+            "code": "not_in_invocation",
+            "reason": "History is not available here: this call is not running inside a Gjallar request.",
+            "reads_remaining": 0,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": []
+    },
+    {
+      "name": "an invocation without history access",
+      "invocation": "no_callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "unavailable",
+            "code": "callback_not_provided",
+            "reason": "History is not available for this request: Gjallar sent no history access with it.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": []
+    },
+    {
+      "name": "newest page, then back to the start",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 3,
+                "message_id": "row1:asked",
+                "speaker": "gjallar",
+                "content": "m3........",
+                "created_at": "2026-11-17T10:03:00Z"
+              },
+              {
+                "sequence": 4,
+                "message_id": "row1:answered",
+                "speaker": "you",
+                "content": "m4........",
+                "created_at": "2026-11-17T10:04:00Z"
+              },
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 3,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=3. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 3
+          },
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 1,
+                "message_id": "row0:asked",
+                "speaker": "gjallar",
+                "content": "m1........",
+                "created_at": "2026-11-17T10:01:00Z"
+              },
+              {
+                "sequence": 2,
+                "message_id": "row0:answered",
+                "speaker": "you",
+                "content": "m2........",
+                "created_at": "2026-11-17T10:02:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 6,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "This reaches the start of the stored exchanges: nothing older exists."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 4
+        },
+        {
+          "limit": 4,
+          "before_sequence": 3
+        }
+      ]
+    },
+    {
+      "name": "no exchanges stored yet",
+      "invocation": "callback",
+      "stored": [],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [],
+            "returned": 0,
+            "total_stored": 0,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "The read succeeded and no exchanges are stored for this conversation yet."
+          }
+        },
+        {
+          "arguments": {},
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [],
+            "returned": 0,
+            "total_stored": 0,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": true,
+            "reads_remaining": 1,
+            "coverage": "The read succeeded and no exchanges are stored for this conversation yet."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a position this request never gave out",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        },
+        {
+          "message_id": "row3:asked",
+          "role": "user",
+          "content": "m7........",
+          "sequence_num": 7,
+          "created_at": "2026-11-17T10:07:00Z"
+        },
+        {
+          "message_id": "row3:answered",
+          "role": "assistant",
+          "content": "m8........",
+          "sequence_num": 8,
+          "created_at": "2026-11-17T10:08:00Z"
+        },
+        {
+          "message_id": "row4:asked",
+          "role": "user",
+          "content": "m9........",
+          "sequence_num": 9,
+          "created_at": "2026-11-17T10:09:00Z"
+        },
+        {
+          "message_id": "row4:answered",
+          "role": "assistant",
+          "content": "m10.......",
+          "sequence_num": 10,
+          "created_at": "2026-11-17T10:10:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {
+            "before_sequence": 3
+          },
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "error",
+            "code": "cursor_not_issued",
+            "reason": "before_sequence must be left out, or be a next_before_sequence value from an earlier result in this request; none has been given yet, so leave it out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 7,
+                "message_id": "row3:asked",
+                "speaker": "gjallar",
+                "content": "m7........",
+                "created_at": "2026-11-17T10:07:00Z"
+              },
+              {
+                "sequence": 8,
+                "message_id": "row3:answered",
+                "speaker": "you",
+                "content": "m8........",
+                "created_at": "2026-11-17T10:08:00Z"
+              },
+              {
+                "sequence": 9,
+                "message_id": "row4:asked",
+                "speaker": "gjallar",
+                "content": "m9........",
+                "created_at": "2026-11-17T10:09:00Z"
+              },
+              {
+                "sequence": 10,
+                "message_id": "row4:answered",
+                "speaker": "you",
+                "content": "m10.......",
+                "created_at": "2026-11-17T10:10:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 10,
+            "has_more": true,
+            "next_before_sequence": 7,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=7. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 2
+          },
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "error",
+            "code": "cursor_not_issued",
+            "reason": "before_sequence must be left out, or be a next_before_sequence value from an earlier result in this request (7).",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "7"
+          },
+          "limits": {
+            "page_size": 4
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 3,
+                "message_id": "row1:asked",
+                "speaker": "gjallar",
+                "content": "m3........",
+                "created_at": "2026-11-17T10:03:00Z"
+              },
+              {
+                "sequence": 4,
+                "message_id": "row1:answered",
+                "speaker": "you",
+                "content": "m4........",
+                "created_at": "2026-11-17T10:04:00Z"
+              },
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 10,
+            "has_more": true,
+            "next_before_sequence": 3,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 4
+        },
+        {
+          "limit": 4,
+          "before_sequence": 7
+        }
+      ]
+    },
+    {
+      "name": "values that are no position",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {
+            "before_sequence": 0
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": -3
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 1.5
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "soon"
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": true
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": []
+    },
+    {
+      "name": "the read limit",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        },
+        {
+          "message_id": "row3:asked",
+          "role": "user",
+          "content": "m7........",
+          "sequence_num": 7,
+          "created_at": "2026-11-17T10:07:00Z"
+        },
+        {
+          "message_id": "row3:answered",
+          "role": "assistant",
+          "content": "m8........",
+          "sequence_num": 8,
+          "created_at": "2026-11-17T10:08:00Z"
+        },
+        {
+          "message_id": "row4:asked",
+          "role": "user",
+          "content": "m9........",
+          "sequence_num": 9,
+          "created_at": "2026-11-17T10:09:00Z"
+        },
+        {
+          "message_id": "row4:answered",
+          "role": "assistant",
+          "content": "m10.......",
+          "sequence_num": 10,
+          "created_at": "2026-11-17T10:10:00Z"
+        },
+        {
+          "message_id": "row5:asked",
+          "role": "user",
+          "content": "m11.......",
+          "sequence_num": 11,
+          "created_at": "2026-11-17T10:11:00Z"
+        },
+        {
+          "message_id": "row5:answered",
+          "role": "assistant",
+          "content": "m12.......",
+          "sequence_num": 12,
+          "created_at": "2026-11-17T10:12:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 2
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 11,
+                "message_id": "row5:asked",
+                "speaker": "gjallar",
+                "content": "m11.......",
+                "created_at": "2026-11-17T10:11:00Z"
+              },
+              {
+                "sequence": 12,
+                "message_id": "row5:answered",
+                "speaker": "you",
+                "content": "m12.......",
+                "created_at": "2026-11-17T10:12:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 12,
+            "has_more": true,
+            "next_before_sequence": 11,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=11. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 11
+          },
+          "limits": {
+            "page_size": 2
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 9,
+                "message_id": "row4:asked",
+                "speaker": "gjallar",
+                "content": "m9........",
+                "created_at": "2026-11-17T10:09:00Z"
+              },
+              {
+                "sequence": 10,
+                "message_id": "row4:answered",
+                "speaker": "you",
+                "content": "m10.......",
+                "created_at": "2026-11-17T10:10:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 12,
+            "has_more": true,
+            "next_before_sequence": 9,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 9
+          },
+          "limits": {
+            "page_size": 2
+          },
+          "result": {
+            "status": "budget_exhausted",
+            "code": "read_limit",
+            "reason": "This request's history read limit is used up. Older exchanges may exist that were not read.",
+            "next_before_sequence": 9,
+            "reads_remaining": 0,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 2
+        },
+        {
+          "limit": 2,
+          "before_sequence": 11
+        }
+      ]
+    },
+    {
+      "name": "a page that does not fit, then the rest for free",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 6,
+            "max_reads": 1,
+            "max_output_chars": 45
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 3,
+                "message_id": "row1:asked",
+                "speaker": "gjallar",
+                "content": "m3........",
+                "created_at": "2026-11-17T10:03:00Z"
+              },
+              {
+                "sequence": 4,
+                "message_id": "row1:answered",
+                "speaker": "you",
+                "content": "m4........",
+                "created_at": "2026-11-17T10:04:00Z"
+              },
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 3,
+            "partial": true,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=3. Do not conclude anything is absent from what you have not read. This page was shortened to fit the output allowance."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 3
+          },
+          "limits": {
+            "page_size": 6,
+            "max_reads": 1,
+            "max_output_chars": 100
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 1,
+                "message_id": "row0:asked",
+                "speaker": "gjallar",
+                "content": "m1........",
+                "created_at": "2026-11-17T10:01:00Z"
+              },
+              {
+                "sequence": 2,
+                "message_id": "row0:answered",
+                "speaker": "you",
+                "content": "m2........",
+                "created_at": "2026-11-17T10:02:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 6,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": true,
+            "reads_remaining": 0,
+            "coverage": "This reaches the start of the stored exchanges: nothing older exists."
+          }
+        },
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 6,
+            "max_reads": 1,
+            "max_output_chars": 65
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6...",
+                "created_at": "2026-11-17T10:06:00Z",
+                "content_truncated": true
+              }
+            ],
+            "returned": 1,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 6,
+            "partial": true,
+            "from_cache": true,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them. The message marked content_truncated is cut short."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 6
+        }
+      ]
+    },
+    {
+      "name": "one message larger than the allowance, counted in characters",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "system",
+          "content": "m1..",
+          "sequence_num": 1,
+          "created_at": null
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "😀😀😀😀😀😀",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "max_output_chars": 4
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 2,
+                "message_id": "row0:answered",
+                "speaker": "you",
+                "content": "😀😀😀😀",
+                "created_at": "2026-11-17T10:02:00Z",
+                "content_truncated": true
+              }
+            ],
+            "returned": 1,
+            "total_stored": 2,
+            "has_more": true,
+            "next_before_sequence": 2,
+            "partial": true,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them. The message marked content_truncated is cut short."
+          }
+        },
+        {
+          "arguments": {},
+          "limits": {
+            "max_output_chars": 4
+          },
+          "result": {
+            "status": "budget_exhausted",
+            "code": "output_limit",
+            "reason": "This request's history output allowance is used up. Older exchanges may exist that were not read.",
+            "next_before_sequence": null,
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "an unfamiliar speaker and a missing time pass through",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "system",
+          "content": "m1..",
+          "sequence_num": 1,
+          "created_at": null
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "😀😀😀😀😀😀",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 1,
+                "message_id": "row0:asked",
+                "speaker": "system",
+                "content": "m1.."
+              },
+              {
+                "sequence": 2,
+                "message_id": "row0:answered",
+                "speaker": "you",
+                "content": "😀😀😀😀😀😀",
+                "created_at": "2026-11-17T10:02:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 2,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "This reaches the start of the stored exchanges: nothing older exists."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "the same page twice costs one read",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        },
+        {
+          "message_id": "row3:asked",
+          "role": "user",
+          "content": "m7........",
+          "sequence_num": 7,
+          "created_at": "2026-11-17T10:07:00Z"
+        },
+        {
+          "message_id": "row3:answered",
+          "role": "assistant",
+          "content": "m8........",
+          "sequence_num": 8,
+          "created_at": "2026-11-17T10:08:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 4,
+            "max_reads": 1
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              },
+              {
+                "sequence": 7,
+                "message_id": "row3:asked",
+                "speaker": "gjallar",
+                "content": "m7........",
+                "created_at": "2026-11-17T10:07:00Z"
+              },
+              {
+                "sequence": 8,
+                "message_id": "row3:answered",
+                "speaker": "you",
+                "content": "m8........",
+                "created_at": "2026-11-17T10:08:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 8,
+            "has_more": true,
+            "next_before_sequence": 5,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them."
+          }
+        },
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 4,
+            "max_reads": 1
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              },
+              {
+                "sequence": 7,
+                "message_id": "row3:asked",
+                "speaker": "gjallar",
+                "content": "m7........",
+                "created_at": "2026-11-17T10:07:00Z"
+              },
+              {
+                "sequence": 8,
+                "message_id": "row3:answered",
+                "speaker": "you",
+                "content": "m8........",
+                "created_at": "2026-11-17T10:08:00Z"
+              }
+            ],
+            "returned": 4,
+            "total_stored": 8,
+            "has_more": true,
+            "next_before_sequence": 5,
+            "partial": false,
+            "from_cache": true,
+            "reads_remaining": 0,
+            "coverage": "Older exchanges exist, but this request's history budget is used up, so they were not read. Do not conclude anything is absent from them."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 4
+        }
+      ]
+    },
+    {
+      "name": "a refused token",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 401
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "permission_denied",
+            "code": "token_rejected",
+            "reason": "Gjallar refused this request's history access (expired or not permitted).",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "the server's own call limit",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 429
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "budget_exhausted",
+            "code": "server_call_limit",
+            "reason": "Gjallar refused the history read because a call limit was reached. Older exchanges may exist that were not read.",
+            "next_before_sequence": null,
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a server that cannot answer, until the reads run out",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 503
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "server_unavailable",
+            "reason": "Gjallar could not serve the history read just now.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "server_unavailable",
+            "reason": "Gjallar could not serve the history read just now.",
+            "reads_remaining": 0,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {},
+          "result": {
+            "status": "budget_exhausted",
+            "code": "read_limit",
+            "reason": "This request's history read limit is used up. Older exchanges may exist that were not read.",
+            "next_before_sequence": null,
+            "reads_remaining": 0,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        },
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "another http error",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 404
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "http_error",
+            "reason": "Gjallar answered the history read with an error.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a read that times out",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "raise": "timeout"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "timeout",
+            "reason": "Gjallar did not answer the history read in time.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a server that cannot be reached",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "raise": "network"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "network",
+            "reason": "Gjallar could not be reached for the history read.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a body with nothing in it is not an empty history",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {}
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "malformed_response",
+            "reason": "Gjallar's answer to the history read could not be understood.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a message without a sequence number",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "role": "user",
+                "content": "x"
+              }
+            ],
+            "has_more": false
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "malformed_response",
+            "reason": "Gjallar's answer to the history read could not be understood.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a message whose text is null is not something that was said",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "message_id": "a",
+                "role": "user",
+                "content": null,
+                "sequence_num": 1
+              }
+            ],
+            "has_more": false,
+            "total_in_conversation": 1
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "malformed_response",
+            "reason": "Gjallar's answer to the history read could not be understood.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a sequence number spelled as text is not a position",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "message_id": "a",
+                "role": "user",
+                "content": "x",
+                "sequence_num": "1"
+              }
+            ],
+            "has_more": false
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "error",
+            "code": "malformed_response",
+            "reason": "Gjallar's answer to the history read could not be understood.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "a missing id, an odd time and no total are tolerated",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "message_id": null,
+                "role": "assistant",
+                "content": "kept",
+                "sequence_num": 2,
+                "created_at": 1.5
+              }
+            ],
+            "has_more": false,
+            "total_in_conversation": "many"
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 2,
+                "message_id": "",
+                "speaker": "you",
+                "content": "kept"
+              }
+            ],
+            "returned": 1,
+            "total_stored": 0,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "This reaches the start of the stored exchanges: nothing older exists."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        }
+      ]
+    },
+    {
+      "name": "positions spelled in ways the two builds would read differently",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {
+            "before_sequence": " 2"
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "2 "
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "+2"
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "9999999999999999"
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 9007199254740993
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": -0.0
+          },
+          "result": {
+            "status": "error",
+            "code": "invalid_arguments",
+            "reason": "before_sequence must be a whole number of 1 or more, or left out.",
+            "reads_remaining": 2,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": []
+    },
+    {
+      "name": "a whole number the server spells with a decimal point",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": null,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "message_id": "a",
+                "role": "user",
+                "content": "x",
+                "sequence_num": 3.0
+              }
+            ],
+            "has_more": true,
+            "total_in_conversation": 4.0
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 3,
+                "message_id": "a",
+                "speaker": "gjallar",
+                "content": "x"
+              }
+            ],
+            "returned": 1,
+            "total_stored": 4,
+            "has_more": true,
+            "next_before_sequence": 3,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=3. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 3.0
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 1,
+                "message_id": "row0:asked",
+                "speaker": "gjallar",
+                "content": "m1........",
+                "created_at": "2026-11-17T10:01:00Z"
+              },
+              {
+                "sequence": 2,
+                "message_id": "row0:answered",
+                "speaker": "you",
+                "content": "m2........",
+                "created_at": "2026-11-17T10:02:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 2,
+            "has_more": false,
+            "next_before_sequence": null,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 0,
+            "coverage": "This reaches the start of the stored exchanges: nothing older exists."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 20
+        },
+        {
+          "limit": 20,
+          "before_sequence": 3
+        }
+      ]
+    },
+    {
+      "name": "a page that is not below the position asked for",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": 5,
+          "status": 200,
+          "body": {
+            "messages": [
+              {
+                "message_id": "a",
+                "role": "user",
+                "content": "again",
+                "sequence_num": 5
+              },
+              {
+                "message_id": "b",
+                "role": "assistant",
+                "content": "again",
+                "sequence_num": 6
+              }
+            ],
+            "has_more": false,
+            "total_in_conversation": 6
+          }
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 2
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 5,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=5. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 5
+          },
+          "limits": {
+            "page_size": 2
+          },
+          "result": {
+            "status": "error",
+            "code": "malformed_response",
+            "reason": "Gjallar's answer to the history read could not be understood.",
+            "reads_remaining": 0,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 2
+        },
+        {
+          "limit": 2,
+          "before_sequence": 5
+        }
+      ]
+    },
+    {
+      "name": "a failure on the second page keeps the first",
+      "invocation": "callback",
+      "stored": [
+        {
+          "message_id": "row0:asked",
+          "role": "user",
+          "content": "m1........",
+          "sequence_num": 1,
+          "created_at": "2026-11-17T10:01:00Z"
+        },
+        {
+          "message_id": "row0:answered",
+          "role": "assistant",
+          "content": "m2........",
+          "sequence_num": 2,
+          "created_at": "2026-11-17T10:02:00Z"
+        },
+        {
+          "message_id": "row1:asked",
+          "role": "user",
+          "content": "m3........",
+          "sequence_num": 3,
+          "created_at": "2026-11-17T10:03:00Z"
+        },
+        {
+          "message_id": "row1:answered",
+          "role": "assistant",
+          "content": "m4........",
+          "sequence_num": 4,
+          "created_at": "2026-11-17T10:04:00Z"
+        },
+        {
+          "message_id": "row2:asked",
+          "role": "user",
+          "content": "m5........",
+          "sequence_num": 5,
+          "created_at": "2026-11-17T10:05:00Z"
+        },
+        {
+          "message_id": "row2:answered",
+          "role": "assistant",
+          "content": "m6........",
+          "sequence_num": 6,
+          "created_at": "2026-11-17T10:06:00Z"
+        }
+      ],
+      "faults": [
+        {
+          "before_sequence": 5,
+          "status": 503
+        }
+      ],
+      "calls": [
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 2,
+            "max_reads": 3
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 5,
+            "partial": false,
+            "from_cache": false,
+            "reads_remaining": 2,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=5. Do not conclude anything is absent from what you have not read."
+          }
+        },
+        {
+          "arguments": {
+            "before_sequence": 5
+          },
+          "limits": {
+            "page_size": 2,
+            "max_reads": 3
+          },
+          "result": {
+            "status": "error",
+            "code": "server_unavailable",
+            "reason": "Gjallar could not serve the history read just now.",
+            "reads_remaining": 1,
+            "coverage": "Nothing was read by this call, so earlier exchanges are unknown, not absent. If a detail you need is missing, say which detail is missing instead of guessing it."
+          }
+        },
+        {
+          "arguments": {},
+          "limits": {
+            "page_size": 2,
+            "max_reads": 3
+          },
+          "result": {
+            "status": "success",
+            "how_to_read": "Record of earlier exchanges in this conversation, not current facts. An earlier price or availability is not a live quote. Where this record differs from the current request, follow the current request.",
+            "messages": [
+              {
+                "sequence": 5,
+                "message_id": "row2:asked",
+                "speaker": "gjallar",
+                "content": "m5........",
+                "created_at": "2026-11-17T10:05:00Z"
+              },
+              {
+                "sequence": 6,
+                "message_id": "row2:answered",
+                "speaker": "you",
+                "content": "m6........",
+                "created_at": "2026-11-17T10:06:00Z"
+              }
+            ],
+            "returned": 2,
+            "total_stored": 6,
+            "has_more": true,
+            "next_before_sequence": 5,
+            "partial": false,
+            "from_cache": true,
+            "reads_remaining": 1,
+            "coverage": "Older exchanges exist. To read them, call again with before_sequence=5. Do not conclude anything is absent from what you have not read."
+          }
+        }
+      ],
+      "requests": [
+        {
+          "limit": 2
+        },
+        {
+          "limit": 2,
+          "before_sequence": 5
+        }
+      ]
+    }
+  ]
+}

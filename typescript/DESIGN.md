@@ -84,7 +84,8 @@ This does not impose universal `strict: true` on other providers.
 | `pyjson.ts` | CPython's `json` | `pyJsonDumps` (`json.dumps` defaults) and `pyRawDecode` (`JSONDecoder.raw_decode`: stops at the end of the value, reads `NaN`/`Infinity`, strict strings; throws `JsonTooDeep` past 1000 levels, where CPython's `RecursionError` comes at a version-dependent depth — see Accepted deviations), and `parseJsonWithinDepth` (`JSON.parse` with the same 1000-level cap, counted before parsing; reads the `/a2a` body and a model's `ask_for_detail` arguments) |
 | `consent.ts` | `consent.py` | Action consent (gjallar-api `docs/design/specs/2026-10-06-action-consent-receipts.md`): `validateProposal` (returns a frozen copy; Python's check order and `ProposalError.reason` strings word for word; a string holding a Cc, Cf, Cs, Zl or Zp character is refused with "a string with a control or invisible character", the rule the api and web apply too), `proposalCanonical` / `proposalAct` (`sha256:` over `jcsCanonical`), `consentField`, `verifyReceipt(consent, {issuerKey?, issuerKeys?, issuerDid, agentDid, taskId, now?})` (any trusted key may have signed; none at all is `bad_issuer_key`) (signature over the claim bytes as received; Python's `ReceiptRejected` reason codes and check order), `redeemReceipt(rdm, compact)` (https, or http on a loopback host; 5 s; no redirects; at most 4 KB of answer read, a cap Python's httpx call does not have; Python's log lines; `REDEEM_STATUSES` is Python's seven). Pinned with Python and the api by `../tests/vectors/consent_receipt.json` |
 | `guard.ts` | `guard.py` | `guardedTool(spec, fn)` (Python `@guarded`), `idempotencyKey()`, the nine tool-result strings (byte-identical, pinned by `tests/guard.test.ts` and `tests/test_guard.py`). The per-request record (`runWithInvocation`, opened by server.ts for both request shapes) and the gate's verdict (`runWithSignatureVerdict`, Python `_admit`) live in AsyncLocalStorage; needs a guarded tool raises go into needs.ts' recording, the same one `ask_for_detail` writes. After a redeem the tool runs on a frozen arguments object rebuilt from the approved proposal, never the caller's live one; a redeem status outside `REDEEM_STATUSES` is logged as `other` |
-| `history.ts` | `history.py` | `fetch()`, `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted |
+| `history.ts` | `history.py` | `fetch()` (this agent's stored exchanges with Gjallar in the current conversation: `"user"` is what Gjallar asked, `"assistant"` what this agent answered, never the customer's own chat), `recall()`, `recallContext()` riding the `metadata.gjallar.callback {url, token, expires_at, recall_url}` via AsyncLocalStorage; recall locked unless `recall_url` granted. `runWithCallback` opens one scope per invocation holding the callback and a read ledger (Python: two ContextVars), so `currentReads()` is null outside an invocation and set inside one even when the callback is null. `pull()` is the request alone (Python `_pull`), returning the body as Gjallar sent it: `fetch()` reads it leniently, the history tool strictly |
+| `historyTool.ts` | `history_tool.py` | (0.36.0) The current-conversation history tool, `read_current_conversation_history`: `runFetchTool(args, {limits})` (the executor; never throws), `fetchToolFunction({limits})`, `HistoryToolLimits` (eager validation; the messages name Python's snake_case fields), `FETCH_TOOL_NAME`, and the `FetchToolResult` type at the root; the description, parameter schema and `HOW_TO_READ` in the module. `fetchTool(target)` in `toolFormats.ts` is the schema half, in the same five envelopes as `recallTool`. A result is the wire's snake_case object, key for key in Python's order, so `JSON.stringify` of it is Python's `json.dumps(..., ensure_ascii=False, separators=(",", ":"))` byte for byte. The output allowance and a cut message count code points, as Python's `len` does. The name, description and schema are pinned against `history_tool.py` by `tests/historyTool.test.ts` and against this file by `../tests/test_history_tool.py`; every result is pinned by `../tests/vectors/history_tool.json` |
 | `cli.ts` | `cli.py` + the `_*_cmd.py` modules | dispatcher for all 6 commands, each in `commands/`: `verify.ts` runs `_verify_cmd.py`'s checks, `verify-a2a-card.ts` is `_verify_a2a_card.py`'s A2A discovery card check (0.31.0), and `verify-report.ts` prints what follows them; `publish.ts` ports `_publish_cmd.py`, and `card-choice.ts` is `_card_choice.py`'s rule for which card publish submits and verify's footer names (0.32.0); shared helpers in `cli-shared.ts` |
 | `commands/spec.ts` | `_spec_cmd.py` | `gjallar spec` — prints the bundled `GJALLAR-spec.md` (shipped at the package root via `files`) |
 | `commands/skill.ts` | `_skill_cmd.py` | `gjallar skill install` / `show` — the coding-agent skill (`skills/gjallar-agent/SKILL.md`, shipped via `files`; a byte-identical copy of the repo's `skills/`), written where Claude Code (`.claude/skills`) and Codex (`.agents/skills`) look; `init` writes it too. `installSkill` takes an `onWrite` callback (pip: `on_write`), so each file's line prints as soon as it lands. Line endings are not compared when it decides whether a file is its own and unchanged — pip reads it as text, Node turns `\r\n` and a lone `\r` into `\n` first — because git checks the skill out with CRLF on Windows (`core.autocrlf`, Git for Windows' default), whichever SDK wrote it |
@@ -362,7 +363,7 @@ Self-evaluation skips both automatic recall and missing-input instructions.
   no Task/Message member at the root), then read artifacts,
   `status.message.parts`, a Message's own `parts`, then `response`.
 
-### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30; an answer's `values` 2026-10-08; no agent self-exemption 2026-11-21)
+### Accepted deviations (reviewed 2026-09-09; needs added 2026-09-25; self-evaluation and verify 2026-09-28; retired frameworks, init's `.gitignore`, file reporting and A2A 1.0 dialects 2026-09-29; a `.gitignore` that is not UTF-8, `/a2a` body depth and the credentials file's bytes 2026-09-30; an answer's `values` 2026-10-08; the history tool 2026-11-17; no agent self-exemption 2026-11-21)
 
 These are intentional and do not affect conformant Gjallar traffic:
 
@@ -571,6 +572,35 @@ These are intentional and do not affect conformant Gjallar traffic:
   `needInputToolSpec()`, `needInputTool()` and `autoNeeds` are the Node
   routes; the tool's name, description and schema are pinned to Python's by
   `tests/test_tool_formats.py` there.
+- **`fetchToolFunction()` takes the tool call's input object and carries only
+  the tool's name.** Python's callable takes `before_sequence` as a parameter
+  and carries the description as its docstring, because Python frameworks
+  derive a schema from the signature and docstring. JavaScript has neither to
+  read, and its frameworks (LangChain's `tool()`, the Vercel AI SDK, Anthropic's
+  tool runner) pass one input object and take the description and schema
+  beside the function, so here those come from `fetchTool()`. Input that is
+  not an object is `invalid_arguments`, as it is from `runFetchTool`.
+- **No `runFetchToolAsync` or `fetchToolAsyncFunction`.** Python has a
+  blocking executor and an async twin that moves the read to a worker thread,
+  off the loop its invocations share. `fetch` never blocks Node's loop, so the
+  one executor is async. Reads within an invocation run one at a time on a
+  promise chain kept in the ledger, where Python holds the ledger's lock; five
+  calls made at once still make one request.
+- **The history tool is exported at the package root**, as `recallTool` is:
+  `fetchTool`, `runFetchTool`, `fetchToolFunction`, `HistoryToolLimits`,
+  `FETCH_TOOL_NAME`. Python also reaches them as `history.fetch_tool` and so
+  on; here `history.ts` cannot import `historyTool.ts`, which imports it.
+- **A failed history read is classified by what `fetch` throws.** Python maps
+  httpx's exception classes. Here an error named `TimeoutError` or
+  `AbortError` is `timeout`, a `TypeError` (what `fetch` throws when it cannot
+  connect) is `network`, and a `SyntaxError` from a transport's `json()` is
+  `malformed_response`, as is the `null` the default transport returns for a
+  body that is not JSON. The codes, and what each tells the model, are the
+  same.
+- **`HistoryToolLimits` throws `RangeError`** where Python raises
+  `ValueError`, as `recall()` does for `k`, and prints the refused value as
+  JavaScript does, not as Python's `repr`. A whole-valued float (`20.0`) is
+  refused by Python and is the integer here.
 
 - **No docs routes, in either SDK.** This port's `node:http` server generates
   no OpenAPI document and mounts no `/docs`, `/redoc` or `/openapi.json` — they
@@ -913,6 +943,9 @@ Python (`stableAgentId("X")` === Python `_stable_agent_id("X")`).
   (same golden vector as Python) end-to-end.
 - `tests/taskHealth.test.ts` MUST replay `../tests/vectors/task_health.json`
   (the same scenarios, validation messages and decline bytes as Python).
+- `tests/historyTool.test.ts` MUST replay `../tests/vectors/history_tool.json`
+  (every case: the result text byte for byte, and the requests that reached
+  the callback).
 - `tests/server.test.ts` MUST replay `../tests/vectors/agent_outcomes.json`
   (every stage and dialect: status, error envelope, `data.bucket`, whether
   task health counts it), `tests/harness.test.ts` `blank_replies.json` and

@@ -53,6 +53,8 @@ the candidate gate alone, with the matches shown to the person to choose from.
 
 **Decompose** — A complex multi-domain question split into subtasks, each routed separately, then reassembled. Your agent sees one subtask as an ordinary invocation, not the whole question — which is why the conversation so far, bundled above the request, is worth reading before you answer.
 
+**Conversation history tool** — A model tool the SDK ships (`read_current_conversation_history`). It reads the exchanges between your agent and Gjallar in the current conversation, in full: what Gjallar asked and what your agent answered. Gjallar sends each request with only the latest few, shortened, so this is how a model reaches a detail in one that is left out. The schema is `history.fetch_tool(target)` (npm `fetchTool`) and reads nothing; the executor is `history.run_fetch_tool(arguments)` (npm `runFetchTool`). The model supplies a position and nothing else, reads are budgeted per invocation, and a read that did not happen says that earlier exchanges are unknown, not absent. It never reads the customer's own chat with Gjallar or another agent's exchanges. Not Recall, which searches the same customer's *earlier* conversations and needs their consent.
+
 **Capability gap** — A recorded event where a customer asked for something no agent on the network could do. Nobody is invoked; it is a signal to the network about what is missing.
 
 **Soft match** — When nothing clears the strong-match bar, the closest agents are still offered, presented as "closest I could find" rather than as a confident answer. If this is where your agent keeps landing, the agent-level `description` is the field to work on.

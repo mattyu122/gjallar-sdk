@@ -57,6 +57,25 @@ label), across the line breaks and leading whitespace either language knows.
 replay it, so the two SDKs refuse the same wordings. Written by hand from the
 readers in gjallar-api and the deployed agents, not produced by either SDK.
 
+## `history_tool.json`
+
+Every result of the current-conversation history tool
+(`gjallar.history_tool` / `typescript/src/historyTool.ts`): what a model is
+handed for a read that worked, a read cut to its allowance, a position the
+request never gave out, a spent budget, and each way a read can fail. A case
+is a stored conversation, optional `faults` the callback answers with, and
+`calls` made in order within one invocation, each with the `arguments` a
+model sent, the `limits` in force and the exact `result`. `requests` is what
+must have reached the callback, in order, so a read served from what was
+already held is provably not a second request.
+
+Both `tests/test_history_tool.py` and `typescript/tests/historyTool.test.ts`
+replay it and compare the result text byte for byte, so the two SDKs cannot
+drift on a field, a sentence or the order of keys. Produced by the Python
+build after its own behaviour tests passed; a change to any sentence in
+`history_tool.py` means regenerating it and updating the TypeScript twin in
+the same change.
+
 ## `agent_outcomes.json`
 
 Who refused a call, as the wire shows it (no self-exemption, 2026-11-19).

@@ -1,27 +1,37 @@
-"""Conversation-history pull — fetch older turns Gjallar didn't bundle.
+"""Conversation-history pull: read this agent's earlier exchanges with Gjallar.
 
-Network agents are stateless; Gjallar bundles recent conversation history into
-the message text (its "Our conversation so far" section). When that bundle is
-truncated, a marker says so, and the agent can pull the rest from here.
+Network agents are stateless. With each request Gjallar sends the latest few
+exchanges between itself and this agent, shortened, as text above the new
+message (its "What we said before" section). When older exchanges exist it
+says so with one line, ``(Earlier exchanges are left out.)``, and the agent
+can read the stored ones from here: what Gjallar asked and what this agent
+answered, in full. The customer's own chat with Gjallar and other agents'
+exchanges are never part of it.
 
-Gjallar embeds a short-lived, conversation-scoped callback token in every
-invocation (``metadata.gjallar.callback``). The SDK stashes it for the duration
-of the handler call, so your handler just calls ``history.fetch()`` — no token
-wrangling::
+Gjallar embeds a short-lived callback token in every invocation
+(``metadata.gjallar.callback``), bound to this agent and this conversation.
+The SDK stashes it for the duration of the handler call, so your handler just
+calls ``history.fetch()`` with no token wrangling::
 
     from gjallar import serve, history
 
     def handler(message: str) -> str:
         if history.callback_available():
-            page = history.fetch(limit=200)   # older turns, oldest-first
+            page = history.fetch(limit=200)   # stored exchanges, oldest-first
             ...
         return answer(message)
 
-``fetch()`` only works from inside an active invoke handler — the token is
+``fetch()`` only works from inside an active invoke handler: the token is
 scoped to one invocation and expires shortly after it.
 
-For an agent that talks to the same customer many times, ``fetch()`` (older
-turns of THIS conversation) isn't enough. Cross-session recall retrieves
+To let your MODEL decide when an earlier exchange is worth reading, give it
+the tool form instead: ``history.fetch_tool(target)`` is the schema, and
+``history.run_fetch_tool(arguments)`` or ``history.fetch_tool_function()``
+runs the model's call within a small per-request budget (see
+:mod:`gjallar.history_tool`).
+
+For an agent that talks to the same customer many times, ``fetch()`` (THIS
+conversation) isn't enough. Cross-session recall retrieves
 bounded snippets from this customer's earlier conversations with THIS agent.
 The network grants a ``recall_url`` only after account-level consent (off by
 default), with customer and agent scope bound into the callback token. The
@@ -57,8 +67,10 @@ query::
 from __future__ import annotations
 
 import logging
+import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from typing import Any
 
 import httpx
 
@@ -76,7 +88,8 @@ DEFAULT_TIMEOUT_S = 10.0
 class Callback:
     """Callback coordinates Gjallar embedded in the current invocation.
 
-    ``url`` + ``token`` back :func:`fetch` (L2 — older turns of THIS conversation).
+    ``url`` + ``token`` back :func:`fetch` (L2 — this agent's stored exchanges
+    with Gjallar in THIS conversation).
     ``recall_url`` is set ONLY when the network grants L3 cross-session memory
     (the customer consented). It backs :func:`recall`; absent ⇒ recall is locked.
     """
@@ -89,7 +102,8 @@ class Callback:
 
 @dataclass(frozen=True)
 class Message:
-    """One historical conversation turn."""
+    """One stored message. From :func:`fetch`, ``role`` is ``"user"`` for what
+    Gjallar asked this agent and ``"assistant"`` for what this agent answered."""
 
     message_id: str
     role: str
@@ -100,12 +114,41 @@ class Message:
 
 @dataclass(frozen=True)
 class HistoryPage:
-    """A page of older conversation turns, oldest-first."""
+    """A page of this agent's stored exchanges with Gjallar, oldest-first."""
 
     context_id: str
     messages: list[Message] = field(default_factory=list)
     has_more: bool = False
     total_in_conversation: int = 0
+
+
+@dataclass
+class _ReadLedger:
+    """What the history tool has read during one invocation.
+
+    The server opens one beside the callback, so a budget belongs to the
+    invocation and not to whichever tool wrapper happened to be called: a
+    second wrapper finds the same count, and the next invocation finds a new
+    one. The handler runs in a copied context, so this is one object changed
+    in place under its lock, never a value rebound inside that context.
+
+    ``messages`` is always one unbroken run of stored messages ending at the
+    newest, because a read only ever continues from the oldest message
+    already held.
+    """
+
+    reads: int = 0
+    chars: int = 0
+    messages: dict[int, Message] = field(default_factory=dict)
+    fetched: bool = False
+    more_below: bool = False
+    total: int = 0
+    issued: set[int] = field(default_factory=set)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+# None outside an invocation; set (with or without a callback) inside one.
+_current_reads: ContextVar[_ReadLedger | None] = ContextVar("gjallar_history_reads", default=None)
 
 
 @dataclass(frozen=True)
@@ -126,14 +169,17 @@ class Recollection:
 def _set_callback(cb: Callback | None):
     """Internal: server.py sets the active callback around a handler call.
 
-    Returns the ContextVar reset token; pass it to ``_reset_callback``.
+    Returns the reset token; pass it to ``_reset_callback``. Every invocation
+    gets a read ledger of its own, whether or not Gjallar sent a callback.
     """
-    return _current_callback.set(cb)
+    return _current_callback.set(cb), _current_reads.set(_ReadLedger())
 
 
 def _reset_callback(token) -> None:
     """Internal: restore the previous callback after a handler call."""
-    _current_callback.reset(token)
+    callback_token, reads_token = token
+    _current_reads.reset(reads_token)
+    _current_callback.reset(callback_token)
 
 
 def callback_available() -> bool:
@@ -149,11 +195,12 @@ def fetch(
     limit: int = 100,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> HistoryPage:
-    """Pull older conversation turns from Gjallar.
+    """Read this agent's stored exchanges with Gjallar in the current conversation.
 
-    Page backward with ``before_sequence`` (pass the lowest ``sequence_num``
-    you've seen). Returns turns in ascending chronological order plus
-    pagination metadata.
+    Without ``before_sequence`` this is the newest page. Page backward by
+    passing the lowest ``sequence_num`` you've seen. Messages come back in
+    ascending order plus pagination metadata. It reads neither the customer's
+    own chat with Gjallar nor other agents' exchanges.
 
     Raises:
         RuntimeError: called outside an invoke handler (no token available).
@@ -167,7 +214,22 @@ def fetch(
             "history.fetch() can only be called from inside an invoke handler "
             "— the callback token is scoped to a single invocation."
         )
+    data = _pull(cb, before_sequence=before_sequence, limit=limit, timeout_s=timeout_s)
+    return HistoryPage(
+        context_id=str(data.get("context_id", "")),
+        messages=_parse_messages(data.get("messages", [])),
+        has_more=bool(data.get("has_more", False)),
+        total_in_conversation=int(data.get("total_in_conversation", 0)),
+    )
 
+
+def _pull(cb: Callback, *, before_sequence: int | None, limit: int, timeout_s: float) -> Any:
+    """One request to the history callback; the decoded body as Gjallar sent it.
+
+    ``fetch()`` reads that body leniently. The history tool reads it strictly
+    (:mod:`gjallar.history_tool`), because a body it cannot vouch for must not
+    reach a model looking like an empty history.
+    """
     payload: dict = {"limit": limit}
     if before_sequence is not None:
         payload["before_sequence"] = before_sequence
@@ -183,13 +245,7 @@ def fetch(
             f"Gjallar rejected the history callback token (HTTP {resp.status_code})."
         )
     resp.raise_for_status()
-    data = resp.json()
-    return HistoryPage(
-        context_id=str(data.get("context_id", "")),
-        messages=_parse_messages(data.get("messages", [])),
-        has_more=bool(data.get("has_more", False)),
-        total_in_conversation=int(data.get("total_in_conversation", 0)),
-    )
+    return resp.json()
 
 
 def _as_int(value: object, default: int = 0) -> int:
@@ -347,8 +403,17 @@ def recall_context(query: str, *, k: int = 5) -> str:
 # each module within the size budget. The F401 suppressions are the point:
 # these imports ARE the public API of this namespace, not leftovers — ruff's
 # autofix once deleted them and took history.recall_tool down with it.
+from gjallar.history_tool import (  # noqa: E402
+    FETCH_TOOL_NAME,  # noqa: F401
+    HistoryToolLimits,  # noqa: F401
+    fetch_tool_async_function,  # noqa: F401
+    fetch_tool_function,  # noqa: F401
+    run_fetch_tool,  # noqa: F401
+    run_fetch_tool_async,  # noqa: F401
+)
 from gjallar.tool_formats import (  # noqa: E402
     PROVIDER_FORMATS,  # noqa: F401
+    fetch_tool,  # noqa: F401
     recall_tool,  # noqa: F401
     recall_tool_function,  # noqa: F401
 )

@@ -1,20 +1,29 @@
 /**
- * Conversation-history pull — fetch older turns Gjallar didn't bundle.
+ * Conversation-history pull: read this agent's earlier exchanges with Gjallar.
  *
- * Network agents are stateless; Gjallar bundles recent conversation history
- * into the message text (its "Our conversation so far" section). When that bundle
- * is truncated, a marker says so, and the agent can pull the rest from here.
+ * Network agents are stateless. With each request Gjallar sends the latest few
+ * exchanges between itself and this agent, shortened, as text above the new
+ * message (its "What we said before" section). When older exchanges exist it
+ * says so with one line, `(Earlier exchanges are left out.)`, and the agent
+ * can read the stored ones from here: what Gjallar asked and what this agent
+ * answered, in full. The customer's own chat with Gjallar and other agents'
+ * exchanges are never part of it.
  *
- * Gjallar embeds a short-lived, conversation-scoped callback token in every
- * invocation (`metadata.gjallar.callback`). The SDK stashes it for the
- * duration of the handler call, so your handler just calls `history.fetch()`
- * — no token wrangling.
+ * Gjallar embeds a short-lived callback token in every invocation
+ * (`metadata.gjallar.callback`), bound to this agent and this conversation.
+ * The SDK stashes it for the duration of the handler call, so your handler
+ * just calls `history.fetch()` with no token wrangling.
  *
- * `fetch()` only works from inside an active invoke handler — the token is
+ * `fetch()` only works from inside an active invoke handler: the token is
  * scoped to one invocation and expires shortly after it.
  *
- * For an agent that talks to the same customer many times, `fetch()` (older
- * turns of THIS conversation) isn't enough. Cross-session memory (L3) is
+ * To let your MODEL decide when an earlier exchange is worth reading, give it
+ * the tool form instead: `fetchTool(target)` is the schema, and
+ * `runFetchTool(args)` or `fetchToolFunction()` runs the model's call within
+ * a small per-request budget (see historyTool.ts).
+ *
+ * For an agent that talks to the same customer many times, `fetch()` (THIS
+ * conversation) isn't enough. Cross-session memory (L3) is
  * bounded retrieval from this customer's earlier conversations with THIS
  * agent. Account-level consent is off by default; the network binds customer
  * and agent scope into the callback token before issuing `recall_url`. The
@@ -40,7 +49,8 @@ export const DEFAULT_TIMEOUT_S = 10.0;
 /**
  * Callback coordinates Gjallar embedded in the current invocation.
  *
- * `url` + `token` back {@link fetch} (L2 — older turns of THIS conversation).
+ * `url` + `token` back {@link fetch} (L2 — this agent's stored exchanges
+ * with Gjallar in THIS conversation).
  * `recallUrl` is set ONLY when the network grants L3 cross-session memory
  * (the customer consented). It backs {@link recall}; absent ⇒ recall is
  * locked.
@@ -60,7 +70,8 @@ export class Callback {
   }
 }
 
-/** One historical conversation turn. */
+/** One stored message. From {@link fetch}, `role` is `"user"` for what
+ * Gjallar asked this agent and `"assistant"` for what this agent answered. */
 export class Message {
   readonly messageId: string;
   readonly role: string;
@@ -84,7 +95,7 @@ export class Message {
   }
 }
 
-/** A page of older conversation turns, oldest-first. */
+/** A page of this agent's stored exchanges with Gjallar, oldest-first. */
 export class HistoryPage {
   readonly contextId: string;
   readonly messages: readonly Message[];
@@ -148,26 +159,76 @@ export class HistoryHttpError extends Error {
   }
 }
 
+/**
+ * Internal: what the history tool (historyTool.ts) has read during one
+ * invocation.
+ *
+ * It is opened beside the callback, so a budget belongs to the invocation and
+ * not to whichever tool wrapper happened to be called: a second wrapper finds
+ * the same count, and the next invocation finds a new one. A handler cannot
+ * rebind what its scope holds, so this is one object changed in place, one
+ * read at a time (`queue`, where Python holds a lock).
+ *
+ * `messages` is always one unbroken run of stored messages ending at the
+ * newest, because a read only ever continues from the oldest message already
+ * held.
+ */
+export interface ReadLedger {
+  reads: number;
+  chars: number;
+  readonly messages: Map<number, Message>;
+  fetched: boolean;
+  moreBelow: boolean;
+  total: number;
+  readonly issued: Set<number>;
+  queue: Promise<unknown>;
+}
+
 // ---------------------------------------------------------------------------
 // Invocation-scoped callback context.
 //
 // Set by server.ts around each handler dispatch; empty outside one. An
 // AsyncLocalStorage (not a module global) so concurrent invocations don't leak
 // tokens into each other — it propagates correctly across await boundaries.
-// (Port of Python's ContextVar; `runWithCallback` replaces the
+// (Port of Python's two ContextVars; `runWithCallback` replaces the
 // set-token/reset-token pair because ALS scopes are structured.)
 // ---------------------------------------------------------------------------
 
-const callbackStorage = new AsyncLocalStorage<Callback | null>();
+interface InvocationScope {
+  readonly callback: Callback | null;
+  readonly reads: ReadLedger;
+}
 
-/** Internal: server.ts scopes the active callback around a handler call. */
+const invocationStorage = new AsyncLocalStorage<InvocationScope>();
+
+/**
+ * Internal: server.ts scopes the active callback around a handler call. Every
+ * invocation gets a read ledger of its own, whether or not Gjallar sent a
+ * callback.
+ */
 export function runWithCallback<T>(cb: Callback | null, fn: () => T): T {
-  return callbackStorage.run(cb, fn);
+  const reads: ReadLedger = {
+    reads: 0,
+    chars: 0,
+    messages: new Map(),
+    fetched: false,
+    moreBelow: false,
+    total: 0,
+    issued: new Set(),
+    queue: Promise.resolve(),
+  };
+  return invocationStorage.run({ callback: cb, reads }, fn);
 }
 
 /** The callback active for the current invocation, or null outside one. */
 export function currentCallback(): Callback | null {
-  return callbackStorage.getStore() ?? null;
+  return invocationStorage.getStore()?.callback ?? null;
+}
+
+/** Internal: the current invocation's read ledger. Null outside an
+ * invocation; present inside one, with or without a callback. */
+export function currentReads(): ReadLedger | null {
+  return invocationStorage.getStore()?.reads ?? null;
 }
 
 /**
@@ -285,11 +346,12 @@ function parseMessages(raw: unknown): Message[] {
 }
 
 /**
- * Pull older conversation turns from Gjallar.
+ * Read this agent's stored exchanges with Gjallar in the current conversation.
  *
- * Page backward with `beforeSequence` (pass the lowest `sequenceNum` you've
- * seen). Returns turns in ascending chronological order plus pagination
- * metadata.
+ * Without `beforeSequence` this is the newest page. Page backward by passing
+ * the lowest `sequenceNum` you've seen. Messages come back in ascending order
+ * plus pagination metadata. It reads neither the customer's own chat with
+ * Gjallar nor other agents' exchanges.
  *
  * Throws:
  * - `Error` — called outside an invoke handler (no token available).
@@ -307,17 +369,42 @@ export async function fetch(
         "— the callback token is scoped to a single invocation.",
     );
   }
-  const limit = opts.limit ?? 100;
+  const data = asRecord(
+    await pull(cb, {
+      beforeSequence: opts.beforeSequence ?? null,
+      limit: opts.limit ?? 100,
+      timeoutS: opts.timeoutS ?? DEFAULT_TIMEOUT_S,
+    }),
+  );
+  return new HistoryPage({
+    contextId: String(data["context_id"] ?? ""),
+    messages: parseMessages(data["messages"] ?? []),
+    hasMore: Boolean(data["has_more"] ?? false),
+    totalInConversation: asInt(data["total_in_conversation"] ?? 0),
+  });
+}
 
-  const payload: Record<string, unknown> = { limit };
-  if (opts.beforeSequence !== undefined && opts.beforeSequence !== null) {
+/**
+ * Internal: one request to the history callback; the decoded body as Gjallar
+ * sent it.
+ *
+ * `fetch()` reads that body leniently. The history tool reads it strictly
+ * (historyTool.ts), because a body it cannot vouch for must not reach a model
+ * looking like an empty history.
+ */
+export async function pull(
+  cb: Callback,
+  opts: { beforeSequence: number | null; limit: number; timeoutS: number },
+): Promise<unknown> {
+  const payload: Record<string, unknown> = { limit: opts.limit };
+  if (opts.beforeSequence !== null) {
     payload["before_sequence"] = opts.beforeSequence;
   }
 
   const resp = await transport.post(cb.url, {
     headers: { Authorization: `Bearer ${cb.token}` },
     json: payload,
-    timeoutS: opts.timeoutS ?? DEFAULT_TIMEOUT_S,
+    timeoutS: opts.timeoutS,
   });
   if (resp.statusCode === 401 || resp.statusCode === 403) {
     throw new PermissionError(
@@ -325,13 +412,7 @@ export async function fetch(
     );
   }
   raiseForStatus(resp);
-  const data = asRecord(resp.json());
-  return new HistoryPage({
-    contextId: String(data["context_id"] ?? ""),
-    messages: parseMessages(data["messages"] ?? []),
-    hasMore: Boolean(data["has_more"] ?? false),
-    totalInConversation: asInt(data["total_in_conversation"] ?? 0),
-  });
+  return resp.json();
 }
 
 /**

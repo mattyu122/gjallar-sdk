@@ -19,6 +19,11 @@
 
 import { formatRecall, recall, recallAvailable } from "./history.js";
 import {
+  FETCH_TOOL_DESCRIPTION,
+  FETCH_TOOL_NAME,
+  FETCH_TOOL_PARAMETERS_SCHEMA,
+} from "./historyTool.js";
+import {
   NEED_INPUT_PARAMETERS_SCHEMA,
   NEED_INPUT_TOOL_DESCRIPTION,
   NEED_INPUT_TOOL_NAME,
@@ -67,6 +72,11 @@ const NEED_INPUT: Tool = {
   name: NEED_INPUT_TOOL_NAME,
   description: NEED_INPUT_TOOL_DESCRIPTION,
   schema: NEED_INPUT_PARAMETERS_SCHEMA,
+};
+const FETCH: Tool = {
+  name: FETCH_TOOL_NAME,
+  description: FETCH_TOOL_DESCRIPTION,
+  schema: FETCH_TOOL_PARAMETERS_SCHEMA,
 };
 
 const FAMILIES: Record<EnvelopeFamily, (tool: Tool) => Record<string, unknown>> = {
@@ -238,6 +248,20 @@ export function resolveFormat(target: string): EnvelopeFamily {
     `${Object.keys(PROVIDER_FORMATS).sort().join(", ")}. ` +
     "If your provider exposes an OpenAI-compatible API (most do), use recallTool('openai').",
   );
+}
+
+/**
+ * The current-conversation history tool (see historyTool.ts) in the envelope
+ * `target`'s API expects — the object you put in that API's `tools` list.
+ * `target` is a provider name, an envelope family or a model name, as for
+ * {@link recallTool}.
+ *
+ * Schema half only: it reads nothing. When the model calls the tool, run the
+ * call with `runFetchTool(args)` and hand the result back as the tool result,
+ * or give a framework that takes a function `fetchToolFunction()`.
+ */
+export function fetchTool(target: string = "openai"): Record<string, unknown> {
+  return FAMILIES[resolveFormat(target)](FETCH);
 }
 
 /**
