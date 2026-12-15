@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
 import pathlib
 import runpy
 import sys
@@ -351,17 +350,45 @@ def test_a_scaffold_that_reads_the_agent_imports_it(framework):
 
 def test_an_unedited_custom_scaffold_starts_and_echoes(tmp_path, monkeypatch):
     """custom's handler echoes until the operator writes one, so the file must
-    run as generated. Its placeholder import was live and raised
-    ``ModuleNotFoundError: No module named 'YOUR_MODULE'`` before there was
-    anything to point it at; the npm scaffold has always commented it out."""
+    run as generated, and answer a task through its own server. Its placeholder
+    import was live and raised ``ModuleNotFoundError: No module named
+    'YOUR_MODULE'`` before there was anything to point it at; the npm scaffold
+    has always commented it out. Called directly, the handler echoed fine, and
+    every real task failed: through the server the echo carried the SDK's own
+    instruction, whose example line read as a malformed request."""
+    from fastapi.testclient import TestClient
+
+    from gjallar.needs import INSTRUCTION_BLOCK
+
     entry = tmp_path / "gjallar_deploy.py"
     entry.write_text(_scaffold_source("custom"))
     # The file's import bootstrap puts its own directory on sys.path.
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delenv("GJALLAR_PUBLIC_URL", raising=False)
 
     scaffold = runpy.run_path(str(entry))  # not as __main__, so it does not serve
+    client = TestClient(scaffold["agent"].create_app())
 
-    assert asyncio.run(scaffold["handler"]("hello", None)) == "You said: hello"
+    sent = client.post(
+        "/a2a",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "SendMessage",
+            "params": {
+                "message": {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "hello"}]}
+            },
+        },
+    ).json()
+    task = sent["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED", sent
+    reply = task["artifacts"][0]["parts"][0]["text"]
+    assert reply.endswith("hello")
+    assert INSTRUCTION_BLOCK not in reply
+
+    direct = client.post("/a2a", json={"message": "hello"})
+    assert direct.status_code == 200, direct.text
+    assert direct.json()["response"].endswith("hello")
 
 
 def test_bedrock_import_todo_is_the_agent_id_it_invokes():

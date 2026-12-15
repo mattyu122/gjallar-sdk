@@ -3,6 +3,7 @@
  * answer back. Mirrors tests/test_needs.py.
  */
 
+import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -11,7 +12,7 @@ import { GjallarAgent } from "../src/agent.js";
 import { TASK_STATE_INPUT_REQUIRED } from "../src/a2aWire.js";
 import { answerFor, answerValuesFor } from "../src/models.js";
 import type { AgentContext } from "../src/models.js";
-import { MAX_NEEDS, Need, NeedInput, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
+import { MAX_NEEDS, Need, NeedInput, NeedInputValidationError, needInput, needInputTool, parseAnswers, takeRecorded, needsFromToolCalls } from "../src/needs.js";
 import { GJALLAR_NOTICE } from "../src/notice.js";
 import { createGjallarApp } from "../src/server.js";
 
@@ -321,6 +322,59 @@ describe("the tool defined once", () => {
     expect((needInputToolSpec("deepseek")["function"] as Record<string, unknown>)["name"]).toBe("ask_for_detail");
     expect(((needInputToolSpec("bedrock")["toolSpec"] as Record<string, unknown>)["name"])).toBe("ask_for_detail");
     expect(recallTool("anthropic")["name"]).toBe("recall_past_conversations");
+  });
+});
+
+describe("reading a marker: the lines both SDKs cut", () => {
+  const MARKERS = JSON.parse(
+    readFileSync(new URL("../../tests/vectors/need_marker.json", import.meta.url), "utf-8"),
+  ) as { cases: { why: string; reply: string; needs: [string, string][] | null | "invalid" }[] };
+
+  it.each(MARKERS.cases)("$why", (c) => {
+    if (c.needs === "invalid") {
+      expect(() => parseMarked(c.reply)).toThrow(NeedInputValidationError);
+      return;
+    }
+    const found = parseMarked(c.reply);
+    if (c.needs === null) expect(found).toBeNull();
+    else expect(found!.needs.map((n) => [n.field, n.question])).toEqual(c.needs);
+  });
+});
+
+describe("the SDK's own instruction block is not the agent's request", () => {
+  const ECHOES = JSON.parse(
+    readFileSync(new URL("../../tests/vectors/need_marker.json", import.meta.url), "utf-8"),
+  ) as { echoes: { why: string; reply: string; needs: [string, string][] | null | "invalid"; visible: string | null }[] };
+
+  it.each(ECHOES.echoes)("$why", async (c) => {
+    const reply = c.reply.replace("{INSTRUCTION_BLOCK}", INSTRUCTION_BLOCK);
+    const agent = buildAgent({ name: "Echo", capabilities: [{ id: "x", name: "X" }], handler: () => reply });
+    await withServer(agent, async (base) => {
+      const body = (await send(base, "hi")).json;
+      if (c.needs === "invalid") {
+        expect(body["error"]["code"]).toBe(-32000);
+        expect(body["error"]["data"]["reason"]).toBe("invalid_need_input");
+      } else if (c.needs === null) {
+        expect(body["result"]["status"]["state"]).toBe("TASK_STATE_COMPLETED");
+        expect(body["result"]["artifacts"][0]["parts"][0]["text"]).toBe(c.visible);
+      } else {
+        expect(body["result"]["status"]["state"]).toBe(TASK_STATE_INPUT_REQUIRED);
+      }
+    });
+  });
+
+  it("an echoing agent answers the direct form too", async () => {
+    const agent = buildAgent({
+      name: "Echo",
+      capabilities: [{ id: "x", name: "X" }],
+      handler: (message: string) => `You said: ${message}`,
+    });
+    await withServer(agent, async (base) => {
+      const { status, json } = await send(base, "hi", { direct: true });
+      expect(status).toBe(200);
+      expect(json["response"].endsWith("hi")).toBe(true);
+      expect(JSON.stringify(json)).not.toContain(INSTRUCTION_BLOCK);
+    });
   });
 });
 

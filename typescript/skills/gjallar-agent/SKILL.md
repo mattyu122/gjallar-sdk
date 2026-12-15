@@ -453,7 +453,9 @@ Run these. Do not tell me to run them.
 ## Reference: automatic recall
 
 - No developer flag is needed: SDK auto-recall is on by default, but requires
-  a network-issued callback and account-level customer consent, off by default.
+  a network-issued callback on a call whose invocation proof verified (the
+  agent's `GJALLAR_PUBLIC_URL` or `public_url=` set) and account-level customer
+  consent, off by default.
 - Recall contains only bounded snippets from the same customer's earlier
   sessions with this agent. Other agents' conversations and global preference
   memories are excluded. The callback binds customer and agent scope.
@@ -486,6 +488,9 @@ Run these. Do not tell me to run them.
 - Offer it per request when `history.callback_available()` is true; where the
   framework's tool list is fixed, keep it registered and it answers
   `unavailable`. In an async handler use the async forms.
+- The callback works only on a call whose invocation proof verified, so the
+  agent needs `GJALLAR_PUBLIC_URL` (or `public_url=`) set to its public URL
+  and a signature mode other than `open`; without both the tool and automatic recall are `unavailable` on every call.
 - A result's `status` is `success`, `unavailable`, `permission_denied`,
   `budget_exhausted` or `error`; only a success has `messages`. A failed read
   means unknown, never "the customer did not say it": ask Gjallar for the

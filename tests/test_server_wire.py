@@ -1516,3 +1516,34 @@ def test_the_agents_refusal_leaves_as_minus_32000_not_with_the_authors_status():
     direct = client.post("/a2a", json={"message": "hello"})
     assert direct.status_code == 500
     assert direct.json()["reason"] == "author_unsigned"
+
+
+# --- A body the caller got wrong is answered, never a bare 500 -----------------
+
+_MALFORMED = json.loads(
+    (pathlib.Path(__file__).parent / "vectors" / "a2a_malformed.json").read_text("utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", _MALFORMED["cases"], ids=[case["name"] for case in _MALFORMED["cases"]]
+)
+def test_a_malformed_a2a_body_is_answered_as_the_shared_vector_says(case):
+    from gjallar import build_agent
+
+    agent = build_agent(name="M", capabilities=["x"], handler=lambda message: "ok")
+    client = TestClient(agent.create_app(), raise_server_exceptions=False)
+    r = client.post(
+        "/a2a", content=case["body"].encode("utf-8"), headers={"content-type": "application/json"}
+    )
+    expect = case["expect"]
+    assert r.status_code == expect["http_status"], r.text
+    body = r.json()
+    if "reason" in expect:
+        assert body["reason"] == expect["reason"]
+    if "error_code" in expect:
+        assert body["error"]["code"] == expect["error_code"]
+    if expect.get("result"):
+        assert "result" in body and "error" not in body
+    if "id" in expect:
+        assert body["id"] == expect["id"]

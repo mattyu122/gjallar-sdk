@@ -35,6 +35,7 @@
 import {
   currentCallback,
   currentReads,
+  CallbackBodyTooLarge,
   HistoryHttpError,
   Message,
   PermissionError,
@@ -333,7 +334,7 @@ function failureCode(exc: unknown): NotReadCode {
     return exc.statusCode >= 500 ? "server_unavailable" : "http_error";
   }
   // SyntaxError: a transport whose json() decodes on demand met undecodable JSON.
-  if (exc instanceof Malformed || exc instanceof SyntaxError) return "malformed_response";
+  if (exc instanceof Malformed || exc instanceof SyntaxError || exc instanceof CallbackBodyTooLarge) return "malformed_response";
   const name = exc instanceof Error ? exc.name : "";
   if (name === "TimeoutError" || name === "AbortError") return "timeout";
   // What global fetch throws when it cannot connect.

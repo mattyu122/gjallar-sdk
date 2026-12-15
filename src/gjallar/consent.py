@@ -375,7 +375,7 @@ def redeem(receipt: ConsentReceipt, *, timeout_s: float = REDEEM_TIMEOUT_S) -> s
             if response.status_code != 200:
                 logger.warning("consent redeem answered HTTP %d", response.status_code)
                 return REDEEM_UNAVAILABLE
-            body = _read_capped(response)
+            body = read_capped(response, MAX_REDEEM_BODY_BYTES)
     except Exception as exc:  # noqa: BLE001 - any failure means "not confirmed"
         logger.warning("consent redeem failed: %s", type(exc).__name__)
         return REDEEM_UNAVAILABLE
@@ -385,13 +385,13 @@ def redeem(receipt: ConsentReceipt, *, timeout_s: float = REDEEM_TIMEOUT_S) -> s
     return _status_of(body)
 
 
-def _read_capped(response: Any) -> bytes | None:
-    """The body, or None as soon as it passes the cap; never reads further."""
+def read_capped(response: Any, cap: int) -> bytes | None:
+    """The body, or None as soon as it passes ``cap`` bytes; never reads further."""
     chunks: list[bytes] = []
     size = 0
     for chunk in response.iter_bytes():
         size += len(chunk)
-        if size > MAX_REDEEM_BODY_BYTES:
+        if size > cap:
             return None
         chunks.append(chunk)
     return b"".join(chunks)

@@ -122,7 +122,7 @@ def test_a_task_reaches_the_handler_under_the_notice():
 def test_it_comes_first_above_the_recalled_memory_and_the_ask_instruction(monkeypatch):
     seen, handler = _recorder()
     agent = build_agent(name="T", handler=handler, signature_mode="open")
-    monkeypatch.setattr(history.httpx, "post", lambda *a, **k: _Recalled())
+    monkeypatch.setattr(history, "_post", lambda *a, **k: _Recalled())
     token = _set_callback(Callback(url="http://h/history", token="t", recall_url="http://h/recall"))
     try:
         agent._pipeline().run(
@@ -132,6 +132,7 @@ def test_it_comes_first_above_the_recalled_memory_and_the_ask_instruction(monkey
             gjallar_meta={},
             request_id="r",
             is_eval=False,
+            verified=True,
         )
     finally:
         _reset_callback(token)

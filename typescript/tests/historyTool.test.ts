@@ -32,6 +32,7 @@ import * as sdk from "../src/index.js";
 import { createGjallarApp } from "../src/server.js";
 import { buildAgent } from "../src/simple.js";
 import { fetchTool, recallTool } from "../src/toolFormats.js";
+import { everyCallVerified } from "./verifiedCalls.js";
 
 const URL_ = "http://hub.test/api/v1/agent-callback/history";
 const TOKEN = "tok-secret-123";
@@ -473,6 +474,7 @@ async function ask(handler: () => Promise<string>, tokens: (string | null)[]): P
 
 describe("through the server", () => {
   it("a handler reads with its own invocation's token, and budgets do not carry over", async () => {
+    everyCallVerified();
     const fake = new FakeGjallar(stored(2));
     const tool = fetchToolFunction({ limits: new HistoryToolLimits({ maxReads: 1 }) });
     const seen: FetchToolResult[] = [];

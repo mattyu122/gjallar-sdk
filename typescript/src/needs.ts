@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ProposalError, consentField, proposalAct, proposalForWire, validateProposal } from "./consent.js";
 import type { Proposal } from "./consent.js";
+import { pyLstrip, pySplitLines, pyStrip } from "./evaluation.js";
 import type { Answer } from "./models.js";
 
 export const MAX_NEEDS = 5;
@@ -559,13 +560,26 @@ export function withInstruction(message: string): string {
 }
 
 /**
+ * `reply` without the instruction block this SDK appended to the message.
+ *
+ * An agent that echoes its input would otherwise hand the block's example line
+ * back as its own request, and show the block to the customer. Only the exact
+ * block goes, so a marker the model wrote is still read strictly.
+ */
+export function withoutInstruction(reply: string): string {
+  return reply.split(`\n\n${INSTRUCTION_BLOCK}`).join("").split(INSTRUCTION_BLOCK).join("");
+}
+
+/**
  * Parse explicit markers strictly; ordinary replies contain no needs.
  */
 export function parseMarked(reply: string): NeedInput | null {
-  const lines = (reply ?? "").split(/\r?\n/).map((line) => line.trim());
+  // The lines Python cuts and the whitespace Python strips, so both SDKs read
+  // the same markers.
+  const lines = pySplitLines(reply ?? "").map(pyStrip);
   return needsFromToolCalls(
     lines.filter((line) => line === "GJALLAR_NEED" || line.startsWith(NEED_MARKER))
-      .map((line) => line.slice("GJALLAR_NEED".length).trimStart()),
+      .map((line) => pyLstrip(line.slice("GJALLAR_NEED".length))),
   );
 }
 

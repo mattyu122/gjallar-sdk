@@ -225,7 +225,10 @@ customer's own chat with Gjallar, and it is not Recall. Reads are budgeted per
 invocation (`new HistoryToolLimits({ pageSize: 20, maxReads: 2, maxOutputChars:
 16000, timeoutS: 10 })`), a position must be one an earlier result handed out,
 and a read that did not happen comes back with a `status` other than `success`
-and no `messages`, saying that earlier exchanges are unknown, not absent. The
+and no `messages`, saying that earlier exchanges are unknown, not absent. It
+works only on a call whose invocation proof verified, as automatic recall does:
+set `GJALLAR_PUBLIC_URL` (or `publicUrl`) to the agent's public URL and keep the
+signature mode other than `open`, or it answers `unavailable` on every call. The
 root README has the full account; the two packages produce the same results,
 byte for byte (`tests/vectors/history_tool.json`).
 

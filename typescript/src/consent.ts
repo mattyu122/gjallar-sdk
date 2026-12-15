@@ -483,7 +483,7 @@ function redeemUrlAllowed(rdm: string): boolean {
 
 /** The body as text, or null when it is larger than `cap` bytes (it is then
  * not read further). */
-async function readCapped(resp: Response, cap: number): Promise<string | null> {
+export async function readCapped(resp: Response, cap: number): Promise<string | null> {
   if (resp.body === null) return "";
   const reader = resp.body.getReader();
   const chunks: Uint8Array[] = [];

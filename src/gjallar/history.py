@@ -66,6 +66,7 @@ query::
 
 from __future__ import annotations
 
+import json as _json
 import logging
 import threading
 from contextvars import ContextVar
@@ -73,6 +74,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+
+from gjallar.consent import read_capped
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +85,48 @@ logger = logging.getLogger(__name__)
 _current_callback: ContextVar[Callback | None] = ContextVar("gjallar_callback", default=None)
 
 DEFAULT_TIMEOUT_S = 10.0
+
+# What a callback may answer: above the largest page the network sends (500
+# messages of 8,000 characters), and a bound on what an endpoint the network
+# named can make this agent hold.
+MAX_CALLBACK_BODY_BYTES = 16 * 1024 * 1024
+
+_warned_unverified_callback = False
+
+
+class CallbackBodyTooLarge(ValueError):
+    """A callback answered a body over :data:`MAX_CALLBACK_BODY_BYTES`."""
+
+
+@dataclass(frozen=True)
+class _Reply:
+    """A callback's answer, read once and no further than the cap."""
+
+    response: httpx.Response
+    body: bytes
+
+    @property
+    def status_code(self) -> int:
+        return self.response.status_code
+
+    def raise_for_status(self) -> None:
+        self.response.raise_for_status()
+
+    def json(self) -> Any:
+        return _json.loads(self.body)
+
+
+def _post(url: str, *, headers: dict, json: dict, timeout: float) -> _Reply:
+    """POST to a callback. A redirect is never followed (httpx's default) and
+    is refused by ``raise_for_status`` like any non-2xx; the body is read only
+    as far as :data:`MAX_CALLBACK_BODY_BYTES`."""
+    with httpx.stream(
+        "POST", url, headers=headers, json=json, timeout=timeout, follow_redirects=False
+    ) as response:
+        body = read_capped(response, MAX_CALLBACK_BODY_BYTES)
+    if body is None:
+        raise CallbackBodyTooLarge(f"a callback answered over {MAX_CALLBACK_BODY_BYTES} bytes")
+    return _Reply(response, body)
 
 
 @dataclass(frozen=True)
@@ -182,6 +227,42 @@ def _reset_callback(token) -> None:
     _current_callback.reset(callback_token)
 
 
+def _withdraw_unless_verified(verified: bool):
+    """Internal: the harness withdraws the callback from a call nobody vouched for.
+
+    The callback is a capability the network grants, so it is usable only when
+    the call's invocation proof was verified. Anyone can send an unverified
+    call (warn and open mode let it in), and its callback names the URLs this
+    agent would POST its bearer token to. Withdrawn, the handler sees what it
+    sees when Gjallar sent no callback. Returns what ``_restore_callback``
+    needs, or None when nothing was withdrawn.
+    """
+    if verified or _current_callback.get() is None:
+        return None
+    _warn_once_callback_ignored()
+    return _current_callback.set(None)
+
+
+def _restore_callback(withdrawn) -> None:
+    """Internal: undo ``_withdraw_unless_verified``."""
+    if withdrawn is not None:
+        _current_callback.reset(withdrawn)
+
+
+def _warn_once_callback_ignored() -> None:
+    global _warned_unverified_callback
+    if _warned_unverified_callback:
+        return
+    _warned_unverified_callback = True
+    logger.warning(
+        "[gjallar] ignored the history/recall callback on a call whose signature was not "
+        "verified: history.fetch(), the history tool and automatic recall work only on "
+        "verified calls. For Gjallar's calls to verify, set GJALLAR_PUBLIC_URL (or "
+        "public_url=) to this agent's public base URL, not its card URL, and do not use "
+        "signature mode open."
+    )
+
+
 def callback_available() -> bool:
     """True when ``fetch()`` is usable — i.e. inside a handler that received a
     callback token. Lets a handler decide whether to attempt a pull without
@@ -234,7 +315,7 @@ def _pull(cb: Callback, *, before_sequence: int | None, limit: int, timeout_s: f
     if before_sequence is not None:
         payload["before_sequence"] = before_sequence
 
-    resp = httpx.post(
+    resp = _post(
         cb.url,
         headers={"Authorization": f"Bearer {cb.token}"},
         json=payload,
@@ -335,7 +416,7 @@ def recall(
             "Guard with history.recall_available() before calling."
         )
 
-    resp = httpx.post(
+    resp = _post(
         recall_url,
         headers={"Authorization": f"Bearer {cb.token}"},
         json={"query": query, "k": k},

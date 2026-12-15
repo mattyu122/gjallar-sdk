@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+**History and recall now work only on a call whose invocation proof verified.**
+The callback Gjallar sends with a request is a capability to read a customer's
+conversations, so it is used only on a call the SDK has verified came from
+Gjallar, the rule consent receipts already follow. On any other call the agent
+makes no request: automatic recall adds nothing, `history.fetch()` behaves as
+if no callback was sent, and the history and recall tools answer `unavailable`.
+
+- **Operators without `GJALLAR_PUBLIC_URL` lose history and recall.** A proof
+  names the agent's own DID, which is derived from its public URL, so with no
+  public URL no proof can verify and no call is trusted. Set
+  `GJALLAR_PUBLIC_URL` (or pass `public_url=` / `publicUrl`) to the agent's
+  public https URL to restore them. The first call that would have used a
+  callback logs one warning per process saying this.
+- **`signature_mode="open"` (npm: `signatureMode`) turns them off too.** It
+  checks no proof, so no call is verified. Use `auto`, `warn` or `strict`.
+- A callback's response is read to at most 16 MiB, and a redirect is refused,
+  as consent redemption already does (npm used to follow redirects).
+- `gjallar init --framework custom`'s scaffold now answers a real task. Its
+  echo carried the SDK's own instruction (its example `GJALLAR_NEED` line)
+  back as the reply, which was refused as a malformed request. The SDK now
+  removes the exact instruction it appended before it reads the reply, so an
+  agent that echoes its input answers the customer and asks nothing. A marker
+  the model writes is still read strictly, and a malformed one is still refused.
+- A lone surrogate in a Python reply becomes U+FFFD, as in npm, before the size
+  cap; a message holding one is counted, not failed, and one that arrives with
+  a proof is refused as not matching it.
+- Python's `/a2a` answers a body with `params`, `message` or `parts` of the
+  wrong type, or a non-finite number in its id, as npm does (-32602, -32001 or 400
+  `bad_json`) instead of a bare 500, and no longer reads a string as parts.
+- npm reads a need marker from the lines Python does (it also cuts at
+  U+2028, U+0085, a lone CR and the other line breaks) and strips Python's
+  whitespace.
+
 **The model can read this conversation's history when a request needs it.**
 Gjallar sends each request with only its latest few exchanges with the agent,
 shortened, and one line when older ones exist. `history.fetch()` has always

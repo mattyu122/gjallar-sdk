@@ -17,6 +17,7 @@ import * as history from "../src/history.js";
 import { Callback, HistoryPage, Message, Recollection } from "../src/history.js";
 import { createGjallarApp, extractCallback } from "../src/server.js";
 import { buildAgent } from "../src/simple.js";
+import { everyCallVerified } from "./verifiedCalls.js";
 
 const realPost = history.transport.post;
 
@@ -389,6 +390,7 @@ async function runPipeline(agent: GjallarAgent, message: string, isEval = false)
     gjallarMeta: {},
     requestId: "r",
     isEval,
+    verified: true,
   });
 }
 
@@ -513,6 +515,7 @@ async function postMessage(baseUrl: string, metadata: unknown = null): Promise<v
 
 describe("server wiring of metadata.gjallar.callback", () => {
   it("scopes the callback for the handler", async () => {
+    everyCallVerified();
     const seen: Record<string, unknown> = {};
     const agent = buildAgent({
       name: "T",
@@ -540,6 +543,7 @@ describe("server wiring of metadata.gjallar.callback", () => {
   });
 
   it("the callback is visible to an async handler across awaits", async () => {
+    everyCallVerified();
     const seen: Record<string, unknown> = {};
     const agent = buildAgent({
       name: "T",
@@ -612,6 +616,7 @@ describe("server wiring of metadata.gjallar.callback", () => {
   });
 
   it("recall_url flows from metadata to recallAvailable()", async () => {
+    everyCallVerified();
     const seen: Record<string, unknown> = {};
     const agent = buildAgent({
       name: "T",
@@ -641,6 +646,7 @@ describe("server wiring of metadata.gjallar.callback", () => {
   });
 
   it("recall stays locked without a recall_url", async () => {
+    everyCallVerified();
     const seen: Record<string, unknown> = {};
     const agent = buildAgent({
       name: "T",
@@ -699,7 +705,7 @@ it("plain builder combines automatic recall and missing input", async () => {
   const pipeline = await agent.pipeline();
   const result = await run(cb, () => pipeline.run({
     message: "help", ctx: { contextId: "c", taskId: "t" }, clientIp: "127.0.0.1",
-    gjallarMeta: {}, requestId: "r", isEval: false,
+    gjallarMeta: {}, requestId: "r", isEval: false, verified: true,
   }));
   expect(seen).toContain("REMEMBERED CONTEXT");
   expect(seen).toContain("Prefers concise advice.");

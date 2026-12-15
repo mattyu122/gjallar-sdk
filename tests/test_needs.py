@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import pathlib
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -743,3 +746,68 @@ def test_callable_multiple_marks_a_choice_and_none_means_omitted():
                 take_recorded()
         finally:
             _close_recording(token)
+
+
+# --- Reading a marker: the lines both SDKs cut, from one shared vector --------
+
+_MARKERS = json.loads(
+    (pathlib.Path(__file__).parent / "vectors" / "need_marker.json").read_text("utf-8")
+)
+
+
+@pytest.mark.parametrize("case", _MARKERS["cases"], ids=[case["why"] for case in _MARKERS["cases"]])
+def test_a_marker_is_read_from_the_lines_python_cuts(case):
+    from gjallar.needs import NeedInputValidationError, parse_marked
+
+    if case["needs"] == "invalid":
+        with pytest.raises(NeedInputValidationError):
+            parse_marked(case["reply"])
+        return
+    found = parse_marked(case["reply"])
+    if case["needs"] is None:
+        assert found is None
+    else:
+        assert [[n.field, n.question] for n in found.needs] == case["needs"]
+
+
+# --- The SDK's own instruction block is not the agent's request ---------------
+
+
+def _echo_agent(template: str):
+    """A ``build_agent`` agent, which turns the text protocol on by itself."""
+    from gjallar import build_agent
+    from gjallar.needs import INSTRUCTION_BLOCK
+
+    reply = template.replace("{INSTRUCTION_BLOCK}", INSTRUCTION_BLOCK)
+    return build_agent(name="Echo", capabilities=["x"], handler=lambda message: reply)
+
+
+@pytest.mark.parametrize(
+    "case", _MARKERS["echoes"], ids=[case["why"] for case in _MARKERS["echoes"]]
+)
+def test_what_the_sdk_appended_is_not_read_as_the_agents_request(case):
+    client = TestClient(_echo_agent(case["reply"]).create_app())
+    body = _send(client, "hi").json()
+    if case["needs"] == "invalid":
+        assert body["error"]["code"] == -32000
+        assert body["error"]["data"]["reason"] == "invalid_need_input"
+    elif case["needs"] is None:
+        result = body["result"]
+        assert result["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert result["artifacts"][0]["parts"][0]["text"] == case["visible"]
+    else:
+        status = body["result"]["status"]
+        assert status["state"] == TASK_STATE_INPUT_REQUIRED
+
+
+def test_an_echoing_agent_answers_the_direct_form_too():
+    from gjallar import build_agent
+    from gjallar.needs import INSTRUCTION_BLOCK
+
+    agent = build_agent(
+        name="Echo", capabilities=["x"], handler=lambda message: f"You said: {message}"
+    )
+    r = TestClient(agent.create_app()).post("/a2a", json={"message": "hi"})
+    assert r.status_code == 200
+    assert r.json()["response"].endswith("hi")
+    assert INSTRUCTION_BLOCK not in r.text

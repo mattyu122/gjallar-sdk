@@ -1540,3 +1540,11 @@ def test_a_shape_refusal_reads_as_any_other_proof_refusal(monkeypatch):
         assert refusal.what == f"invocationProof rejected: {refusal.reason}"
     assert shape.value.why == full.value.why
     assert shape.value.fix == full.value.fix
+
+
+def test_a_lone_surrogate_is_a_message_that_does_not_match_not_a_crash():
+    """UTF-8 has no bytes for one, so no proof can have been signed over it."""
+    from gjallar.signing import _hash_content
+
+    assert _hash_content("hi " + chr(0xD800)) != _hash_content("hi ?")
+    assert _hash_content("hi " + chr(0xD800)) != _hash_content("hi " + chr(0xFFFD))

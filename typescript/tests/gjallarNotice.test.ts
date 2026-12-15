@@ -115,6 +115,7 @@ describe("the notice that a task comes from Gjallar", () => {
         gjallarMeta: {},
         requestId: "r",
         isEval: false,
+        verified: true,
       }),
     );
     expect(seen.message!.startsWith(`${GJALLAR_NOTICE}\n\n[REMEMBERED CONTEXT`)).toBe(true);

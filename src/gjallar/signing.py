@@ -226,8 +226,10 @@ def jcs_canonical(obj: dict) -> bytes:
 
 def _hash_content(message: str) -> str:
     """Mirror gjallar-api ``CredentialService.hash_content`` — note the
-    ``sha256:`` prefix, which the binding check depends on."""
-    return "sha256:" + hashlib.sha256(message.encode("utf-8")).hexdigest()
+    ``sha256:`` prefix, which the binding check depends on. A lone surrogate has
+    no UTF-8 bytes, so nothing signed can match a message holding one; it hashes
+    to a value of its own instead of raising."""
+    return "sha256:" + hashlib.sha256(message.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _did_web_to_url(issuer_did: str) -> str:

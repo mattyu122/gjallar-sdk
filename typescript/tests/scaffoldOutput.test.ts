@@ -15,6 +15,8 @@
  * `cwd`; prompts are injected; stdin is never read.
  */
 
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +31,9 @@ import {
 } from "../src/adapters.js";
 import type { FrameworkId } from "../src/adapters.js";
 import { cmdInit } from "../src/commands/init.js";
+import type { GjallarAgent } from "../src/agent.js";
+import { INSTRUCTION_BLOCK } from "../src/needs.js";
+import { createGjallarApp } from "../src/server.js";
 
 let dirs: string[] = [];
 
@@ -298,6 +303,54 @@ function askSource(source: string): string {
   expect(start, "no top-level function ask(").toBeGreaterThanOrEqual(0);
   return source.slice(start, source.indexOf("\n}\n", start) + 2);
 }
+
+describe("an unedited custom scaffold", () => {
+  it("answers a task through its own server, as the quickstart says it echoes", async () => {
+    const dir = scratch("gjallar-custom-");
+    expect(await cmdInit({ ...METADATA, framework: "custom", cwd: dir, prompt: noPrompt })).toBe(0);
+    // Run the file as generated, its SDK import pointed at this checkout.
+    const source = readFileSync(join(dir, ENTRY), "utf8").replace(
+      /from "gjallar-sdk"/g,
+      `from ${JSON.stringify(new URL("../src/index.ts", import.meta.url).pathname)}`,
+    );
+    const entry = join(dir, "scaffold.mjs");
+    writeFileSync(entry, source);
+    vi.stubEnv("GJALLAR_PUBLIC_URL", "");
+
+    const { agent } = (await import(/* @vite-ignore */ entry)) as { agent: GjallarAgent };
+    const server = createGjallarApp(agent).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const post = (body: unknown) =>
+        fetch(`${base}/a2a`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }).then((r) => r.json() as Promise<Record<string, any>>);
+
+      const sent = await post({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "SendMessage",
+        params: { message: { messageId: "m", role: "ROLE_USER", parts: [{ text: "hello" }] } },
+      });
+      expect(sent["error"], JSON.stringify(sent)).toBeUndefined();
+      expect(sent["result"]["task"]["status"]["state"]).toBe("TASK_STATE_COMPLETED");
+      const reply = sent["result"]["task"]["artifacts"][0]["parts"][0]["text"] as string;
+      expect(reply.endsWith("hello")).toBe(true);
+      expect(reply).not.toContain(INSTRUCTION_BLOCK);
+
+      const direct = await post({ message: "hello" });
+      expect(direct["error"], JSON.stringify(direct)).toBeUndefined();
+      expect((direct["response"] as string).endsWith("hello")).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
 
 describe("how a scaffold answers Gjallar's self-evaluation", () => {
   it("classifies every template: tool-running, standalone or the blank slate", () => {

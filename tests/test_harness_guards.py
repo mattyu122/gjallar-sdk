@@ -537,3 +537,30 @@ def test_run_admits_the_call_itself_when_given_no_verdict(monkeypatch):
     assert p.run(**_call(proof=_proof), is_eval=False) == "ok"
     # Given the verdict, run admits nothing again: the bucket is not charged twice.
     assert p.run(**_call(proof=_proof), is_eval=False, verified=True) == "ok"
+
+
+# --- A lone surrogate is not a reply the wire can carry -----------------------
+
+SURROGATES = json.loads(
+    (pathlib.Path(__file__).parent / "vectors" / "lone_surrogates.json").read_text("utf-8")
+)
+
+
+@pytest.mark.parametrize(
+    "case", SURROGATES["replies"], ids=[c["why"] for c in SURROGATES["replies"]]
+)
+def test_a_lone_surrogate_in_a_reply_becomes_the_replacement_character(case):
+    guard = OutputGuard(HarnessConfig(max_output_bytes=case["max_output_bytes"]))
+    assert guard.apply(case["reply"]) == case["expect"]
+
+
+@pytest.mark.parametrize(
+    "case", SURROGATES["messages"], ids=[c["why"] for c in SURROGATES["messages"]]
+)
+def test_a_lone_surrogate_in_a_message_counts_as_the_replacement_character(case):
+    guard = SizeLimitGuard(HarnessConfig(max_message_bytes=case["max_message_bytes"]))
+    if case["refused"]:
+        with pytest.raises(HarnessReject):
+            guard.check(_ctx(case["message"]))
+    else:
+        guard.check(_ctx(case["message"]))

@@ -256,7 +256,8 @@ URL here derives `did:web:host:.well-known:gjallar.json`, and strict mode
 rejects every legitimate call with an `agentDid` mismatch. With the
 base URL, `auto` becomes `strict` and unsigned/forged calls get `401`. To stage the rollout, set
 `signature_mode="warn"` until you've confirmed the network signs your calls, then
-remove the override. `signature_mode="open"` opts out entirely.
+remove the override. `signature_mode="open"` opts out entirely, and turns off
+history and automatic recall with it: they work only on a verified call.
 
 ### Known limits (consciously accepted, iteration 1)
 

@@ -1,0 +1,65 @@
+{
+  "_about": "Who may use the history and recall callback Gjallar attaches to a call. The callback is a capability the network grants, so only a call whose invocationProof was verified may use it, the same rule a consent receipt follows (see README.md in this directory). 'verified' is the signature gate's verdict, handed to the pipeline as it is by the server. A call that was not verified makes no request to the callback's URLs: automatic recall adds nothing, history.callback_available() and recall_available() are false, and the history tool answers unavailable. Replayed by tests/test_history_callback.py and typescript/tests/historyCallback.test.ts.",
+  "callback": {
+    "url": "http://hub.test/agent-callback/history",
+    "token": "tok-secret-123",
+    "recall_url": "http://hub.test/agent-callback/recall"
+  },
+  "history_body": {
+    "context_id": "ctx-agent-conversation",
+    "messages": [
+      {
+        "message_id": "row0:asked",
+        "role": "user",
+        "content": "What time suits you?",
+        "sequence_num": 1,
+        "created_at": "2026-11-17T10:01:00Z"
+      },
+      {
+        "message_id": "row0:answered",
+        "role": "assistant",
+        "content": "Seven in the evening.",
+        "sequence_num": 2,
+        "created_at": "2026-11-17T10:02:00Z"
+      }
+    ],
+    "has_more": false,
+    "total_in_conversation": 2
+  },
+  "recall_body": {
+    "summary": "",
+    "snippets": [
+      {
+        "message_id": "old:1",
+        "role": "user",
+        "content": "window seat please",
+        "sequence_num": 1
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a verified call uses the callback",
+      "verified": true,
+      "expect": {
+        "callback_available": true,
+        "recall_available": true,
+        "requests": ["recall", "history"],
+        "remembered_in_message": true,
+        "history_tool_status": "success"
+      }
+    },
+    {
+      "name": "an unverified call makes no request to the callback",
+      "verified": false,
+      "expect": {
+        "callback_available": false,
+        "recall_available": false,
+        "requests": [],
+        "remembered_in_message": false,
+        "history_tool_status": "unavailable",
+        "history_tool_code": "callback_not_provided"
+      }
+    }
+  ]
+}

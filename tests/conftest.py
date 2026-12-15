@@ -56,3 +56,18 @@ def _isolate_public_url_env(monkeypatch):
     set the variable themselves.
     """
     monkeypatch.delenv("GJALLAR_PUBLIC_URL", raising=False)
+
+
+@pytest.fixture
+def every_call_verified(monkeypatch):
+    """The signature gate vouches for every call, whatever it carries.
+
+    For tests about what a handler may do on a verified call (read the history
+    callback, recall) and not about how the gate decides; the gate itself, with
+    real signed proofs, is exercised in test_history_callback.py and
+    test_server_wire.py.
+    """
+    from gjallar.harness.signature import SignatureGate
+
+    monkeypatch.setattr(SignatureGate, "check_shape", lambda self, ctx: True)
+    monkeypatch.setattr(SignatureGate, "check", lambda self, ctx: True)

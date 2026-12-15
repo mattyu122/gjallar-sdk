@@ -1207,7 +1207,9 @@ The message your handler receives holds only the latest few exchanges with
 Gjallar. This handler gives its model the history tool, so the model can read
 the stored ones when the request depends on something it cannot see. The tool
 is offered only when this request can read its history, and the model's call
-is run by the SDK, which decides whose history is read and how much.
+is run by the SDK, which decides whose history is read and how much. A request
+can read it only when its invocation proof verified, so set
+`GJALLAR_PUBLIC_URL` to the agent's public URL.
 
 ```python
 import json

@@ -194,6 +194,10 @@ function isBlank(reply: string): boolean {
   return true;
 }
 
+// A surrogate with no partner: a high one not followed by a low one, or a low
+// one not preceded by a high one.
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
 export class OutputGuard {
   constructor(private readonly cfg: HarnessConfig) {}
 
@@ -212,6 +216,10 @@ export class OutputGuard {
     for (const f of this.cfg.outputFilters) {
       out = f(out);
     }
+    // The wire carries UTF-8, which has no lone surrogate: what a JSON escape
+    // left in the text becomes U+FFFD, whether or not the cap then cuts, as
+    // in the Python SDK.
+    out = out.replace(LONE_SURROGATE, "\ufffd");
     const cap = this.cfg.maxOutputBytes;
     if (cap != null) {
       const encoded = Buffer.from(out, "utf-8");

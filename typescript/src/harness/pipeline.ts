@@ -17,9 +17,10 @@ import {
 import { SignatureGate } from "./signature.js";
 import { AgentRefusal, HarnessReject } from "./errors.js";
 import { TaskHealthMonitor, answerWhileTripped, errorName } from "./taskHealth.js";
-import { NeedInput, clearRecordedError, parseMarked, takeRecorded, withInstruction } from "../needs.js";
+import { NeedInput, clearRecordedError, parseMarked, takeRecorded, withInstruction, withoutInstruction } from "../needs.js";
 import { noticeText, withNotice } from "../notice.js";
 import { runWithSignatureVerdict } from "../guard.js";
+import { runOnlyOnAVerifiedCall } from "../history.js";
 import { logger } from "../logger.js";
 import type { SignatureGateDeps } from "./signature.js";
 
@@ -141,8 +142,12 @@ export function composePipeline(
   // model wrote after calling it.
   const finish = (reply: string | NeedInput, textProtocol: boolean): string | NeedInput => {
     let candidate = reply instanceof NeedInput ? reply : null;
-    // A malformed marker cannot hide behind an earlier recorded valid call.
-    if (candidate === null && textProtocol) candidate = parseMarked(reply as string);
+    if (candidate === null && textProtocol && typeof reply === "string") {
+      // What the SDK added to the message is not the agent's own words.
+      reply = withoutInstruction(reply);
+      // A malformed marker cannot hide behind an earlier recorded valid call.
+      candidate = parseMarked(reply);
+    }
     // A newly constructed, actually returned need can repair an error. Merely
     // validating another helper call, or returning a stale need, cannot.
     if (candidate !== null) clearRecordedError(candidate);
@@ -324,7 +329,9 @@ export function composePipeline(
           agentDid: sig.agentDid(),
           issuerKeys: () => sig.issuerKeys(),
         },
-        () => afterSignature(ctx, args),
+        // The history and recall callback is the network's to grant, so an
+        // unverified call does not get it either (history.ts).
+        () => runOnlyOnAVerifiedCall(verified, () => afterSignature(ctx, args)),
       );
     },
   };

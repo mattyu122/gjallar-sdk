@@ -122,7 +122,7 @@ class FakeGjallar:
 def gjallar(monkeypatch):
     def install(rows, *, answer=None) -> FakeGjallar:
         fake = FakeGjallar(rows, answer=answer)
-        monkeypatch.setattr(history.httpx, "post", fake.post)
+        monkeypatch.setattr(history, "_post", fake.post)
         return fake
 
     return install
@@ -602,6 +602,7 @@ def _first_text(node: object) -> str:
     return ""
 
 
+@pytest.mark.usefixtures("every_call_verified")
 class TestThroughTheServer:
     def test_a_sync_handler_reads_with_its_own_invocations_token(self, gjallar):
         fake = gjallar(stored(2))

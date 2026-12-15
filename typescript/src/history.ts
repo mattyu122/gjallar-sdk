@@ -42,9 +42,26 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { readCapped } from "./consent.js";
 import { logger } from "./logger.js";
 
 export const DEFAULT_TIMEOUT_S = 10.0;
+
+/**
+ * What a callback may answer: above the largest page the network sends (500
+ * messages of 8,000 characters), and a bound on what an endpoint the network
+ * named can make this agent hold.
+ * An object so a test can lower it.
+ */
+export const callbackLimits = { maxBodyBytes: 16 * 1024 * 1024 };
+
+/** A callback answered a body over {@link callbackLimits}`.maxBodyBytes`. */
+export class CallbackBodyTooLarge extends Error {
+  constructor() {
+    super(`a callback answered over ${callbackLimits.maxBodyBytes} bytes`);
+    this.name = "CallbackBodyTooLarge";
+  }
+}
 
 /**
  * Callback coordinates Gjallar embedded in the current invocation.
@@ -220,6 +237,40 @@ export function runWithCallback<T>(cb: Callback | null, fn: () => T): T {
   return invocationStorage.run({ callback: cb, reads }, fn);
 }
 
+/**
+ * Internal: the harness withdraws the callback from a call nobody vouched for.
+ *
+ * The callback is a capability the network grants, so it is usable only when
+ * the call's invocation proof was verified. Anyone can send an unverified call
+ * (warn and open mode let it in), and its callback names the URLs this agent
+ * would POST its bearer token to. Withdrawn, the handler sees what it sees
+ * when Gjallar sent no callback; the read ledger stays the invocation's.
+ */
+export function runOnlyOnAVerifiedCall<T>(verified: boolean, fn: () => T): T {
+  const scope = invocationStorage.getStore();
+  if (verified || scope === undefined || scope.callback === null) return fn();
+  warnOnceCallbackIgnored();
+  return invocationStorage.run({ callback: null, reads: scope.reads }, fn);
+}
+
+const callbackNotice = { warned: false };
+
+/** Internal: lets a test see the once-per-process warning again. */
+export function resetCallbackNotice(): void {
+  callbackNotice.warned = false;
+}
+
+function warnOnceCallbackIgnored(): void {
+  if (callbackNotice.warned) return;
+  callbackNotice.warned = true;
+  logger.warning(
+    "ignored the history/recall callback on a call whose signature was not verified: " +
+      "history.fetch(), the history tool and automatic recall work only on verified calls. " +
+      "For Gjallar's calls to verify, set GJALLAR_PUBLIC_URL (or publicUrl) to this agent's " +
+      "public base URL, not its card URL, and do not use signature mode open.",
+  );
+}
+
 /** The callback active for the current invocation, or null outside one. */
 export function currentCallback(): Callback | null {
   return invocationStorage.getStore()?.callback ?? null;
@@ -267,8 +318,16 @@ async function defaultPost(url: string, opts: HistoryPostOptions): Promise<Histo
     headers: { "content-type": "application/json", ...opts.headers },
     body: JSON.stringify(opts.json),
     signal: AbortSignal.timeout(opts.timeoutS * 1000),
+    // A redirect is never followed: the callback's URL is the only place the
+    // token goes. A 3xx is refused by raiseForStatus, its body unread.
+    redirect: "manual",
   });
-  const text = await resp.text();
+  if (resp.status >= 300 && resp.status < 400) {
+    await resp.body?.cancel().catch(() => undefined);
+    return { statusCode: resp.status, json: () => null };
+  }
+  const text = await readCapped(resp, callbackLimits.maxBodyBytes);
+  if (text === null) throw new CallbackBodyTooLarge();
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -283,7 +342,7 @@ async function defaultPost(url: string, opts: HistoryPostOptions): Promise<Histo
 export const transport: { post: HistoryPost } = { post: defaultPost };
 
 function raiseForStatus(resp: HistoryResponse): void {
-  if (resp.statusCode >= 400) {
+  if (resp.statusCode >= 300) {
     throw new HistoryHttpError(resp.statusCode);
   }
 }

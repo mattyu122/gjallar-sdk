@@ -118,6 +118,38 @@ uses an explicit class and the cases name each disagreement.
 it. Generated from `str.isspace` on Python 3.11 (3.12 to 3.14 give the same
 29).
 
+## `history_callback.json`
+
+The callback Gjallar attaches to a call is used only when the call's invocation
+proof verified. Each case runs the pipeline with one callback and a `verified`
+flag: verified, automatic recall and the history tool reach it; unverified, no
+request leaves the agent, recall adds nothing and the tool answers
+`unavailable`. `tests/test_history_callback.py` and
+`typescript/tests/historyCallback.test.ts` replay it; their server tests send
+real signed proofs, with and without `GJALLAR_PUBLIC_URL`.
+
+## `lone_surrogates.json`
+
+A lone UTF-16 surrogate in a reply becomes U+FFFD, before the output cap counts
+bytes, and counts as the three bytes of U+FFFD in the size guard, in both
+SDKs. `tests/test_harness_guards.py` and `typescript/tests/harness.test.ts`
+replay it.
+
+## `need_marker.json`
+
+How a `GJALLAR_NEED` marker is read out of a reply: lines cut where Python's
+`str.splitlines()` cuts, each stripped of Python's whitespace. The `echoes`
+cases cover a reply that repeats the instruction block the SDK appended to the
+message, which is removed before the reply is read and never shown to the
+customer. `tests/test_needs.py` and `typescript/tests/needs.test.ts` replay it.
+
+## `a2a_malformed.json`
+
+`/a2a` bodies the caller got wrong (`params`, `message` or `parts` of the wrong
+type, a non-finite id, NaN in the body) and the answer both SDKs give: a
+JSON-RPC -32602 or -32001, or the 400 `bad_json`, never a bare 500.
+`tests/test_server_wire.py` and `typescript/tests/server.test.ts` replay it.
+
 ## `issuer_keys.json`
 
 Gjallar's signing keys during a rotation: every Ed25519 `verificationMethod`

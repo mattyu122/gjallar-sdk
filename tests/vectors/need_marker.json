@@ -1,0 +1,252 @@
+{
+  "_about": "Reading a need marker out of a reply: the reply is cut into lines where Python's str.splitlines() cuts (CR, LF, CRLF, VT, FF, U+001C to U+001E, U+0085, U+2028, U+2029), each line is stripped of Python's whitespace (str.strip(): U+001F, U+0085 and the Unicode spaces count, the byte order mark does not), and a line is a marker when it is then 'GJALLAR_NEED' or starts with 'GJALLAR_NEED '. 'needs' is the [field, question] pairs read, null for no marker, or 'invalid' for a refused marker (invalid_need_input). Replayed by tests/test_needs.py and typescript/tests/needs.test.ts. 'echoes' are replies to a message that carried the SDK's own instruction block (auto_needs): '{INSTRUCTION_BLOCK}' stands for that block, as the SDK appended it after the message and a blank line. The SDK removes what it appended before it reads the reply, so an agent that echoes its input answers the customer and asks nothing; a marker the model wrote itself is read as above, and a malformed one is still refused. 'visible' is the reply the customer is shown when no need is read.",
+  "cases": [
+    {
+      "why": "a marker on its own line",
+      "reply": "Sure.\nGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after a CRLF",
+      "reply": "a\r\nGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after a lone CR",
+      "reply": "a\rGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after a vertical tab",
+      "reply": "a\u000bGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after a form feed",
+      "reply": "a\fGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+001C",
+      "reply": "a\u001cGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+001D",
+      "reply": "a\u001dGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+001E",
+      "reply": "a\u001eGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+0085",
+      "reply": "a\u0085GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+2028",
+      "reply": "a\u2028GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "after U+2029",
+      "reply": "a\u2029GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "two markers split by CR and U+2028",
+      "reply": "text\rGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}\u2028GJALLAR_NEED {\"field\":\"date\",\"question\":\"Which date?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ],
+        [
+          "date",
+          "Which date?"
+        ]
+      ]
+    },
+    {
+      "why": "U+001F is whitespace but not a line break, so it is stripped from the front",
+      "reply": "\u001fGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "U+001F inside a line is not a break",
+      "reply": "a\u001fGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": null
+    },
+    {
+      "why": "leading no-break space is stripped",
+      "reply": "\u00a0GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "leading ideographic space is stripped",
+      "reply": "\u3000GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "a tab indent is stripped",
+      "reply": "\tGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "trailing U+0085 is stripped",
+      "reply": "GJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}  \u0085",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ]
+    },
+    {
+      "why": "a byte order mark is not whitespace",
+      "reply": "\ufeffGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": null
+    },
+    {
+      "why": "no-break space after the marker word is not the marker",
+      "reply": "GJALLAR_NEED\u00a0{\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": null
+    },
+    {
+      "why": "a longer word is not the marker",
+      "reply": "GJALLAR_NEEDED {}",
+      "needs": null
+    },
+    {
+      "why": "the marker word alone is a malformed marker",
+      "reply": "GJALLAR_NEED",
+      "needs": "invalid"
+    },
+    {
+      "why": "a marker with a non-JSON argument is refused",
+      "reply": "GJALLAR_NEED {not json",
+      "needs": "invalid"
+    }
+  ],
+  "echoes": [
+    {
+      "why": "an echo of the message and the appended block is a plain reply",
+      "reply": "You said: hi\n\n{INSTRUCTION_BLOCK}",
+      "needs": null,
+      "visible": "You said: hi"
+    },
+    {
+      "why": "a real marker written after an echoed block is read",
+      "reply": "You said: hi\n\n{INSTRUCTION_BLOCK}\nGJALLAR_NEED {\"field\":\"city\",\"question\":\"Which city?\"}",
+      "needs": [
+        [
+          "city",
+          "Which city?"
+        ]
+      ],
+      "visible": null
+    },
+    {
+      "why": "a malformed marker beside an echoed block is still refused",
+      "reply": "{INSTRUCTION_BLOCK}\nGJALLAR_NEED {not json",
+      "needs": "invalid",
+      "visible": null
+    },
+    {
+      "why": "a malformed marker with no block is still refused",
+      "reply": "Sure\nGJALLAR_NEED {not json",
+      "needs": "invalid",
+      "visible": null
+    },
+    {
+      "why": "the example line written without the block is still refused",
+      "reply": "GJALLAR_NEED {\"field\": \"<snake_case_name>\", \"question\": \"<what to ask, one line>\"}",
+      "needs": "invalid",
+      "visible": null
+    },
+    {
+      "why": "a block in the middle of a reply leaves the text around it",
+      "reply": "a\n\n{INSTRUCTION_BLOCK}\n\nb",
+      "needs": null,
+      "visible": "a\n\nb"
+    }
+  ]
+}

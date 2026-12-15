@@ -292,6 +292,11 @@ In TypeScript: `fetchTool(target)`, `runFetchTool(args)` and
   failed read is never taken for "the customer never said that".
 - Availability is decided per request (`history.callback_available()`), never
   at start-up. Outside a Gjallar request the tool answers `unavailable`.
+- The callback is used only on a call whose invocation proof verified, which
+  needs `GJALLAR_PUBLIC_URL` (or `public_url=`) set to the agent's public URL
+  and a signature mode other than `open`.
+  On any other call the tool answers `unavailable`, and so does automatic
+  recall: nothing is read.
 - Treat what comes back as a record: the current request wins over anything
   older, and an earlier price or availability is not a live quote.
 

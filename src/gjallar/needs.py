@@ -660,6 +660,16 @@ def with_instruction(message: str) -> str:
     return f"{message}\n\n{INSTRUCTION_BLOCK}"
 
 
+def without_instruction(reply: str) -> str:
+    """``reply`` without the instruction block this SDK appended to the message.
+
+    An agent that echoes its input would otherwise hand the block's example
+    line back as its own request, and show the block to the customer. Only the
+    exact block goes, so a marker the model wrote is still read strictly.
+    """
+    return reply.replace(f"\n\n{INSTRUCTION_BLOCK}", "").replace(INSTRUCTION_BLOCK, "")
+
+
 def parse_marked(reply: str) -> NeedInput | None:
     """Parse explicit markers strictly; ordinary replies contain no needs."""
     lines = (line.strip() for line in (reply or "").splitlines())

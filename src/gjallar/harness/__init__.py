@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from gjallar import guard, needs
+from gjallar import guard, history, needs
 from gjallar.harness.task_health import TaskHealth
 from gjallar.notice import check_notice, notice_text, with_notice
 
@@ -271,6 +271,15 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
                 issuer_did=cfg.issuer_did,
                 agent_did=sig.agent_did(),
             )
+            # The history and recall callback is the network's to grant, so
+            # an unverified call does not get it either (gjallar.history).
+            withdrawn = history._withdraw_unless_verified(verified)
+            try:
+                return self._after_admission(guard_ctx, ctx, is_eval)
+            finally:
+                history._restore_callback(withdrawn)
+
+        def _after_admission(self, guard_ctx, ctx, is_eval):
             # Task health: while this agent's recent tasks keep failing, the
             # question is answered here — the decline, or RecentTasksFailed for
             # registration's probe — and reaches neither eval_llm nor the handler.
@@ -280,7 +289,7 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             # into it would turn the decline into an error, which Gjallar reads
             # as "yes".
             if is_eval and health is not None and health.declining():
-                return answer_while_tripped(message)
+                return answer_while_tripped(guard_ctx.message)
             if is_eval or health is None:
                 return self._answer(guard_ctx, ctx, is_eval)
             return self._run_task(guard_ctx, ctx)
@@ -319,8 +328,6 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             # in the handler. Skipped for eval probes (routing-only, not a real
             # customer turn) and best-effort (a recall failure never breaks it).
             if cfg.auto_recall and not is_eval:
-                from gjallar import history
-
                 block = history.recall_context(guard_ctx.message)
                 if block:
                     guard_ctx.message = f"{block}\n\n{guard_ctx.message}"
@@ -346,6 +353,9 @@ def compose(agent, cfg: HarnessConfig, *, clock: Callable[[], float] | None = No
             # whatever the model wrote after calling it.
             candidate = reply if isinstance(reply, needs.NeedInput) else None
             if candidate is None and text_protocol:
+                # What the SDK added to the message is not the agent's own words.
+                if isinstance(reply, str):
+                    reply = needs.without_instruction(reply)
                 # Parse before reading the record: a malformed marker must not
                 # hide behind a previously valid recorded tool call.
                 candidate = needs.parse_marked(reply)

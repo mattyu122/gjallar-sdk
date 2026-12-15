@@ -21,6 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2aCardProblems, buildA2ACard } from "../src/a2aCard.js";
 import { GjallarAgent } from "../src/agent.js";
 import { HarnessConfig } from "../src/harness/config.js";
+import * as history from "../src/history.js";
+import { runFetchTool } from "../src/historyTool.js";
 import { HarnessReject } from "../src/harness/errors.js";
 import { TaskHealthMonitor } from "../src/harness/taskHealth.js";
 import {
@@ -1895,6 +1897,156 @@ describe("agent outcomes follow the shared vector", () => {
       expect(direct.json["reason"]).toBe("author_unsigned");
     });
   });
+});
+
+describe("the history callback on a call the gate did not verify", () => {
+  const CALLBACK = { url: "http://hub.test/history", token: "tok-1", recall_url: "http://hub.test/recall" };
+  const realPost = history.transport.post;
+  afterEach(() => {
+    history.transport.post = realPost;
+    history.resetCallbackNotice();
+  });
+
+  interface Seen {
+    message?: string;
+    callbackAvailable?: boolean;
+    recallAvailable?: boolean;
+    toolStatus?: string;
+  }
+
+  function recordingAgent(config: Record<string, unknown>, seen: Seen): GjallarAgent {
+    const agent = new GjallarAgent({ name: "B", capabilities: [{ id: "x", name: "X" }] });
+    agent.invoke(async (message: string) => {
+      seen.message = message;
+      seen.callbackAvailable = history.callbackAvailable();
+      seen.recallAvailable = history.recallAvailable();
+      seen.toolStatus = (await runFetchTool({})).status;
+      return "done";
+    });
+    const cfg = new HarnessConfig({ ...config, autoNeeds: false, gjallarNotice: false });
+    agent.harnessConfig = cfg;
+    agent.harnessPipeline = composePipeline(agent, cfg, { resolveIssuerKey: async () => rawPublic(GJALLAR_KEY) });
+    return agent;
+  }
+
+  /** What the callback's URLs answer; the names of the requests made, in order. */
+  function hub(): string[] {
+    const requests: string[] = [];
+    history.transport.post = (url) => {
+      requests.push(url === CALLBACK.recall_url ? "recall" : url === CALLBACK.url ? "history" : url);
+      return url === CALLBACK.recall_url
+        ? { statusCode: 200, json: () => ({ summary: "", snippets: [{ message_id: "o", role: "user", content: "window seat", sequence_num: 1 }] }) }
+        : { statusCode: 200, json: () => ({ context_id: "c", messages: [], has_more: false, total_in_conversation: 0 }) };
+    };
+    return requests;
+  }
+
+  async function callWith(agent: GjallarAgent, proof: string, seq = 0): Promise<void> {
+    const request = outcomeRequest("1.0", { intent: "task", message: "hi", proof, expect: {} as never }, seq);
+    const params = request["params"] as { metadata?: { gjallar?: Record<string, unknown> } };
+    params.metadata = { gjallar: { ...params.metadata?.gjallar, callback: CALLBACK } };
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, request);
+      expect(r.status).toBe(200);
+      expect(r.json).toHaveProperty("result");
+    });
+  }
+
+  const warn = { publicUrl: OUTCOMES.public_url, signatureMode: "warn" };
+  const cases: [string, Record<string, unknown>, string, boolean][] = [
+    // What an agent that names its public URL gets from Gjallar's proof.
+    ["public url, warn, valid proof", warn, "valid", true],
+    ["public url, strict, valid proof", { ...warn, signatureMode: "strict" }, "valid", true],
+    // Warn mode with a missing or failing proof lets the call in, unverified.
+    ["public url, warn, no proof", warn, "none", false],
+    ["public url, warn, forged proof", warn, "forged", false],
+    // Without a public URL no proof can verify: the agent does not know its DID.
+    ["no public url, auto, no proof", { signatureMode: "auto" }, "none", false],
+    ["no public url, auto, valid proof", { signatureMode: "auto" }, "valid", false],
+    ["no public url, warn, valid proof", { signatureMode: "warn" }, "valid", false],
+    ["open, valid proof", { signatureMode: "open" }, "valid", false],
+  ];
+
+  for (const [name, config, proof, usable] of cases) {
+    it(`only a verified call reaches the callback: ${name}`, async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const requests = hub();
+      const seen: Seen = {};
+      await callWith(recordingAgent(config, seen), proof);
+      expect(seen.callbackAvailable).toBe(usable);
+      expect(seen.recallAvailable).toBe(usable);
+      expect(requests).toEqual(usable ? ["recall", "history"] : []);
+      expect(seen.message!.includes("REMEMBERED CONTEXT")).toBe(usable);
+      expect(seen.toolStatus).toBe(usable ? "success" : "unavailable");
+      // The callback never outlives the request, whichever way it went.
+      expect(history.callbackAvailable()).toBe(false);
+    });
+  }
+
+  it("explains an ignored callback once per process", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    hub();
+    const agent = recordingAgent({ signatureMode: "auto" }, {});
+    await callWith(agent, "valid", 0);
+    await callWith(agent, "valid", 1);
+    const notes = warning.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("callback"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("GJALLAR_PUBLIC_URL");
+  });
+
+  it("cannot be made to post to a URL the unverified call names", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const posted: string[] = [];
+    history.transport.post = (url) => {
+      posted.push(url);
+      return { statusCode: 200, json: () => ({}) };
+    };
+    const agent = recordingAgent({ signatureMode: "auto" }, {});
+    const request = outcomeRequest("1.0", { intent: "task", message: "hi", expect: {} as never }, 0);
+    (request["params"] as Record<string, unknown>)["metadata"] = {
+      gjallar: { callback: { url: "http://127.0.0.1:1/internal", token: "x", recall_url: "http://127.0.0.1:1/admin" } },
+    };
+    await withServer(agent, async (base) => {
+      const r = await postJson(`${base}/a2a`, request);
+      expect(r.status).toBe(200);
+    });
+    expect(posted).toEqual([]);
+  });
+});
+
+describe("a body the caller got wrong is answered, never a bare 500", () => {
+  const MALFORMED = JSON.parse(
+    readFileSync(new URL("../../tests/vectors/a2a_malformed.json", import.meta.url), "utf-8"),
+  ) as {
+    cases: {
+      name: string;
+      body: string;
+      expect: { http_status: number; error_code?: number; id?: unknown; reason?: string; result?: boolean };
+    }[];
+  };
+
+  for (const c of MALFORMED.cases) {
+    it(c.name, async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const agent = buildAgent({ name: "M", handler: () => "ok" });
+      await withServer(agent, async (base) => {
+        const resp = await fetch(`${base}/a2a`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: c.body,
+        });
+        const body = (await resp.json()) as Record<string, any>;
+        expect(resp.status).toBe(c.expect.http_status);
+        if (c.expect.reason !== undefined) expect(body["reason"]).toBe(c.expect.reason);
+        if (c.expect.error_code !== undefined) expect(body["error"]["code"]).toBe(c.expect.error_code);
+        if (c.expect.result) {
+          expect(body).toHaveProperty("result");
+          expect(body).not.toHaveProperty("error");
+        }
+        if ("id" in c.expect) expect(body["id"]).toEqual(c.expect.id);
+      });
+    });
+  }
 });
 
 describe("admission before the handler slots", () => {

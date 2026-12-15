@@ -338,6 +338,9 @@ const PY_SPACE = `[${C_SPACE}${SEPARATORS}${UNICODE_SPACE}]`;
 const PY_SPACE_RUN = new RegExp(`${PY_SPACE}+`);
 const PY_STRIP = new RegExp(`^${PY_SPACE}+|${PY_SPACE}+$`, "g");
 const PY_RSTRIP = new RegExp(`${PY_SPACE}+$`);
+const PY_LSTRIP = new RegExp(`^${PY_SPACE}+`);
+// Where `str.splitlines()` breaks a line.
+const PY_LINE_BREAK = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
 
 // `float()` strips C's ASCII spaces and any Unicode space, but not the
 // separators; then reads an optional sign and a decimal with an optional
@@ -367,6 +370,18 @@ function pySplit(text: string): string[] {
 /** `str.strip()` — also what `gjallar verify` reads an empty reply by. */
 export function pyStrip(text: string): string {
   return text.replace(PY_STRIP, "");
+}
+
+/** `str.lstrip()`. */
+export function pyLstrip(text: string): string {
+  return text.replace(PY_LSTRIP, "");
+}
+
+/** `str.splitlines()`, without the final empty piece JavaScript's split keeps. */
+export function pySplitLines(text: string): string[] {
+  const lines = text.split(PY_LINE_BREAK);
+  if (lines[lines.length - 1] === "") lines.pop();
+  return lines;
 }
 
 function pyRstrip(text: string): string {

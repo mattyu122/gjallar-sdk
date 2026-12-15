@@ -5,6 +5,7 @@ forged or oversized floods are shed before they cost anything.
 
 from __future__ import annotations
 
+import re
 import threading
 import time as _time
 from collections import OrderedDict, deque
@@ -16,6 +17,8 @@ from gjallar.harness.errors import EmptyReply, HarnessReject
 # Hard cap on distinct rate-limit buckets so a flood of distinct client IPs
 # cannot grow the tracking dict without bound (LRU-evicted past this).
 _MAX_RATE_KEYS = 10_000
+
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 # The buckets a call is charged to, each at ``rate_limit``: the caller's IP,
 # or Gjallar's own two for a call whose invocation proof verified. A 429 names
@@ -40,7 +43,9 @@ class SizeLimitGuard:
         cap = self.cfg.max_message_bytes
         if cap is None:
             return
-        size = len(ctx.message.encode("utf-8"))
+        # surrogatepass: a lone surrogate costs the three bytes U+FFFD does, as
+        # in the npm SDK, instead of failing the call.
+        size = len(ctx.message.encode("utf-8", errors="surrogatepass"))
         if size > cap:
             raise HarnessReject(
                 http_status=413,
@@ -146,6 +151,10 @@ class OutputGuard:
     def _filter(self, reply: str) -> str:
         for f in self.cfg.output_filters:
             reply = f(reply)
+        # The wire carries UTF-8, which has no lone surrogate: what a JSON
+        # escape or a surrogateescape decode left in the text becomes U+FFFD
+        # before the cap counts bytes, as in the npm SDK.
+        reply = _LONE_SURROGATE.sub("\ufffd", reply)
         cap = self.cfg.max_output_bytes
         if cap is not None:
             encoded = reply.encode("utf-8")

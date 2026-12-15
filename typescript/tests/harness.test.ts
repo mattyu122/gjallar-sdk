@@ -335,6 +335,29 @@ describe("the agent's refusals and blank replies", () => {
   });
 });
 
+// --- A lone surrogate is not a reply the wire can carry -----------------------
+
+const SURROGATES = JSON.parse(
+  readFileSync(new URL("../../tests/vectors/lone_surrogates.json", import.meta.url), "utf-8"),
+) as {
+  replies: { why: string; reply: string; max_output_bytes: number | null; expect: string }[];
+  messages: { why: string; message: string; max_message_bytes: number; refused: boolean }[];
+};
+
+describe("a lone surrogate", () => {
+  it.each(SURROGATES.replies)("in a reply becomes the replacement character: $why", (c) => {
+    const guard = new OutputGuard(new HarnessConfig({ maxOutputBytes: c.max_output_bytes }));
+    expect(guard.apply(c.reply)).toBe(c.expect);
+  });
+
+  it.each(SURROGATES.messages)("in a message counts as the replacement character: $why", (c) => {
+    const guard = new SizeLimitGuard(new HarnessConfig({ maxMessageBytes: c.max_message_bytes }));
+    const ctx = { message: c.message, agentContext: null, clientIp: "1.2.3.4", gjallarMeta: {}, requestId: "r1" };
+    if (c.refused) expect(() => guard.check(ctx)).toThrow(HarnessReject);
+    else expect(() => guard.check(ctx)).not.toThrow();
+  });
+});
+
 // --- Red-team fixes: bounded nonce cache -------------------------------------
 
 describe("NonceCache", () => {

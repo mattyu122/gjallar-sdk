@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import math
 import os
 import time
 from dataclasses import replace
@@ -275,6 +276,25 @@ def _task_not_found(rpc_id: Any, params: Any) -> JSONResponse:
     return _rpc_error(rpc_id, a2a_wire.ERROR_TASK_NOT_FOUND, f"Task not found: {task_id}")
 
 
+def _refuse_constant(name: str) -> None:
+    """``json.loads`` hook: NaN, Infinity and -Infinity are not JSON."""
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _finite_or_none(number: str) -> float | None:
+    """``json.loads`` hook: a number too large for a double (1e400) reads as
+    infinity, which JSON cannot carry back in an id. It is null, as in the npm
+    SDK's answer."""
+    value = float(number)
+    return value if math.isfinite(value) else None
+
+
+def _object_or_empty(value: Any) -> dict:
+    """``value`` if it is a JSON object, else an empty one: what a field of the
+    wrong type means, as in the npm SDK."""
+    return value if isinstance(value, dict) else {}
+
+
 def _extract_callback(gjallar_meta: dict) -> Callback | None:
     """Build a Callback from ``metadata.gjallar.callback``, or None.
 
@@ -452,7 +472,11 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
                     status_code=413,
                 )
         try:
-            body = json.loads(raw) if raw else {}
+            body = (
+                json.loads(raw, parse_constant=_refuse_constant, parse_float=_finite_or_none)
+                if raw
+                else {}
+            )
         # RecursionError: nested past the decoder's limit, which depends on the
         # CPython version (near 1,000 levels on 3.11); the body cap admits it.
         except (ValueError, TypeError, RecursionError):
@@ -475,7 +499,7 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
 
         method = body.get("method", "")
         rpc_id = body.get("id", str(uuid4()))
-        params = body.get("params", {})
+        params = _object_or_empty(body.get("params"))
 
         # Both names of each method are answered; the one the caller used
         # decides the dialect of the answer (``a2a_wire`` holds the mapping).
@@ -580,8 +604,9 @@ def create_gjallar_app(agent: GjallarAgent) -> FastAPI:
         method_name = (
             a2a_wire.LEGACY_METHOD_SEND_MESSAGE if legacy else a2a_wire.METHOD_SEND_MESSAGE
         )
-        message_data = params.get("message", {})
-        parts = message_data.get("parts", [])
+        message_data = _object_or_empty(params.get("message"))
+        raw_parts = message_data.get("parts")
+        parts = raw_parts if isinstance(raw_parts, list) else []
 
         text = _first_text_part(parts)
         if text is None:

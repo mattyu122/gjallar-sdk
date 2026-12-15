@@ -1,0 +1,166 @@
+{
+  "_about": "A /a2a body the caller got wrong, and what both SDKs answer: never a bare HTTP 500 and never a part read out of a string. 'body' is the raw request body; 'expect' pins the HTTP status, the JSON-RPC error code ('error_code'), the id echoed back ('id', null when the caller's id was not a finite number), the 'bad_json' reason of an HTTP 400, or 'result' for a call that is served. The agent's handler answers 'ok'. Written from what the npm SDK answered before the Python SDK was made to match. Replayed by tests/test_server_wire.py and typescript/tests/server.test.ts.",
+  "cases": [
+    {
+      "name": "params is null",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":null}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "params is a list",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":[]}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "message is null",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":{\"message\":null}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "message is a string",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":{\"message\":\"hi\"}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "parts is a string",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":{\"message\":{\"parts\":\"hello\"}}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "parts is an object",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":{\"message\":{\"parts\":{\"text\":\"hello\"}}}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "legacy name, params is null",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"message/send\",\"params\":null}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "GetTask, params is null",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":null}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32602,
+        "id": "1"
+      }
+    },
+    {
+      "name": "an id too large for a double",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":1e400,\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32001,
+        "id": null
+      }
+    },
+    {
+      "name": "a number too large for a double inside a list id",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":[1e400],\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32001,
+        "id": [
+          null
+        ]
+      }
+    },
+    {
+      "name": "a number too large for a double inside an object id",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":{\"a\":-1e400},\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32001,
+        "id": {
+          "a": null
+        }
+      }
+    },
+    {
+      "name": "an id of NaN",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":NaN,\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 400,
+        "reason": "bad_json"
+      }
+    },
+    {
+      "name": "an id of Infinity",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":Infinity,\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 400,
+        "reason": "bad_json"
+      }
+    },
+    {
+      "name": "an id of -Infinity",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":-Infinity,\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 400,
+        "reason": "bad_json"
+      }
+    },
+    {
+      "name": "NaN anywhere in the body",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"x\",\"n\":NaN}}",
+      "expect": {
+        "http_status": 400,
+        "reason": "bad_json"
+      }
+    },
+    {
+      "name": "a large integer id is kept",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":12345,\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}",
+      "expect": {
+        "http_status": 200,
+        "error_code": -32001,
+        "id": 12345
+      }
+    },
+    {
+      "name": "a batch is not an object",
+      "body": "[{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"GetTask\",\"params\":{\"id\":\"x\"}}]",
+      "expect": {
+        "http_status": 400,
+        "reason": "bad_json"
+      }
+    },
+    {
+      "name": "a message with a lone surrogate is served",
+      "body": "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"SendMessage\",\"params\":{\"message\":{\"parts\":[{\"text\":\"hi \\ud83d\"}]}}}",
+      "expect": {
+        "http_status": 200,
+        "result": true,
+        "id": "1"
+      }
+    }
+  ]
+}

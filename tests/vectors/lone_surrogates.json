@@ -1,0 +1,55 @@
+{
+  "_about": "A reply is text, and the wire carries UTF-8: a lone surrogate (an unpaired half of a UTF-16 pair, which a JSON escape such as the one below can put into a Python or JavaScript string) is replaced with U+FFFD, the replacement character, when the reply passes the output guard, before the size cap counts its bytes. A valid pair stays one character. The size guard counts a message with a lone surrogate as three bytes, as it counts U+FFFD, and the call is served. Replayed by tests/test_harness_guards.py and typescript/tests/harness.test.ts.",
+  "replies": [
+    {
+      "why": "a lone high surrogate",
+      "reply": "Booked your table \ud83d",
+      "max_output_bytes": null,
+      "expect": "Booked your table �"
+    },
+    {
+      "why": "a lone low surrogate in the middle",
+      "reply": "a\ude00b",
+      "max_output_bytes": null,
+      "expect": "a�b"
+    },
+    {
+      "why": "two lone halves in the wrong order are two characters",
+      "reply": "\ude00\ud83d",
+      "max_output_bytes": null,
+      "expect": "��"
+    },
+    {
+      "why": "a valid pair stays one character",
+      "reply": "ok 😀",
+      "max_output_bytes": null,
+      "expect": "ok 😀"
+    },
+    {
+      "why": "the cap counts the replacement's three bytes",
+      "reply": "a\ud800b",
+      "max_output_bytes": 4,
+      "expect": "a�"
+    },
+    {
+      "why": "the cap leaves the replacement whole or drops it",
+      "reply": "ab\ud800",
+      "max_output_bytes": 4,
+      "expect": "ab"
+    }
+  ],
+  "messages": [
+    {
+      "why": "three bytes, under a cap of three",
+      "message": "\ud800",
+      "max_message_bytes": 3,
+      "refused": false
+    },
+    {
+      "why": "three bytes, over a cap of two",
+      "message": "\ud800",
+      "max_message_bytes": 2,
+      "refused": true
+    }
+  ]
+}
